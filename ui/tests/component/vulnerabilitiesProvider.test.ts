@@ -270,6 +270,102 @@ describe('a scan that uploads', () => {
   });
 });
 
+describe('the present target of an upload', () => {
+  const uploaded = (message = texts.scanned) => scanned(TRACK, { status: 'PARTIAL', message }, vulnerable('GHSA-1'), ['Unconfirmed.']);
+  const uploadFailed = (message = texts.failed) => scanned(TRACK, { status: 'ERROR', message });
+  const refused = () => json(500, { error: 'Internal Server Error' });
+
+  it('is on the page beside the result of an upload scan', async () => {
+    await show(uploaded());
+    expect(times(texts.scanned)).toBe(1);
+    expect(scanButton().disabled).toBe(false);
+  });
+
+  it('stays below the reason of a failed request when an earlier result is on the page', async () => {
+    await scanFrom(uploaded(), 'results', uploadFailed(billing(texts.failed)), 'failed');
+    server.scans = [refused()];
+    scanButton().click();
+    await until(() => expect(visible()).toContain('Internal Server Error'));
+    expect(times(billing(texts.failed))).toBe(1);
+    expect(scanButton().disabled).toBe(false);
+  });
+
+  it('stays on the page once when the request fails over a result', async () => {
+    await scanFrom(uploaded(), 'results', refused(), 'failed');
+    expect(times(texts.scanned)).toBe(1);
+  });
+});
+
+describe('a page that is out of date', () => {
+  const upload = (message = texts.before) => inventory(TRACK, { message });
+  const cases: [string, VulnReport, string, VulnReport][] = [
+    ['another scanner', inventory('OSV.dev'), 'never-scanned', upload()],
+    ['another project', upload(), 'never-scanned', upload(billing(texts.before))],
+    ['an upload that was switched on', inventory(TRACK), 'never-scanned', upload()],
+    ['another project than the one of the result', scanned(TRACK, { message: texts.scanned }), 'results', upload(billing(texts.before))],
+    ['another project than the one of the failed scan', scanned(TRACK, { status: 'ERROR', message: texts.failed }), 'failed',
+      upload(billing(texts.before))],
+  ];
+
+  it.each(cases)('shows %s first and scans after a second press', async (_what, before, from, now) => {
+    await show(before, from);
+    server.report = now;
+    server.scans = [never()];
+    scanButton().click();
+    await until(() => expect(visible()).toContain('No scan was started'));
+    expect(posts()).toBe(0);
+    expect(visible()).toMatch(/settings .* changed/);
+    expect(visible()).toContain(now.scan.message);
+    expect(plain(scanButton())).toBe(`Scan with ${now.scan.scanner}`);
+    scanButton().click();
+    await until(() => expect(posts()).toBe(1));
+    expect(visible()).not.toContain('No scan was started');
+  });
+
+  it('does not scan when the report cannot be read again', async () => {
+    await show(upload(), 'never-scanned');
+    server.report = json(500, { error: 'Internal Server Error' });
+    server.scans = [never()];
+    scanButton().click();
+    await reaches('failed');
+    expect(posts()).toBe(0);
+    expect(plain(target.querySelector('[role="alert"]'))).toContain('No scan was started');
+    expect(plain(target.querySelector('[role="alert"]'))).toContain('Internal Server Error');
+    expect(times(texts.before)).toBe(1);
+  });
+
+  it('does not scan when the page is left before the report is read again', async () => {
+    let read!: (r: Response) => void;
+    await show(upload(), 'never-scanned');
+    server.report = new Promise<Response>((r) => (read = r));
+    scanButton().click();
+    unmount(component!);
+    component = null;
+    read(json(200, upload()));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(posts()).toBe(0);
+  });
+
+  it('does not take the second click of a double click for the confirmation', async () => {
+    await show(upload(), 'never-scanned');
+    server.report = upload(billing(texts.before));
+    server.scans = [never()];
+    scanButton().click();
+    await until(() => expect(visible()).toContain(billing(UPLOAD)));
+    scanButton().dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(posts()).toBe(0);
+  });
+
+  it('says that packages are sent only after the report was read again', async () => {
+    await show(inventory(NEXUS), 'never-scanned');
+    server.report = never();
+    scanButton().click();
+    await reaches('scanning');
+    expect(visible()).not.toContain('Sending the names');
+  });
+});
+
 describe('what a result covers', () => {
   const limitation = 'Some dependency queries were not completed.';
 
@@ -421,7 +517,7 @@ describe('a long scan', () => {
     server.scans = [new Promise<Response>((r) => (finish = r))];
     vi.useFakeTimers();
     scanButton().click();
-    flushSync();
+    await until(() => expect(target.querySelector('[role="timer"]')).not.toBeNull());
     vi.advanceTimersByTime(65_000);
     flushSync();
     const timer = target.querySelector('[role="timer"]');
@@ -438,7 +534,7 @@ describe('a long scan', () => {
     server.scans = [never()];
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     scanButton().click();
-    flushSync();
+    await until(() => expect(target.querySelector('[role="timer"]')).not.toBeNull());
     const running = vi.getTimerCount();
     unmount(component!);
     component = null;

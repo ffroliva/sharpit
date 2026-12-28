@@ -21,9 +21,17 @@
   const triageDisabled = $derived(panel.readOnly || !!triageReason);
   /** The last request for a scan got no report, so the panel shows that error instead of the server's message. */
   let requestFailed = $state(false);
+  /** Why the last press of Scan started no scan although nothing failed. */
+  let notice = $state('');
+  /** False while the page still reads the report again: nothing was sent yet. */
+  let started = $state(false);
   let elapsed = $state(0);
   let clock: ReturnType<typeof setInterval> | undefined;
-  onDestroy(() => clearInterval(clock));
+  let left = false;
+  onDestroy(() => {
+    left = true;
+    clearInterval(clock);
+  });
 
   const scanner = $derived(report?.scan.scanner || 'the configured scanner');
   const scannerShort = $derived(scanner === 'OSV.dev' ? 'OSV' : scanner);
@@ -165,22 +173,47 @@
 
   const isResult = (value: VulnReport | null) => !!value && value.scan.scannedAt !== null && value.scan.status !== 'ERROR';
 
-  function setReport(value: unknown) {
-    const next = normalizeReport(value);
-    if (isResult(report)) previous = report;
-    if (next.scan.status !== 'ERROR' || previous?.scan.scanner !== next.scan.scanner) previous = null;
+  /** `sameServer`: `next` follows from what is on the page, so a result that is there stays below a failure. */
+  function setReport(next: VulnReport, sameServer = false) {
+    const keep = sameServer && next.scan.status === 'ERROR' && isResult(shown) && shown!.scan.scanner === next.scan.scanner;
+    previous = keep ? shown : null;
     report = next;
   }
 
-  async function scan() {
-    const started = Date.now();
-    elapsed = 0;
-    announcement = '';
-    requestFailed = false;
-    clearInterval(clock);
-    clock = setInterval(() => (elapsed = Math.floor((Date.now() - started) / 1000)), 1000);
+  const read = async () => normalizeReport(await get<unknown>('vulnerabilities'));
+
+  /** The report as it is now, or an error that says that nothing was started. */
+  async function readBeforeScan(): Promise<VulnReport> {
     try {
-      setReport(await post<unknown>('vulnerabilities/scan'));
+      return await read();
+    } catch (e) {
+      const error = `No scan was started, because the current settings could not be read: ${errorText(e)}`;
+      throw new ApiError(e instanceof ApiError ? e.status : 0, { error });
+    }
+  }
+
+  async function scan() {
+    announcement = '';
+    notice = '';
+    requestFailed = false;
+    started = false;
+    elapsed = 0;
+    try {
+      // the message names what a scan sends and replaces: what the server would do now must be what the page shows
+      const now = await readBeforeScan();
+      if (left) return;
+      const changed = now.scan.scanner !== report?.scan.scanner || now.scan.message !== report.scan.message;
+      setReport(now, !changed);
+      if (changed) {
+        notice = announcement =
+          'No scan was started: the application was restarted, its scan settings were changed, or another scan ended. ' +
+          'The page now shows the current state. Press the button again to scan.';
+        return;
+      }
+      const begin = Date.now();
+      clock = setInterval(() => (elapsed = Math.floor((Date.now() - begin) / 1000)), 1000);
+      started = true;
+      setReport(normalizeReport(await post<unknown>('vulnerabilities/scan')), true);
       if (report?.scan.status !== 'ERROR') announcement = report?.scan.message ?? ''; // a failure is an alert already
     } catch (e) {
       requestFailed = !(e instanceof ApiError && e.status === 409); // busy: the panel keeps showing the report
@@ -192,7 +225,7 @@
 
   async function load() {
     try {
-      setReport(await get<unknown>('vulnerabilities'));
+      setReport(await read());
       loadError = null;
     } catch (e) {
       loadError = errorText(e);
@@ -245,7 +278,7 @@
       } else {
         await del('vulnerabilities/triage', undefined, { key: editor.key });
       }
-      setReport(await get<unknown>('vulnerabilities'));
+      setReport(await read());
       announcement = method === 'DELETE' ? 'Triage cleared; the finding is active.' : 'Triage saved.';
       triageSaving = false; // the trigger is disabled while saving, and a disabled button cannot take focus back
       await closeTriage();
@@ -271,6 +304,9 @@
   scanLabel={(phase) => (phase === 'scanning' ? 'Scanning…' : `${phase === 'results' || phase === 'failed' ? 'Scan again' : 'Scan'} with ${scanner}`)}
   onScan={scan}
 >
+  {#snippet before()}
+    {#if notice}<p class="notice warn">{notice}</p>{/if}
+  {/snippet}
   {#snippet status(phase)}
     {#if phase === 'scanning'}
       Scanning {report?.total ?? ''} packages with {scanner}…
@@ -284,7 +320,9 @@
     {#if phase === 'never-scanned' || phase === 'scanning'}
       <div class="empty">
         <p class="lead">{phase === 'scanning' ? 'Scanning…' : 'Not scanned yet'}</p>
-        {#if phase === 'scanning'}
+        {#if phase === 'scanning' && !started}
+          <p class="muted">Reading the current settings…</p>
+        {:else if phase === 'scanning'}
           {#if receivesPackages}<p class="muted">Sending the names and versions of {report?.total} packages to {scanner}…</p>{/if}
           <p class="muted" role="timer">Running for {elapsed} s.</p>
         {:else}
@@ -299,11 +337,14 @@
       </div>
       {@render inventory()}
     {:else if phase === 'failed'}
+      <!-- The present target of an upload is in this text; the alert or the result below shows it otherwise. -->
+      {#if (requestFailed && !(shown === report && isResult(report))) || !report?.scan.message}
+        <p class="notice">{report?.scan.message || NO_MESSAGE}</p>
+      {/if}
       {#if isResult(shown)}
         <h2>Previous result, scanned {scannedWhen(shown!.scan.scannedAt!)}</h2>
         {@render result(shown!)}
       {:else}
-        {#if requestFailed || !report?.scan.message}<p class="notice">{report?.scan.message || NO_MESSAGE}</p>{/if}
         {@render inventory()}
       {/if}
     {:else if phase === 'results' && report}

@@ -103,8 +103,9 @@
     scanLabel?.(phase) ?? (phase === 'scanning' ? 'Scanning…' : phase === 'results' || phase === 'failed' ? 'Scan again' : 'Scan'),
   );
 
-  async function scan() {
-    if (scanning || scanBlocked || !scanReady) return;
+  async function scan(event: MouseEvent) {
+    // the second click of a double click must not confirm a text that the first one brought to the page
+    if (event.detail > 1 || scanning || scanBlocked || !scanReady) return;
     scanning = true;
     closeViolations(); // the open rule's rows belong to the old scan
     preview = null;
