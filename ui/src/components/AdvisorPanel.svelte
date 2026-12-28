@@ -3,11 +3,11 @@
 </script>
 
 <script lang="ts">
-  import type { Snippet } from 'svelte';
+  import { tick, type Snippet } from 'svelte';
   import { ApiError, errorText, field } from '../lib/api';
   import { matchesAdvisorRule } from '../lib/advisor';
   import { panelActionReason } from '../lib/panelState';
-  import { advisorAssessment, scoreBandTone } from '../lib/score';
+  import { advisorAssessment, dependencyEvidenceComplete, scoreBandTone } from '../lib/score';
   import { focusRegion, scrollable } from '../lib/scrollable';
   import type { AdvisorReport, AdvisorRule, Panel, ViolationsPage } from '../lib/types';
   import { advisorFindingsMarkdown, type ExportEntry } from '../lib/advisorExport';
@@ -58,6 +58,7 @@
   let retrying = $state(false);
   let search = $state('');
   let severity = $state('');
+  let scanButton = $state<HTMLButtonElement>();
   const uid = $props.id();
 
   async function retry(event: MouseEvent) {
@@ -87,10 +88,12 @@
   );
   const scanBlocked = $derived(why ?? scanDisabledReason);
   const assessment = $derived(report ? advisorAssessment(report, { vulnerabilities }) : null);
+  const incomplete = $derived(
+    vulnerabilities && !!report?.evidence && !dependencyEvidenceComplete(report) && (assessment?.incomplete || assessment?.score != null));
   // the green of a full score means "scan clean" (DESIGN.md), which an incomplete dependency scan cannot say
   const scoreTone = $derived.by(() => {
     const band = scoreBandTone(assessment?.score);
-    return vulnerabilities && assessment?.incomplete && band === 'ok' ? 'warn' : band;
+    return incomplete && band === 'ok' ? 'warn' : band;
   });
   const allRules = $derived(report?.results ?? []);
   const activeRules = $derived(allRules.filter((r) => !r.dismissed));
@@ -106,6 +109,7 @@
   async function scan(event: MouseEvent) {
     // the second click of a double click must not confirm a text that the first one brought to the page
     if (event.detail > 1 || scanning || scanBlocked || !scanReady) return;
+    const focused = document.activeElement === scanButton;
     scanning = true;
     closeViolations(); // the open rule's rows belong to the old scan
     preview = null;
@@ -118,6 +122,9 @@
       else scanError = errorText(e);
     } finally {
       scanning = false;
+      await tick();
+      // a browser drops the focus of a button that is disabled; it goes back unless the user moved on
+      if (focused && document.activeElement === document.body) scanButton?.focus();
     }
   }
 
@@ -253,9 +260,10 @@
 <div class="panel" data-phase={phase}>
   <header class="panel-head">
     <h1>{title}</h1>
-    <span class="grow muted" aria-live="polite">{@render status?.(phase)}</span>
+    <!-- the Dependencies page announces its scans itself, once -->
+    <span class="grow muted" aria-live={vulnerabilities ? undefined : 'polite'}>{@render status?.(phase)}</span>
     {#if busy}<span class="warn" role="status">{busy}</span>{/if}
-    <button class="primary" onclick={scan} disabled={scanning || !!scanBlocked || !scanReady} aria-busy={scanning}>{label}</button>
+    <button class="primary" bind:this={scanButton} onclick={scan} disabled={scanning || !!scanBlocked || !scanReady} aria-busy={scanning}>{label}</button>
   </header>
 
   <div class="panel-body" use:scrollable role="region" aria-label={title}>
@@ -285,8 +293,8 @@
               <strong class="value" data-score={assessment.score ?? ''}>{assessment.score ?? '—'}</strong>
               <span class="muted">{assessment.score === null ? assessment.label : 'of 100'}</span>
             </p>
-            {#if assessment.reason}
-              <p class="sm muted">{vulnerabilities && assessment.incomplete && report.evidence ? 'The evidence of this scan is incomplete; the reasons are below.' : assessment.reason}</p>
+            {#if incomplete || assessment.reason}
+              <p class="sm muted">{incomplete ? 'The evidence of this scan is incomplete; see below.' : assessment.reason}</p>
             {/if}
             <p class="counts">
               {#each report.severityCounts as c (c.severity)}

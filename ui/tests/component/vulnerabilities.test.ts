@@ -202,7 +202,7 @@ describe('Vulnerabilities state machine', () => {
       key: 'GHSA-h5c8-rqwp-cp95::pypi:jinja2', state: 'FALSE_POSITIVE', justification: null,
     });
     expect(fetchMock.mock.calls[2]![0]).toBe('api/vulnerabilities');
-    expect(target.textContent).toContain('No known vulnerabilities');
+    expect(target.textContent).toContain('No open vulnerabilities');
     expect(target.querySelector('tbody tr')?.classList.contains('dismissed')).toBe(true);
     expect(button(/^(Dismiss|Restore)$/)).toBeUndefined();
     button(/^Edit triage$/).click();

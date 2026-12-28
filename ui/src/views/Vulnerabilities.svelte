@@ -1,11 +1,11 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
   import AdvisorPanel from '../components/AdvisorPanel.svelte';
-  import { ApiError, del, errorText, get, post } from '../lib/api';
+  import { ApiError, del, errorText, field, get, post } from '../lib/api';
   import { scannedWhen, upgradeHint } from '../lib/format';
   import { linkable } from '../lib/links';
   import { panelActionReason } from '../lib/panelState';
-  import { dependencyRisk } from '../lib/score';
+  import { dependencyEvidenceComplete, dependencyRisk } from '../lib/score';
   import type { Dependency, DependencyLicenseEntry, Panel, Vulnerability, VulnReport } from '../lib/types';
 
   let { panel }: { panel: Panel } = $props();
@@ -21,16 +21,21 @@
   const triageDisabled = $derived(panel.readOnly || !!triageReason);
   /** The last request for a scan got no report, so the panel shows that error instead of the server's message. */
   let requestFailed = $state(false);
-  /** Why the last press of Scan started no scan although nothing failed. */
+  /** What the page has to say about the last press of Scan or the last decision, beyond the report itself. */
   let notice = $state('');
-  /** False while the page still reads the report again: nothing was sent yet. */
-  let started = $state(false);
+  /** What a press of Scan does now: nothing is sent while it reads, and `following` waits for a scan started elsewhere. */
+  let step = $state<'reading' | 'scanning' | 'following'>('reading');
+  const FOLLOWING = 'Another scan is already running. Its result appears here when it ends.';
+  const FOLLOW_EVERY_MS = 2_000;
+  const FOLLOW_MINUTES = 10;
   let elapsed = $state(0);
   let clock: ReturnType<typeof setInterval> | undefined;
+  let wait: ReturnType<typeof setTimeout> | undefined;
   let left = false;
   onDestroy(() => {
     left = true;
     clearInterval(clock);
+    clearTimeout(wait);
   });
 
   const scanner = $derived(report?.scan.scanner || 'the configured scanner');
@@ -131,9 +136,7 @@
   const limitations = $derived(
     Array.isArray(shown?.evidence?.limitations) ? shown.evidence.limitations.filter((item) => typeof item === 'string' && item.trim()) : []);
   /** The scan covered everything it was given; without this nothing on the page may read as clean. */
-  const evidenceComplete = $derived(
-    shown?.scan.status === 'SCANNED' && shown.scan.packagesSkipped === 0 && shown.evidence?.coverageComplete === true &&
-      Array.isArray(shown.evidence.limitations) && shown.evidence.limitations.length === 0 && shown.coverage?.status === 'COMPLETE');
+  const evidenceComplete = $derived(dependencyEvidenceComplete(shown));
   const assessmentComplete = $derived(
     evidenceComplete && !!shown && typeof shown.scan.packagesScanned === 'number' &&
       shown.scan.vulnerabilitiesFound === 0 && typeof shown.total === 'number' && typeof shown.vulnerable === 'number' &&
@@ -192,31 +195,64 @@
     }
   }
 
+  /** The message names what a scan sends and replaces, so another scanner or message needs another press of Scan. */
+  const differs = (next: VulnReport, seen: VulnReport | null) =>
+    next.scan.scanner !== seen?.scan.scanner || next.scan.message !== seen.scan.message;
+
+  function showChange(next: VulnReport) {
+    setReport(next);
+    notice = announcement =
+      'No scan was started: the application was restarted, its scan settings were changed, or another scan ended. ' +
+      'The page now shows the current state. Press the button again to scan.';
+  }
+
+  function showResult(next: VulnReport) {
+    setReport(next, true);
+    announcement = next.scan.status === 'ERROR' ? '' : next.scan.message; // a failure is an alert already
+  }
+
+  /** Waits for a scan that another page or client started; the report is the only sign of its end. */
+  async function follow(seen: VulnReport) {
+    const begin = Date.now();
+    while (!left) {
+      await new Promise((resolve) => (wait = setTimeout(resolve, FOLLOW_EVERY_MS)));
+      const next = await read();
+      if (next.scan.scannedAt !== null && next.scan.scannedAt !== seen.scan.scannedAt) return showResult(next);
+      if (differs(next, seen)) return showChange(next); // restarted: that scan has no result
+      if (Date.now() - begin > FOLLOW_MINUTES * 60_000) {
+        const error = `The scan that was already running did not end within ${FOLLOW_MINUTES} minutes.`;
+        throw new ApiError(0, { error });
+      }
+    }
+  }
+
   async function scan() {
     announcement = '';
     notice = '';
     requestFailed = false;
-    started = false;
+    step = 'reading';
     elapsed = 0;
     try {
-      // the message names what a scan sends and replaces: what the server would do now must be what the page shows
       const now = await readBeforeScan();
       if (left) return;
-      const changed = now.scan.scanner !== report?.scan.scanner || now.scan.message !== report.scan.message;
-      setReport(now, !changed);
-      if (changed) {
-        notice = announcement =
-          'No scan was started: the application was restarted, its scan settings were changed, or another scan ended. ' +
-          'The page now shows the current state. Press the button again to scan.';
-        return;
-      }
+      if (differs(now, report)) return showChange(now);
+      setReport(now, true);
       const begin = Date.now();
       clock = setInterval(() => (elapsed = Math.floor((Date.now() - begin) / 1000)), 1000);
-      started = true;
-      setReport(normalizeReport(await post<unknown>('vulnerabilities/scan')), true);
-      if (report?.scan.status !== 'ERROR') announcement = report?.scan.message ?? ''; // a failure is an alert already
+      step = 'scanning';
+      announcement = `Scanning ${now.total} packages with ${scanner}.`;
+      try {
+        showResult(normalizeReport(await post<unknown>('vulnerabilities/scan')));
+      } catch (e) {
+        // every advisor shares the server's lock: only a scan of the dependencies ends with a report for this page
+        if (!(e instanceof ApiError && e.status === 409 && field(e.body, 'activeOperation') === 'vulnerabilities-scan')) throw e;
+        step = 'following';
+        announcement = FOLLOWING;
+        await follow(now);
+      }
     } catch (e) {
       requestFailed = !(e instanceof ApiError && e.status === 409); // busy: the panel keeps showing the report
+      announcement = '';
       throw e;
     } finally {
       clearInterval(clock);
@@ -269,6 +305,7 @@
     if (!editor || triageSaving || triageDisabled) return;
     triageSaving = true;
     editor.error = null;
+    notice = '';
     try {
       if (method === 'POST') {
         await post('vulnerabilities/triage', {
@@ -280,6 +317,11 @@
       }
       setReport(await read());
       announcement = method === 'DELETE' ? 'Triage cleared; the finding is active.' : 'Triage saved.';
+      if (!isResult(report)) {
+        notice = announcement =
+          'The decision was saved. The server no longer holds the result it was made on, because a newer scan failed or ' +
+          'the application was restarted. Scan again to see it.';
+      }
       triageSaving = false; // the trigger is disabled while saving, and a disabled button cannot take focus back
       await closeTriage();
     } catch (error) {
@@ -320,11 +362,13 @@
     {#if phase === 'never-scanned' || phase === 'scanning'}
       <div class="empty">
         <p class="lead">{phase === 'scanning' ? 'Scanning…' : 'Not scanned yet'}</p>
-        {#if phase === 'scanning' && !started}
+        {#if phase === 'scanning' && step === 'reading'}
           <p class="muted">Reading the current settings…</p>
         {:else if phase === 'scanning'}
-          {#if receivesPackages}<p class="muted">Sending the names and versions of {report?.total} packages to {scanner}…</p>{/if}
-          <p class="muted" role="timer">Running for {elapsed} s.</p>
+          {#if step === 'following'}<p>{FOLLOWING}</p>
+          {:else if receivesPackages}<p class="muted">Sending the names and versions of {report?.total} packages to {scanner}…</p>{/if}
+          {#if !receivesPackages}<p>Before this scan the server said: {report?.scan.message}</p>{/if}
+          <p class="muted" role="timer">{step === 'following' ? 'Waiting' : 'Running'} for {elapsed} s.</p>
         {:else}
           {#if report?.scanningEnabled || actionReason}<p>{report?.scan.message || NO_MESSAGE}</p>{/if}
           {#if report?.scanningEnabled}
@@ -342,33 +386,33 @@
         <p class="notice">{report?.scan.message || NO_MESSAGE}</p>
       {/if}
       {#if isResult(shown)}
-        <h2>Previous result, scanned {scannedWhen(shown!.scan.scannedAt!)}</h2>
-        {@render result(shown!)}
+        <h2>Previous result of {shown!.scan.scanner || 'the configured scanner'}, scanned {scannedWhen(shown!.scan.scannedAt!)}</h2>
+        {@render result()}
       {:else}
         {@render inventory()}
       {/if}
-    {:else if phase === 'results' && report}
-      {@render result(report)}
+    {:else if phase === 'results'}
+      {@render result()}
     {/if}
   {/snippet}
 </AdvisorPanel>
 
 <p class="visually-hidden" role="status" aria-live="polite">{announcement}</p>
 
-{#snippet result(report: VulnReport)}
+{#snippet result()}
   <section class="block summary">
     <p>
       {#if active === 0 && totalUnassessedCandidates === 0 && assessmentComplete}
-        <span class="ok">No known vulnerabilities</span> in {report.scan.packagesScanned} packages.
+        <span class="ok">{findings.length > 0 ? 'No open vulnerabilities' : 'No known vulnerabilities'}</span> in {shown!.scan.packagesScanned} packages.
       {:else if active === 0 || active === null}
-        <span class="warn">Assessment incomplete</span> in {report.scan.packagesScanned} packages.
+        <span class="warn">Assessment incomplete</span> in {shown!.scan.packagesScanned} packages.
       {:else}
-        <strong>{report.vulnerable}</strong> of {report.total} packages have {active} known
+        <strong>{shown!.vulnerable}</strong> of {shown!.total} packages have {active} known
         {active === 1 ? 'vulnerability' : 'vulnerabilities'}.
         {#if !evidenceComplete}<span class="warn">Assessment incomplete</span>: there can be more.{/if}
       {/if}
     </p>
-    <p>{report.scan.message || NO_MESSAGE}</p>
+    <p>{shown!.scan.message || NO_MESSAGE}</p>
     {#if limitations.length > 0}
       <ul class="warn" aria-label="Limitations of this result">{#each limitations as limitation}<li>{limitation}</li>{/each}</ul>
     {/if}
@@ -378,8 +422,8 @@
         details. Not included in vulnerability counts.
       </p>
     {/if}
-    {#if report.scan.packagesSkipped > 0}
-      <p class="warn">{report.scan.packagesSkipped} packages were not scanned (package limit reached).</p>
+    {#if shown!.scan.packagesSkipped > 0}
+      <p class="warn">{shown!.scan.packagesSkipped} packages were not scanned (package limit reached).</p>
     {/if}
   </section>
   <details class="vex-help"><summary>What is VEX?</summary><p>VEX (Vulnerability Exploitability eXchange) describes whether a known vulnerability affects a product and why.</p></details>

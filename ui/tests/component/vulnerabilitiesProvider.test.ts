@@ -134,7 +134,7 @@ describe('the scanner of the report', () => {
 
   it('is named while the scan runs', async () => {
     await scanFrom(inventory(NEXUS), 'never-scanned', never(), 'scanning');
-    expect(plain(target.querySelector('header [aria-live]'))).toContain(`packages with ${NEXUS}`);
+    expect(plain(target.querySelector('header .grow'))).toContain(`packages with ${NEXUS}`);
   });
 
   it('is named by the status line and the button after a scan', async () => {
@@ -290,6 +290,12 @@ describe('the present target of an upload', () => {
     expect(scanButton().disabled).toBe(false);
   });
 
+  it('is on the page while the upload runs', async () => {
+    await scanFrom(inventory(TRACK, { message: texts.before }), 'never-scanned', never(), 'scanning');
+    await until(() => expect(visible()).toContain('Running for'));
+    expect(times(UPLOAD)).toBe(1);
+  });
+
   it('stays on the page once when the request fails over a result', async () => {
     await scanFrom(uploaded(), 'results', refused(), 'failed');
     expect(times(texts.scanned)).toBe(1);
@@ -300,6 +306,7 @@ describe('a page that is out of date', () => {
   const upload = (message = texts.before) => inventory(TRACK, { message });
   const cases: [string, VulnReport, string, VulnReport][] = [
     ['another scanner', inventory('OSV.dev'), 'never-scanned', upload()],
+    ['another scanner with the same text', inventory(NEXUS, { message: 'Ready.' }), 'never-scanned', inventory('Snyk', { message: 'Ready.' })],
     ['another project', upload(), 'never-scanned', upload(billing(texts.before))],
     ['an upload that was switched on', inventory(TRACK), 'never-scanned', upload()],
     ['another project than the one of the result', scanned(TRACK, { message: texts.scanned }), 'results', upload(billing(texts.before))],
@@ -419,6 +426,13 @@ describe('what a result covers', () => {
     expect(row()).toContain('None reported; evidence incomplete');
   });
 
+  it.each(incomplete)('gives the score no green for a scan that is %s', async (_what, report) => {
+    await show(report);
+    const score = target.querySelector('section[aria-label="Score"]');
+    expect(score?.querySelector('svg')?.classList.contains('ok')).toBe(false);
+    expect(plain(score)).toContain('The evidence of this scan is incomplete');
+  });
+
   it('says beside the score that the evidence is incomplete', async () => {
     await show(scanned(NEXUS, { status: 'PARTIAL' }, dependency(), [limitation]));
     expect(plain(target.querySelector('section[aria-label="Score"]'))).toContain('The evidence of this scan is incomplete');
@@ -442,6 +456,14 @@ describe('what a result covers', () => {
     expect(row()).toContain('None found in the assessed evidence');
   });
 
+  it('says that nothing is open, not that nothing is known, when every finding is triaged', async () => {
+    const dep = vulnerable('GHSA-1');
+    dep.vulnerabilities[0]!.dismissed = true;
+    await show(scanned(NEXUS, {}, { ...dep, vulnerabilityCount: 0, highestSeverity: 'NONE' }));
+    expect(plain(target.querySelector('.summary'))).toContain('No open vulnerabilities in 1 packages.');
+    expect(text()).not.toContain('No known vulnerabilities');
+  });
+
   it('says that a partial scan with findings can miss some', async () => {
     await show(scanned(NEXUS, { status: 'PARTIAL' }, vulnerable('sonatype-1'), [limitation]));
     const summary = plain(target.querySelector('.summary'));
@@ -457,7 +479,7 @@ describe('what a result covers', () => {
 
 describe('a failed scan', () => {
   const failed = () => scanned(NEXUS, { status: 'ERROR', message: `${NEXUS} scan failed: rate limit exceeded.`, scannedAt: SCANNED_AT + 60_000 });
-  const heading = `Previous result, scanned ${scannedWhen(SCANNED_AT)}`;
+  const heading = `Previous result of ${NEXUS}, scanned ${scannedWhen(SCANNED_AT)}`;
 
   const failAfterResult = () => scanFrom(scanned(NEXUS, {}, vulnerable('sonatype-1')), 'results', failed(), 'failed');
 
@@ -497,6 +519,31 @@ describe('a failed scan', () => {
   it('shows no previous result when there was none', async () => {
     await show(failed(), 'failed');
     expect(text()).not.toContain('Previous result');
+  });
+
+  it('drops the result when the failed scan was not started from this page, because it can be of another project', async () => {
+    await show(scanned(TRACK, { message: texts.scanned }, vulnerable('GHSA-1')));
+    server.report = scanned(TRACK, { status: 'ERROR', message: billing(texts.failed), scannedAt: SCANNED_AT + 60_000 });
+    scanButton().click();
+    await reaches('failed');
+    expect(visible()).toContain(billing(texts.failed));
+    expect(text()).not.toContain('GHSA-1');
+    expect(visible()).not.toContain(texts.scanned);
+  });
+
+  it('says that a decision was saved when the server no longer holds the result', async () => {
+    await show(scanned(NEXUS, {}, vulnerable('sonatype-1')));
+    server.report = failed();
+    [...target.querySelectorAll<HTMLButtonElement>('tbody button')].find((b) => /Triage/.test(plain(b)))!.click();
+    await until(() => expect(target.querySelector('form select')).not.toBeNull());
+    const decision = target.querySelector<HTMLSelectElement>('form select')!;
+    decision.value = 'FALSE_POSITIVE';
+    decision.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+    [...target.querySelectorAll<HTMLButtonElement>('form button')].find((b) => /Save/.test(plain(b)))!.click();
+    await reaches('failed');
+    expect(visible()).toContain('The decision was saved.');
+    expect(text()).not.toContain('sonatype-1');
   });
 
   it('drops a result of another scanner, which the page would name wrongly', async () => {
@@ -541,25 +588,140 @@ describe('a long scan', () => {
     expect([running, vi.getTimerCount()]).toEqual([1, 0]);
   });
 
-  it('that another tab started is refused there, and its result is what the tab loads next', async () => {
-    const message = "Operation 'vulnerabilities-scan' cannot start while 'vulnerabilities-scan' is in progress.";
+  /** The live regions whose text is new; each of them is read out. */
+  const regions = () => [...target.querySelectorAll('[aria-live], [role="status"], [role="alert"]')];
+  async function announced(run: () => Promise<unknown>): Promise<string[]> {
+    const before = new Map(regions().map((region) => [region, plain(region)]));
+    await run();
+    return regions().filter((region) => plain(region) && before.get(region) !== plain(region)).map(plain);
+  }
+
+  it.each([
+    ['its result', scanned(NEXUS), 'results', `Scan completed against ${NEXUS}.`],
+    ['its failure', scanned(NEXUS, { status: 'ERROR', message: 'Rate limit exceeded.' }), 'failed', 'Scan failed Rate limit exceeded.'],
+  ])('is announced once at the start and once with %s', async (_what, result, end, words) => {
+    let finish!: (r: Response) => void;
     await show(inventory(NEXUS), 'never-scanned');
-    server.scans = [json(409, { message })];
+    server.scans = [new Promise<Response>((r) => (finish = r))];
+    const start = await announced(async () => {
+      scanButton().click();
+      await until(() => expect(visible()).toContain('Running for'));
+    });
+    expect(start).toEqual([`Scanning ${inventory(NEXUS).total} packages with ${NEXUS}.`]);
+    const last = await announced(async () => {
+      finish(json(200, result));
+      await reaches(end);
+    });
+    expect(last).toEqual([words]);
+  });
+
+  async function scanWithFocus(meanwhile: () => void) {
+    let finish!: (r: Response) => void;
+    await show(inventory(NEXUS), 'never-scanned');
+    server.scans = [new Promise<Response>((r) => (finish = r))];
+    scanButton().focus();
     scanButton().click();
-    await until(() => expect(plain(target.querySelector('header [role="status"]'))).toBe(message));
+    await until(() => expect(posts()).toBe(1));
+    scanButton().blur(); // a browser takes the focus from a button that becomes disabled; jsdom does not
+    meanwhile();
+    finish(json(200, scanned(NEXUS)));
+    await reaches('results');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  it('gives the focus back to the button', async () => {
+    await scanWithFocus(() => {});
+    expect(document.activeElement).toBe(scanButton());
+  });
+
+  it('leaves the focus where the user moved it', async () => {
+    const other = document.createElement('input');
+    document.body.append(other);
+    await scanWithFocus(() => other.focus());
+    expect(document.activeElement).toBe(other);
+    other.remove();
+  });
+});
+
+describe('a scan that is already running elsewhere', () => {
+  const busy = (activeOperation = 'vulnerabilities-scan') => json(409, {
+    error: 'sharpit action already in progress', operation: 'vulnerabilities-scan', activeOperation,
+    message: `Operation 'vulnerabilities-scan' cannot start while '${activeOperation}' is in progress.`,
+  });
+  const reads = () => fetchMock.mock.calls.length - posts();
+
+  async function follow(report: VulnReport, from: string) {
+    await show(report, from);
+    vi.useFakeTimers();
+    server.scans = [busy()];
+    scanButton().click();
+    await vi.waitFor(() => expect(visible()).toContain('Another scan is already running'));
+  }
+
+  it('is shown, and its result without loading the page again', async () => {
+    await follow(inventory(NEXUS), 'never-scanned');
+    expect(phase()).toBe('scanning');
+    expect(scanButton().disabled).toBe(true);
+    expect(visible()).not.toContain('Sending the names');
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(phase()).toBe('scanning');
+    server.report = scanned(NEXUS, {}, vulnerable('sonatype-1'));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(phase()).toBe('results');
+    expect(text()).toContain('sonatype-1');
+    const after = reads();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect([reads(), posts()]).toEqual([after, 1]);
+  });
+
+  it('is read no more when the page is left', async () => {
+    await follow(inventory(NEXUS), 'never-scanned');
     unmount(component!);
     component = null;
-    await show(scanned(NEXUS, {}, vulnerable('sonatype-1')));
+    const after = reads();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect([reads(), vi.getTimerCount()]).toEqual([after, 0]);
+  });
+
+  it('shows the reason when it fails, above the result that was on the page', async () => {
+    await follow(scanned(NEXUS, {}, vulnerable('sonatype-1')), 'results');
+    server.report = scanned(NEXUS, { status: 'ERROR', message: 'Rate limit exceeded.', scannedAt: SCANNED_AT + 1 });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(phase()).toBe('failed');
+    expect(visible()).toContain('Rate limit exceeded.');
     expect(text()).toContain('sonatype-1');
   });
 
-  it("announces the server's message when it ends", async () => {
+  it('is given up when the application was restarted', async () => {
+    await follow(scanned(TRACK, { message: texts.scanned }), 'results');
+    server.report = inventory(TRACK, { message: billing(texts.before) });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(phase()).toBe('never-scanned');
+    expect(visible()).toContain('No scan was started');
+    expect(visible()).toContain(billing(UPLOAD));
+  });
+
+  it('is given up when the report can no longer be read', async () => {
+    await follow(inventory(TRACK, { message: texts.before }), 'never-scanned');
+    server.report = json(500, { error: 'Internal Server Error' });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(phase()).toBe('failed');
+    expect(visible()).toContain('Internal Server Error');
+    expect(times(texts.before)).toBe(1);
+  });
+
+  it('is given up after ten minutes', async () => {
+    await follow(inventory(NEXUS), 'never-scanned');
+    await vi.advanceTimersByTimeAsync(11 * 60_000);
+    expect(phase()).toBe('failed');
+    expect(visible()).toContain('did not end within 10 minutes');
+  });
+
+  it('is not followed when it is the scan of another page', async () => {
     await show(inventory(NEXUS), 'never-scanned');
-    server.scans = [scanned(NEXUS)];
-    const region = target.querySelector('p.visually-hidden[aria-live="polite"]');
-    expect(plain(region)).toBe('');
+    server.scans = [busy('architecture-scan')];
     scanButton().click();
-    await reaches('results');
-    expect(plain(region)).toBe(`Scan completed against ${NEXUS}.`);
+    await until(() => expect(plain(target.querySelector('header [role="status"]'))).toContain("'architecture-scan' is in progress"));
+    expect(phase()).toBe('never-scanned');
   });
 });
