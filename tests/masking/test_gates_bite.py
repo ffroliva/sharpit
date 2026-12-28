@@ -29,7 +29,7 @@ from typing import NamedTuple
 import pytest
 from tests.masking import mutant_worker, sql_corpus
 from tests.masking import test_statement_surfaces as gates
-from tests.masking.scratch_tree import compiled, restored, sources
+from tests.masking.scratch_tree import compiled, copied, restored, sources
 
 from sharpit.engine import sqltext
 from sharpit.engine.capture import sqlscan, sqltrace
@@ -265,9 +265,7 @@ MUTANTS: dict[str, Mutant] = {
 def _scratch_copy(tmp: Path) -> Path:
     """A copy of the ``sharpit`` package, without the built UI: the only tree a mutation is ever applied to."""
     package = Path(sqltrace.__file__).resolve().parents[2]
-    copy = tmp / "src" / "sharpit"
-    shutil.copytree(package, copy, ignore=shutil.ignore_patterns("__pycache__", "static"))
-    return copy
+    return copied(package, tmp / "src" / "sharpit")
 
 
 def _relative_module(mutant: Mutant) -> Path:
@@ -337,7 +335,11 @@ def test_each_mutant_runs_on_an_otherwise_pristine_tree(tmp_path: Path) -> None:
     copy = _scratch_copy(tmp_path)
     target = _mutate(copy, MUTANTS["array_space"]).relative_to(copy)
     expected = sources(package)
-    actual = {path.relative_to(copy): path.read_bytes() for path in copy.rglob("*") if path.is_file()}
+    actual = {
+        path.relative_to(copy): path.read_bytes()
+        for path in copy.rglob("*")
+        if path.is_file() and path.suffix != ".pyc"
+    }
     assert {path: contents for path, contents in actual.items() if path != target} == {
         path: contents for path, contents in expected.items() if path != target
     }

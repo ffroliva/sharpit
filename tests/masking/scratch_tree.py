@@ -24,6 +24,13 @@ def compiled(copy: Path) -> Path:
     return copy
 
 
+def copied(package: Path, copy: Path) -> Path:
+    """``package`` without the built UI. Its bytecode comes along, still valid as the copy keeps the file times: a run
+    compiles only a module that a plant has written. Another worker may be writing a ``.pyc.<number>`` right now."""
+    shutil.copytree(package, copy, ignore=shutil.ignore_patterns("*.pyc.*", "static"))
+    return copy
+
+
 def sources(package: Path) -> dict[Path, bytes]:
     """Every file of ``package`` a copy holds: neither bytecode nor the built UI."""
     return {
@@ -36,7 +43,7 @@ def sources(package: Path) -> dict[Path, bytes]:
 @contextmanager
 def shared_copy(package: Path, copy: Path) -> Iterator[Path]:
     """``copy``, made from ``package`` for several plants; the last one fails when any of them stayed in it."""
-    shutil.copytree(package, copy, ignore=shutil.ignore_patterns("__pycache__", "static"))
+    copied(package, copy)
     try:
         yield copy
     finally:
