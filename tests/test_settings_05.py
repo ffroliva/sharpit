@@ -23,6 +23,14 @@ SETTINGS_05: list[tuple[str, object, str, object, str]] = [
     ("mysql_max_lock_waits", 100, "7", 7, "0"),
     ("mysql_max_replication_channels", 10, "7", 7, "0"),
     ("mysql_max_settings", 40, "7", 7, "0"),
+    ("oracle_max_sessions", 100, "7", 7, "0"),
+    ("oracle_max_statements", 100, "7", 7, "-1"),
+    ("oracle_max_waits", 50, "7", 7, "2147483647"),
+    ("oracle_max_indexes", 500, "7", 7, "x"),
+    ("oracle_max_tables", 200, "2147483646", 2147483646, "2147483647"),
+    ("oracle_max_tablespaces", 50, "7", 7, "0"),
+    ("oracle_max_locks", 100, "7", 7, "x"),
+    ("oracle_max_settings", 40, "7", 7, "-1"),
     ("database_advisor_max_tables", 300, "7", 7, "0"),
     ("database_advisor_max_columns", 300, "7", 7, "0"),
     ("database_advisor_max_indexes_per_table", 100, "7", 7, "0"),
@@ -98,6 +106,16 @@ def test_a_blank_env_leaves_an_invalid_kwarg_failed_closed(name: str, blank: str
     settings = load_settings({name: "ftp://mirror.example"}, {"SHARPIT_" + name.upper(): blank})
 
     assert getattr(settings, name) is None
+
+
+@pytest.mark.parametrize("name", [case[0] for case in SETTINGS_05 if case[0].startswith("oracle_max_")])
+@pytest.mark.parametrize("raw", ["0", "-1", "2147483647", "many"])
+def test_an_invalid_oracle_limit_is_the_default_with_a_warning(name: str, raw: str) -> None:
+    settings = load_settings({}, {"SHARPIT_" + name.upper(): raw})
+
+    assert getattr(settings, name) == getattr(SharpitSettings(), name)
+    assert len(settings.warnings) == 1
+    assert "SHARPIT_" + name.upper() in settings.warnings[0]
 
 
 @pytest.mark.parametrize("name", _BASE_URIS)

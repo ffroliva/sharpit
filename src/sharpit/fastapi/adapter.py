@@ -20,6 +20,7 @@ from sharpit.engine import guard, sqla, tools
 from sharpit.engine.capture import activity, route_path
 from sharpit.engine.capture.logtail import log_events
 from sharpit.engine.collectors import alembic
+from sharpit.engine.collectors.oracle import service as oracle
 from sharpit.engine.context import SharpitContext
 from sharpit.engine.headers import security_headers
 from sharpit.engine.paging import parse_int_param
@@ -171,6 +172,7 @@ def available_reasons(ctx: SharpitContext) -> dict[str, str | None]:
     reasons["activity"] = activity.unavailable_reason(ctx)
     reasons["alembic"] = alembic.unavailable_reason(ctx)
     reasons["database-connection-pools"] = sqla.unavailable_reason()
+    reasons["oracle"] = oracle.unavailable_reason(ctx)
     reasons.update(PANEL_REASONS)  # the agent-sensor panels: code inventory and code paths have no sensor here
     if ctx.capture.sensors is not None:  # QuarkusPanelAvailability: Side Effects is available once its service is armed
         reasons["side-effects"] = None

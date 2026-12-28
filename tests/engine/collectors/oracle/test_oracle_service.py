@@ -297,11 +297,11 @@ def test_a_complete_read_says_so(clock: Any, driver: str) -> None:
     assert len(source["sections"]) == 8
 
 
-def test_waits_beyond_the_limit_are_compared_but_not_shown(clock: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(service, "RowLimits", lambda: common.RowLimits(max_waits=1))
+def test_waits_beyond_the_limit_are_compared_but_not_shown(clock: Any) -> None:
     server = _server()
     columns, _rows = server.answers[sql_objects.WAIT_EVENTS_CONTAINER]
     ctx, _engine = _one(server)
+    ctx.settings = dataclasses.replace(ctx.settings, oracle_max_waits=1)
     server.answers[sql_objects.WAIT_EVENTS_CONTAINER] = columns, [("Commit", "a", 5, 0, 9), ("Commit", "b", 5, 0, 8)]
     _read(ctx)
     clock.ms = 20_000
@@ -310,12 +310,12 @@ def test_waits_beyond_the_limit_are_compared_but_not_shown(clock: Any, monkeypat
     assert [(wait["event"], wait["deltaWaits"]) for wait in waits] == [("b", "2")]
 
 
-def test_a_cut_section_is_named_with_the_rows_it_kept(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(service, "RowLimits", lambda: common.RowLimits(max_waits=1))
+def test_a_cut_section_is_named_with_the_rows_it_kept() -> None:
     server = _server()
     columns, _rows = server.answers[sql_objects.WAIT_EVENTS_CONTAINER]
     server.answers[sql_objects.WAIT_EVENTS_CONTAINER] = columns, [("Commit", "a", 5, 0, 9), ("Commit", "b", 5, 0, 8)]
     ctx, _engine = _one(server)
+    ctx.settings = dataclasses.replace(ctx.settings, oracle_max_waits=1)
     report = _read(ctx)
     assert (report["status"], report["message"], report["truncated"]) == (
         "PARTIAL",

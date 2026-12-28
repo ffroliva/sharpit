@@ -17,6 +17,14 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - `GET /sharpit/api/activity` has `sampling` (null while sampling is off), `GET /sharpit/api/activity/request/{id}` has
   `childrenSampled`, and `GET /sharpit/api/side-effects` and `GET /sharpit/api/side-effects/sensor` have
   `requestsNotSampled`. The last two are null when the value is not known.
+- The `oracle` panel, ported from BootUI, reports what Oracle Database 19c or later knows of itself: vital signs and DB
+  time, sessions and locks, statements, wait events, tables, indexes, tablespaces and settings. It reads on request only,
+  with `POST /sharpit/api/oracle/read` or `sharpit db oracle read`, in a read-only transaction on the application's own
+  SQLAlchemy engines (python-oracledb, sync and async). `GET /sharpit/api/oracle`, `sharpit db oracle report` and the MCP
+  tool `get_oracle_report` return the last read. BootUI also serves the read over MCP; sharpit does not. No view of the
+  Diagnostics Pack or the Tuning Pack is queried, and a missing grant affects its own section only. The row limits are
+  `SHARPIT_ORACLE_MAX_*`. The console page shows the last report, and only its button starts a read; a value that could
+  not be read is shown as unknown, and a skipped or failed section names its reason and the grant that it needs.
 - The runtime journal records the `orm` source: one event for each SQLAlchemy ORM session of a request, with its
   statements, connection acquisitions, flushes (automatic, explicit, and at a commit), flush time without the statements,
   and the largest number of entities seen in its identity map, which is a lower bound. Entities, parameters and

@@ -20,6 +20,7 @@ LOCAL = ("127.0.0.1", 50000)
 PANELS_05 = (
     "transactions",
     "mysql",
+    "oracle",
     "security",
     "security-logs",
     "database-advisor",

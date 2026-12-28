@@ -25,3 +25,20 @@ export function scannedWhen(ms: number, now = Date.now()): string {
     ? `today ${time}`
     : at.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 }
+
+/** The name each source of a report is shown under: one that several sources have takes the next unused number, `name (2)`. */
+export function sourceLabels(sources: readonly { name: string }[]): string[] {
+  const counts = new Map<string, number>();
+  for (const { name } of sources) counts.set(name, (counts.get(name) ?? 0) + 1);
+  const used = new Set(counts.keys());
+  const next = new Map<string, number>();
+  return sources.map(({ name }) => {
+    if (counts.get(name) === 1) return name;
+    let number = next.get(name) ?? 1;
+    while (used.has(`${name} (${number})`)) number += 1;
+    const label = `${name} (${number})`;
+    used.add(label);
+    next.set(name, number + 1);
+    return label;
+  });
+}

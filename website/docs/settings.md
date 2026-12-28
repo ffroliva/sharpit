@@ -24,7 +24,7 @@ The request id response header is enabled by default when the `http-exchanges` p
 | `SHARPIT_AUTHENTICATION_TOKEN` | `authentication_token` | generated | bearer token for untrusted sources |
 | `SHARPIT_READ_ONLY` | `read_only` | `false` | refuse every write action |
 | `SHARPIT_PANELS_<ID>_ENABLED` | `panels={"<id>": {"enabled": ...}}` | `true` | per-panel switch |
-| `SHARPIT_PANELS_<ID>_READ_ONLY` | `panels={"<id>": {"read_only": ...}}` | `false` | per-panel read-only; `<ID>` is the panel id in capitals with `-` as `_`: `OVERVIEW`, `CONFIG`, `MAPPINGS`, `LOGGERS`, `BEANS`, `VULNERABILITIES`, `MCP_SERVER`, `CLI`, `ACTIVITY`, `HTTP_EXCHANGES`, `EXCEPTIONS`, `SQL_TRACE`, `LOG_TAIL`, `ALEMBIC`, `DATABASE_CONNECTION_POOLS`, `HEALTH`, `THREADS`, `REST_API`, `HTTP_PROBE`, `LIVE_MEMORY`, `DATA`, `TRANSACTIONS`, `POSTGRESQL`, `MYSQL`, `TRACES`, `SECURITY`, `SECURITY_LOGS`, `DATABASE_ADVISOR`, `ARCHITECTURE`, `SQLALCHEMY_STATISTICS`, `FASTAPI_SECURITY`, `FASTAPI`, `METRICS`, `STARTUP`, `PROFILE_DIFF`, `SCHEDULED`, `AI`, `JAVA_AGENT`, `CODE_INVENTORY`, `CODE_PATHS`, `SIDE_EFFECTS`, `EMAIL`, `PENTESTING`, `CACHE`, `DEV_SERVICES`, `RUNTIME_INSIGHTS` |
+| `SHARPIT_PANELS_<ID>_READ_ONLY` | `panels={"<id>": {"read_only": ...}}` | `false` | per-panel read-only; `<ID>` is the panel id in capitals with `-` as `_`: `OVERVIEW`, `CONFIG`, `MAPPINGS`, `LOGGERS`, `BEANS`, `VULNERABILITIES`, `MCP_SERVER`, `CLI`, `ACTIVITY`, `HTTP_EXCHANGES`, `EXCEPTIONS`, `SQL_TRACE`, `LOG_TAIL`, `ALEMBIC`, `DATABASE_CONNECTION_POOLS`, `HEALTH`, `THREADS`, `REST_API`, `HTTP_PROBE`, `LIVE_MEMORY`, `DATA`, `TRANSACTIONS`, `POSTGRESQL`, `MYSQL`, `ORACLE`, `TRACES`, `SECURITY`, `SECURITY_LOGS`, `DATABASE_ADVISOR`, `ARCHITECTURE`, `SQLALCHEMY_STATISTICS`, `FASTAPI_SECURITY`, `FASTAPI`, `METRICS`, `STARTUP`, `PROFILE_DIFF`, `SCHEDULED`, `AI`, `JAVA_AGENT`, `CODE_INVENTORY`, `CODE_PATHS`, `SIDE_EFFECTS`, `EMAIL`, `PENTESTING`, `CACHE`, `DEV_SERVICES`, `RUNTIME_INSIGHTS` |
 | `SHARPIT_EXPOSE_VALUES` | `expose_values` | `MASKED` | `MASKED`, `METADATA_ONLY` or `FULL` (FULL logs a warning) |
 | `SHARPIT_MASK_SECRETS` | `mask_secrets` | `true` | mask secret-looking names and values; sharpit's own token is masked even when `false` |
 | `SHARPIT_SHOW_BANNER` | `show_banner` | `true` | print the startup banner to stderr |
@@ -148,6 +148,14 @@ The request id response header is enabled by default when the `http-exchanges` p
 | `SHARPIT_MYSQL_MAX_LOCK_WAITS` | `mysql_max_lock_waits` | `100` | lock waits listed |
 | `SHARPIT_MYSQL_MAX_REPLICATION_CHANNELS` | `mysql_max_replication_channels` | `10` | replication channels listed |
 | `SHARPIT_MYSQL_MAX_SETTINGS` | `mysql_max_settings` | `40` | server variables listed |
+| `SHARPIT_ORACLE_MAX_SESSIONS` | `oracle_max_sessions` | `100` | sessions listed by one Oracle read; at most 10 more that block a listed one are added |
+| `SHARPIT_ORACLE_MAX_STATEMENTS` | `oracle_max_statements` | `100` | top statements listed, by total elapsed time |
+| `SHARPIT_ORACLE_MAX_WAITS` | `oracle_max_waits` | `50` | wait events listed |
+| `SHARPIT_ORACLE_MAX_INDEXES` | `oracle_max_indexes` | `500` | indexes listed |
+| `SHARPIT_ORACLE_MAX_TABLES` | `oracle_max_tables` | `200` | tables listed |
+| `SHARPIT_ORACLE_MAX_TABLESPACES` | `oracle_max_tablespaces` | `50` | tablespaces, or quotas of the schema, listed |
+| `SHARPIT_ORACLE_MAX_LOCKS` | `oracle_max_locks` | `100` | contending locks listed |
+| `SHARPIT_ORACLE_MAX_SETTINGS` | `oracle_max_settings` | `40` | server parameters and NLS settings listed |
 | `SHARPIT_DATABASE_ADVISOR_MAX_TABLES` | `database_advisor_max_tables` | `300` | tables the Database Advisor scan reads |
 | `SHARPIT_DATABASE_ADVISOR_MAX_COLUMNS` | `database_advisor_max_columns` | `300` | columns read per table |
 | `SHARPIT_DATABASE_ADVISOR_MAX_INDEXES_PER_TABLE` | `database_advisor_max_indexes_per_table` | `100` | indexes read per table |
@@ -155,7 +163,7 @@ The request id response header is enabled by default when the `http-exchanges` p
 | `SHARPIT_ARCHITECTURE_MAX_FILES` | `architecture_max_files` | `2000` | source files the app-source index reads; also bounds the security and FastAPI advisor scans |
 | `SHARPIT_ARCHITECTURE_MAX_FILE_BYTES` | `architecture_max_file_bytes` | `524288` | largest source file the index reads, in bytes |
 
-The PostgreSQL and MySQL limits take a whole number from 1 to 2147483646; the other sizes and thresholds take a whole
+The PostgreSQL, MySQL and Oracle limits take a whole number from 1 to 2147483646; the other sizes and thresholds take a whole
 number above 0 (the N+1 thresholds and `SHARPIT_ACTIVITY_UNBOUNDED_READ_FACTOR` count anything below 2 as 2, and
 `SHARPIT_SQL_TRACE_SLOW_QUERY_THRESHOLD_MILLIS` accepts 0 to switch the check off).
 

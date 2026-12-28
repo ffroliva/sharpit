@@ -174,6 +174,14 @@ class SharpitSettings:
     mysql_max_lock_waits: int = 100
     mysql_max_replication_channels: int = 10
     mysql_max_settings: int = 40
+    oracle_max_sessions: int = 100
+    oracle_max_statements: int = 100
+    oracle_max_waits: int = 50
+    oracle_max_indexes: int = 500
+    oracle_max_tables: int = 200
+    oracle_max_tablespaces: int = 50
+    oracle_max_locks: int = 100
+    oracle_max_settings: int = 40
     database_advisor_max_tables: int = 300
     database_advisor_max_columns: int = 300
     database_advisor_max_indexes_per_table: int = 100

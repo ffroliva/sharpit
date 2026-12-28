@@ -48,6 +48,7 @@ DISCOVERY_PANELS = (
     "health",
     "postgresql",
     "mysql",
+    "oracle",
     "database-advisor",
     "sqlalchemy-statistics",
 )  # panels that read the registered engines

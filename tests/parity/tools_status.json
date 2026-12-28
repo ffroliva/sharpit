@@ -63,13 +63,8 @@
     },
     {
       "name": "oracle_read",
-      "status": "missing",
-      "reason": "Oracle panel tool added in BootUI 2.8.0 (PR #1890); sharpit ports it in 0.13.0."
-    },
-    {
-      "name": "get_oracle_report",
-      "status": "missing",
-      "reason": "Oracle panel tool added in BootUI 2.8.0 (PR #1890); sharpit ports it in 0.13.0."
+      "status": "partial",
+      "reason": "The description names SQLAlchemy engines where BootUI's names JDBC datasources."
     },
     {
       "name": "get_database_connection_pool_sizing",

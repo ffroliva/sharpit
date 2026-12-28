@@ -1156,6 +1156,23 @@ def test_the_nightly_requires_only_live_tests_that_exist() -> None:
     assert required - defined == set()
 
 
+ORACLE_LAYERS = [
+    "src/sharpit/engine/collectors/oracle",
+    "src/sharpit/engine/dbread.py",
+    "src/sharpit/engine/sqla/readonly.py",
+    "src/sharpit/engine/tools04/_dbread.py",
+    "src/sharpit/engine/tools04/oracle.py",
+    "src/sharpit/fastapi/routes/oracle.py",
+]
+
+
+@pytest.mark.parametrize("layer", ORACLE_LAYERS)
+def test_a_push_to_a_layer_of_the_oracle_panel_runs_its_live_tests(layer: str) -> None:
+    assert (Path(__file__).parents[1] / layer).exists()
+    pushed = re.findall(r'^      - "([^"]+)"$', NIGHTLY_LIVE.split("  schedule:", 1)[0], re.MULTILINE)
+    assert layer in [path.removesuffix("/**") for path in pushed]
+
+
 def test_the_nightly_checks_every_leg_and_required_test() -> None:
     assert _nightly_check() == (
         'live.xml --legs "${legs[@]}" --require test_a_server_answers=1 test_oracle_row '

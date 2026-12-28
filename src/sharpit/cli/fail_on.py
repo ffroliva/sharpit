@@ -107,6 +107,7 @@ INSUFFICIENT_TOOLS: frozenset[str] = frozenset(
 EXCLUDED: Mapping[str, str] = {
     "get_postgresql_report": "runtime views have no severities to gate on.",
     "get_mysql_report": "runtime views have no severities to gate on.",
+    "get_oracle_report": "runtime views have no severities to gate on.",
     "get_exceptions": "sharpit records no caught-in-code evidence, so this gate cannot be evaluated.",
 }
 

@@ -44,8 +44,6 @@ const ALLOWED: Record<string, string> = {
   "views/FastapiSecurity.svelte r": UNCHECKED,
   "views/HttpProbe.svelte route.key": UNCHECKED,
   "views/Loggers.svelte row.name": UNCHECKED,
-  "views/MySql.svelte ds.name": UNCHECKED,
-  "views/PostgreSql.svelte db.name": UNCHECKED,
   "views/SecurityLogs.svelte row.name": UNCHECKED,
   "views/SecurityLogs.svelte summary.type": UNCHECKED,
   "views/ServerStatus.svelte t.name": UNCHECKED,

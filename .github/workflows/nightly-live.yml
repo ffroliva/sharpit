@@ -9,6 +9,9 @@ on:
     branches: [main, mvp, "release/**"]
     paths:
       - "src/sharpit/engine/collectors/oracle/**"
+      - "src/sharpit/engine/tools04/_dbread.py"
+      - "src/sharpit/engine/tools04/oracle.py"
+      - "src/sharpit/fastapi/routes/oracle.py"
       - "src/sharpit/engine/sqla/readonly.py"
       - "src/sharpit/engine/dbread.py"
       - "src/sharpit/engine/masking.py"
@@ -146,6 +149,8 @@ jobs:
           test_an_account_without_grants_reads_its_own_tables_and_no_false_zeros=2
           test_an_account_in_another_schema_does_not_report_its_own_segments=2
           test_a_connection_to_the_root_container_reports_each_metric_once=2
+          test_an_application_serves_one_read_over_http_mcp_and_the_command_line=2
+          test_an_application_with_a_read_only_or_disabled_panel_never_asks_the_server=2
           test_the_server_refuses_an_insert_inside_the_read_and_takes_it_outside=2
           test_without_the_read_only_statement_the_insert_runs=2
           test_the_transaction_and_the_connections_of_the_application_survive_a_read=2

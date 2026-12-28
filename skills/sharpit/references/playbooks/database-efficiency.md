@@ -7,7 +7,7 @@ Load the [shared contract](README.md); the goal is confirmed application fixes, 
 
 ## Prerequisites
 
-Confirm the relevant datasource, database engine (SQLite, PostgreSQL, MySQL), SQLAlchemy or DB-API client, SQL capture
+Confirm the relevant datasource, database engine (SQLite, PostgreSQL, MySQL, Oracle), SQLAlchemy or DB-API client, SQL capture
 state, representative data/request, source code, and authorization. Non-SQLAlchemy database clients or uninstrumented
 connections provide partial evidence.
 SQL capture sees SQLAlchemy engines and connections opened with `sqlite3.connect` after sharpit attaches; a
@@ -46,8 +46,9 @@ change SQL capture without approval.
 5. If cached findings are stale or insufficient, propose `sharpit db scan` (CLI only, after the user's approval) (`sharpit db scan --json`). A named
    delegation covers only its named scan: `sharpit db scan` (CLI only, after the user's approval) contacts the database for schema and index metadata
    and needs that separate explicit approval. Rescan only within the approved scope.
-6. If the hypothesis needs operational evidence, read `get_mysql_report` or `get_postgresql_report`. Raw live reads (`sharpit db mysql read --json`, `sharpit db postgres read --json`) are CLI-only actions and require explicit user approval first. Server-wide counters include other clients; absent observed index activity never authorizes dropping an index.
-   Follow [the database recipe](../runtime-recipes.md#read-mysql-and-postgresql-operational-evidence).
+6. If the hypothesis needs operational evidence, read `get_mysql_report`, `get_oracle_report` or `get_postgresql_report`. Raw live reads (`sharpit db mysql read --json`, `sharpit db oracle read --json`, `sharpit db postgres read --json`) are CLI-only actions and require explicit user approval first. Server-wide counters include other clients; absent observed index activity never authorizes dropping an index.
+   Follow [the database recipe](../runtime-recipes.md#read-mysql-and-postgresql-operational-evidence), or
+   [the Oracle recipe](../runtime-recipes.md#read-oracle-operational-evidence).
 7. BootUI’s lazy-SQL-after-handler check is not applicable: sharpit reports this insight kind as `NOT_APPLICABLE` (`lazy_sql_after_handler.py`), so it cannot establish that behavior.
 8. For connection-pool contention or sizing, read `get_database_connection_pool_sizing` (`sharpit db pool-sizing --json`)
    and, when `runtimeInsightsObservationId` is present, open `get_runtime_insight` (`sharpit insights show <id> --json`).

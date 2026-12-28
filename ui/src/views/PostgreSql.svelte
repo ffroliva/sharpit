@@ -3,7 +3,7 @@
   import { errorText, get, post } from '../lib/api';
   import { loader } from '../lib/load.svelte';
   import { panelActionReason } from '../lib/panelState';
-  import { scannedWhen } from '../lib/format';
+  import { scannedWhen, sourceLabels } from '../lib/format';
   import type { Panel } from '../lib/types';
 
   // BootUI 2.2.0 PostgresInsightReport (contract §5); only the fields this view reads are typed.
@@ -32,6 +32,7 @@
   let reading = $state(false);
   let latest = $state<Report | null>(null); // the POST answers the report it read: no second GET
   const shown = $derived(latest ?? report.data);
+  const labels = $derived(sourceLabels(shown?.databases ?? []));
   let failure = $state<string | null>(null);
 
   /** The only call that connects to PostgreSQL; GET serves the last read. */
@@ -78,9 +79,9 @@
       {#if r.readAt} · read {scannedWhen(r.readAt)}{/if} · {r.disclaimer}
     </p>
     {#if r.message}<p class="sm meta">{r.message}</p>{/if}
-    {#each r.databases as db (db.name)}
-      <section class="block" aria-label={db.name}>
-        <h2 class="mono">{db.name}</h2>
+    {#each r.databases as db, at (at)}
+      <section class="block" aria-label={labels[at]}>
+        <h2 class="mono">{labels[at]}</h2>
         <p class="sm">
           <span class={statusClass(db.status)}>{db.status}</span>
           {#if db.databaseName} · database <span class="mono">{db.databaseName}</span>{/if}

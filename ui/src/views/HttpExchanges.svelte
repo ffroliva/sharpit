@@ -197,7 +197,9 @@
   .exchanges-view { height: 100%; min-height: 0; display: grid; grid-template-rows: minmax(0, 42%) minmax(0, 1fr); }
   .routes { min-height: 0; padding: var(--s4); overflow: auto; }
   .route-table { width: 100%; }
+  .route-table th { min-width: 3.5rem; } /* no column narrower than the console's others, rows or none */
   .statuses span { display: block; white-space: nowrap; }
+  .route-table td:nth-child(n+4) { white-space: nowrap; } /* a figure stays with its unit; a narrow table scrolls */
   .route-table td:first-child > * { display: block; }
   @media (max-width: 720px) { .route-table { display: block; overflow-x: auto; } }
   tr.detail td { height: auto; padding: var(--s2) var(--s4); background: var(--rail); }

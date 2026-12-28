@@ -83,8 +83,8 @@ switch) runs only through the `sharpit` CLI or `POST {api}/cli/tools/<tool>`.
   requests to the application's own endpoints on localhost, to reproduce a slow or failing route; requests that change
   data wait for approval. Without that grant the agent sends no request to the application's own endpoints, with
   `curl` or any other tool. `vulnerabilities_scan` sends package names and versions to the configured
-  vulnerability provider (OSV.dev by default) and, when EPSS is enabled, CVE identifiers to FIRST: run it only when the delegation also permits outbound lookups. `mysql_read` and
-  `postgresql_read` query the database server: run them only when the delegation names them. Clears, pauses, resumes,
+  vulnerability provider (OSV.dev by default) and, when EPSS is enabled, CVE identifiers to FIRST: run it only when the delegation also permits outbound lookups. `mysql_read`,
+  `oracle_read` and `postgresql_read` query the database server: run them only when the delegation names them. Clears, pauses, resumes,
   low-footprint mode, sensor switches, and SQLAlchemy statistics change what the application records for everyone
   using it: list them under Approval even then.
 - **Masking stays on.** Never set `SHARPIT_EXPOSE_VALUES=FULL`, `SHARPIT_MASK_SECRETS=false`, or
