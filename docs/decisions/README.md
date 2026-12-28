@@ -10,4 +10,5 @@ Each record states the decision, its status, and the code or tests that enforce 
 - [Dependency audit tooling](004-dependency-audit-tooling.md) records the decision not to adopt OWASP Dependency-Check and the package and workflow audit coverage.
 - [SARIF run coverage](sarif-run-coverage.md) records what a SARIF log carries about the advisors a pytest run did not check.
 - [SQL row-limit facts](sql-row-limit-facts.md) records why the row-limit verdict is computed from the statement before masking, and that 0.11.0 does not wire it into capture because of the listener budget; `large-result-set` reads the row limit from the masked text instead.
+- [Garbage-collection pause callback](gc-pause-callback.md) records why one function stays in `gc.callbacks` while requests are recorded, what it may not do, and the one file that may register it.
 - [Connection pool evidence](connection-pool-evidence.md) records why pool waits stay unknown, why a timeout is reported with the known pools and given to none, and that no library function is patched.

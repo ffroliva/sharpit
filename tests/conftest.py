@@ -39,6 +39,7 @@ from _tracer_provider import kept_tracer_provider
 from sharpit.engine import sqla
 from sharpit.engine.appsource import SourceIndex
 from sharpit.engine.capture import transactions
+from sharpit.engine.sensors import gc_pauses
 from sharpit.engine.sources import sqlite
 from sharpit.engine.sqltext.identity import KEY_BYTES, KEY_NAME, load_key
 
@@ -219,6 +220,10 @@ def pytest_pycollect_makemodule(module_path: Path, parent: Any) -> pytest.Module
     return _CheckedModule.from_parent(parent, path=module_path)
 
 
+# The heap of a test process is large, so its own collections take 1 ms and more at any point of a test, and each would
+# be a ``gc`` event in a journal whose events the test counts. The tests of the pauses set the shipped value again.
+gc_pauses.THRESHOLD_NS = sys.maxsize
+
 TIMING_MODULES = (
     "test_capture_overhead.py",
     "test_mask_error_overhead.py",  # masking redesign, Task 5
@@ -244,6 +249,7 @@ TIMING_MODULES = (
     "test_orm_journal_overhead.py",  # the ORM session events: listeners on vs off per session
     "test_mail_overhead.py",  # lane W7 E: the sendmail wrapper, suspended
     "test_request_sampler_overhead.py",  # the request sampler: one decision below and above the threshold
+    "test_gc_pause_overhead.py",  # the garbage-collection callback, per collection and per request end
     "test_live_activity_overhead.py",  # lane L3.13: the Live Activity read over a full journal, wall budget
 )  # every module that times a budget (tests/test_overhead_harness.py keeps this complete)
 
@@ -455,6 +461,11 @@ class SideEffectGuard:
         self._environ = _environ()
         self._interpreter = _interpreter_state()
         self.source_reads.clear()
+
+    def installed(self) -> None:
+        """Take ``gc.callbacks`` from now on: an installation registers its callback there, and only a read may not.
+        Everything else, the collector's settings and the trace and profile hooks included, keeps its baseline."""
+        self._interpreter["gc.callbacks"] = tuple(gc.callbacks)
 
     def block_network(self) -> None:
         for owner, attr in ((socket.socket, "connect"), *((socket, n) for n in _BLOCKED[1:])):

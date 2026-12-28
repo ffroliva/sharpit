@@ -64,7 +64,8 @@ def test_http_journal_event_offered_once_per_request_with_bootui_fields() -> Non
     client, journal, _ = _world()
     assert client.get("/api/items/42").status_code == 200
     record = _one(journal)
-    assert set(record) == ENVELOPE | PAYLOAD | {"route"}
+    with_a_pause = {"gcPauseNanos", "gcOldestGeneration"}  # only when a collection of 1 ms or more ran meanwhile
+    assert set(record) - with_a_pause == ENVELOPE | PAYLOAD | {"route", "gcPauses"}
     assert record["method"] == "GET"
     assert record["status"] == 200
     assert record["operation"] is None

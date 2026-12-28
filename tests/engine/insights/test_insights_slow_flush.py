@@ -369,6 +369,7 @@ def test_dropped_orm_events_are_never_reported_as_not_applicable() -> None:
 def test_slow_flush_read_has_no_side_effects(no_side_effects: Any) -> None:
     app = FastAPI()
     install(app, enabled="ON", show_banner=False, config_scan=False, state_dir=str(no_side_effects.state_dir))
+    no_side_effects.installed()
     no_side_effects.unblock_network()
     client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000), follow_redirects=False)
     assert client.get("/sharpit/api/runtime-insights").status_code == 200

@@ -38,6 +38,7 @@ from sharpit.engine.collectors.insights.sqlcapture import NOT_RECORDED_SUFFIX, S
 from sharpit.engine.collectors.insights.sqlcapture import UNREADABLE as SQL_CAPTURE_UNREADABLE
 from sharpit.engine.collectors.insights.sqlcapture import for_context as sql_capture_for
 from sharpit.engine.collectors.insights.text import UNDER_DEFAULT_FLOOR, counted, stable_hash
+from sharpit.engine.sensors import gc_pauses
 from sharpit.engine.spi import RouteInfo
 from sharpit.engine.sqla import leases
 from sharpit.engine.sqla.leases import OpenConnections, Pools
@@ -640,6 +641,13 @@ def _detail(
     }  # fmt: skip
 
 
+def _gc_unavailable(ctx: SharpitContext) -> str | None:
+    pauses = ctx.capture.gc_pauses
+    if pauses is None or pauses.measuring():  # None: the journal takes no request, which is that source's reason
+        return None
+    return gc_pauses.NOT_ASSESSED if gc_pauses.free_threaded() else gc_pauses.NOT_MEASURED
+
+
 def _producing(ctx: SharpitContext, panel_enabled: Callable[[str], bool], source: str) -> bool:
     """A source whose listener is not armed here is not recorded, however enabled."""
     if source == "http":  # a too-late install added no capture middleware: no request is recorded
@@ -648,6 +656,8 @@ def _producing(ctx: SharpitContext, panel_enabled: Callable[[str], bool], source
         return not panel_enabled("transactions") or transactions.following(ctx)
     if source == "orm":
         return sqla.following_sessions(ctx)
+    if source == gc_pauses.SOURCE:
+        return _gc_unavailable(ctx) is None
     # no recorder (capture or its panel off): the SQL-capture state already says why, as it does for ``sql``
     return source != "connection" or ctx.capture.sql_trace is None or sqla.following_connections(ctx)
 
@@ -685,6 +695,8 @@ def insights_service(ctx: SharpitContext) -> InsightsService:
     def disabled_reason(source: str) -> str | None:
         if source == "transaction" and not ctx.settings.transactions_enabled:
             return "Transactions are disabled via SHARPIT_TRANSACTIONS_ENABLED=false."
+        if source == gc_pauses.SOURCE:
+            return _gc_unavailable(ctx)
         return sqla.sessions_unavailable_reason(ctx) if source == "orm" else None
 
     def open_transactions() -> tuple[dict[str, object], ...]:

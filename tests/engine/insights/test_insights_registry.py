@@ -47,7 +47,7 @@ BOOTUI_KINDS = (
      {"connection", "rest-client", "ai"}),
     ("lazy-sql-after-handler", "SQL after the handler returned", REQ, {"http", "sql"}, {"transaction"}),
     ("event-loop-blocking", "Blocking on event loops", REQ, {"sql"}, set()),
-    ("gc-inflated-latency", "Pauses during slow requests", REQ, {"http", "gc", "resources"}, set()),
+    ("gc-inflated-latency", "Pauses during slow requests", REQ, {"http", "gc"}, set()),  # adapted: no resources source
     ("heap-growth-after-gc", "Heap growth after GC", REQ, {"gc"}, set()),
     ("ai-usage-by-route", "AI usage by route", "TRACE_ID", {"ai"}, set()),
     ("framework-warnings-by-route", "Framework warnings by route", REQ, {"log"}, set()),

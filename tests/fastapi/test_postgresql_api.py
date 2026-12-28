@@ -75,6 +75,7 @@ def test_get_no_side_effects(no_side_effects: SideEffectGuard) -> None:
         no_side_effects.block_network()
         no_side_effects.rebaseline()  # install() and the engine's dialect import are not the GET under test
         response = client.get(URL)
+        no_side_effects.finish()  # before the shutdown, which is no read
     assert response.status_code == 200
     assert response.json()["status"] == "NOT_READ"
     assert no_side_effects.violations == []

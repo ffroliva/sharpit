@@ -571,10 +571,10 @@
         {
           "kind": "gc-inflated-latency",
           "title": "Pauses during slow requests",
-          "status": "NOT_APPLICABLE",
-          "eligibleRequests": 0,
+          "status": "EVALUATED",
+          "eligibleRequests": 1,
           "findings": 0,
-          "reason": "The runtime journal does not record the gc source (SHARPIT_RUNTIME_JOURNAL_SOURCES)."
+          "reason": null
         },
         {
           "kind": "heap-growth-after-gc",
@@ -1485,10 +1485,10 @@
         {
           "kind": "gc-inflated-latency",
           "title": "Pauses during slow requests",
-          "status": "NOT_APPLICABLE",
-          "eligibleRequests": 0,
+          "status": "EVALUATED",
+          "eligibleRequests": 1,
           "findings": 0,
-          "reason": "The runtime journal does not record the gc source (SHARPIT_RUNTIME_JOURNAL_SOURCES)."
+          "reason": null
         },
         {
           "kind": "heap-growth-after-gc",
@@ -2728,10 +2728,10 @@
         {
           "kind": "gc-inflated-latency",
           "title": "Pauses during slow requests",
-          "status": "NOT_APPLICABLE",
-          "eligibleRequests": 0,
+          "status": "EVALUATED",
+          "eligibleRequests": 4,
           "findings": 0,
-          "reason": "The runtime journal does not record the gc source (SHARPIT_RUNTIME_JOURNAL_SOURCES)."
+          "reason": null
         },
         {
           "kind": "heap-growth-after-gc",
@@ -3991,10 +3991,10 @@
         {
           "kind": "gc-inflated-latency",
           "title": "Pauses during slow requests",
-          "status": "NOT_APPLICABLE",
-          "eligibleRequests": 0,
+          "status": "EVALUATED",
+          "eligibleRequests": 5,
           "findings": 0,
-          "reason": "The runtime journal does not record the gc source (SHARPIT_RUNTIME_JOURNAL_SOURCES)."
+          "reason": null
         },
         {
           "kind": "heap-growth-after-gc",
