@@ -93,7 +93,12 @@ def _hide_login(value: str) -> str:
     if slash < 0:
         return value
     before = value[:slash]
-    start = 0 if not before else slash if before[-1].isspace() else slash - len(before.rsplit(None, 1)[-1])
+    if not before:
+        start = 0
+    elif before[-1].isspace():
+        start = slash
+    else:
+        start = slash - len(before.rsplit(None, 1)[-1])
     if '"' in before:  # a quoted name can hold spaces
         start = min(start, before.index('"'))
     scheme = _SCHEME.match(value, start)

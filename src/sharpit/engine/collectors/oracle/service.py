@@ -241,7 +241,12 @@ class _Reader:
             )
         except TimeoutError:
             # what was read is dropped: the thread may still write it, and a section that it did not reach looks empty
-            reason = (dbread.BUDGET_RAN_OUT if started else NO_CONNECTION) if self.budget.exhausted() else WITHHELD
+            if not self.budget.exhausted():
+                reason = WITHHELD
+            elif started:
+                reason = dbread.BUDGET_RAN_OUT
+            else:
+                reason = NO_CONNECTION
             return empty_data_source(shown, reason)
         except Exception as exc:  # noqa: BLE001 - every failure of one engine is that engine's entry
             if not finished:
