@@ -311,13 +311,13 @@ def profile_from_events(
     entries, anchor, ai_calls, collections, ai_owners = _index_entries(
         records, request_id, panel_enabled, evicted_request_of, sequences
     )
+    if anchor is None and unsampled and visible({"source": "http"}, panel_enabled):
+        return unavailable(safe_id, unsampled_reason(safe_id))
     if anchor is None:
-        if unsampled and visible({"source": "http"}, panel_enabled):
-            return unavailable(safe_id, unsampled_reason(safe_id))
         return unavailable(safe_id, not_retained_reason(safe_id))
+    who = safe_id if safe_id is not None else "the request"
     if not visible(anchor, panel_enabled):
         panel = panel_of(anchor)
-        who = safe_id if safe_id is not None else "the request"
         return unavailable(safe_id, f"The {panel} panel is disabled or unavailable, so {who} is not shown.")
     is_http = anchor.get("source") == "http"
     start = event_epoch_ms(anchor) or 0

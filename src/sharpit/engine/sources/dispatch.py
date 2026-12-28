@@ -104,11 +104,13 @@ def _raw_sqlite_seen() -> None:
             ctx.capture.raw_sqlite_seen = True
 
 
-def _records(ctx: SharpitContext) -> bool:
+def _records(ctx: SharpitContext, source: str) -> bool:
     """Recording, or paused while the journal records sql (BootUI SqlTraceRecorder.java:730-731)."""
     recorder = ctx.capture.sql_trace
-    return recorder is not None and (
-        recorder.recording or (ctx.capture.journal is not None and ctx.capture.journal.accepts("sql"))
+    return (
+        recorder is not None
+        and source not in ctx.capture.suspended_sources
+        and (recorder.recording or (ctx.capture.journal is not None and ctx.capture.journal.accepts("sql")))
     )
 
 
@@ -157,7 +159,7 @@ def recording(engine: object | None, source: str = "sqlalchemy") -> list[Sharpit
             c.capture.sql_delivered.add(source)
         if c.capture.sql_trace is None:
             continue
-        if (_records(c) and source not in c.capture.suspended_sources) or c.capture.sink_matcher is not None:
+        if _records(c, source) or c.capture.sink_matcher is not None:
             recording_contexts.append(c)
     return recording_contexts
 
@@ -272,17 +274,12 @@ def _trace_text(
     )
 
 
-def _captures_call_site(targets: list[SharpitContext], source: str) -> bool:
+def _call_site_for(targets: list[SharpitContext], source: str) -> str | None:
     for ctx in targets:
         recorder = ctx.capture.sql_trace
-        if (
-            recorder is not None
-            and recorder.capture_call_site
-            and _records(ctx)
-            and source not in ctx.capture.suspended_sources
-        ):
-            return True
-    return False
+        if recorder is not None and recorder.capture_call_site and _records(ctx, source):
+            return call_site(None)
+    return None
 
 
 def _check_sql_sinks(
@@ -310,7 +307,7 @@ def _record(event: SqlEvent, targets: list[SharpitContext]) -> None:
     info = REQUEST.get()
     if info is not None and not info.sampled:  # inline: a statement of a sampled request takes no extra call
         targets = [ctx for ctx in targets if _kept(ctx, event, info)]
-    site = call_site(None) if _captures_call_site(targets, event.source) else None
+    site = _call_site_for(targets, event.source)
     thread = threading.current_thread().name
     for ctx in targets:
         recorder = ctx.capture.sql_trace
@@ -320,7 +317,7 @@ def _record(event: SqlEvent, targets: list[SharpitContext]) -> None:
             dialect = event_dialect(event, lambda ctx=ctx: application_family(ctx))
             if (matcher := ctx.capture.sink_matcher) is not None and info is not None:
                 _check_sql_sinks(matcher, ctx, event, dialect, info)
-            if not (_records(ctx) and event.source not in ctx.capture.suspended_sources):
+            if not _records(ctx, event.source):
                 continue
             text = _trace_text(recorder, event, dialect, info, thread, site)
         except Exception as exc:  # noqa: BLE001
