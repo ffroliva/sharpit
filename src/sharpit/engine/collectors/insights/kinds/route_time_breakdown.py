@@ -191,8 +191,8 @@ def _split(route: str, warm: list[Breakdown], cold: Request | None, limitations:
         )  # fmt: skip
     ranked = totals.ranked()
     top = [f"{phase} {phases.percent(time, totals.whole)}" for phase, time in ranked[:3] if time]
-    # BootUI adds SLOWEST when prominent or the top phase holds half the time; with two phases the top always does
-    checks = [CHECKS[ranked[0][0]], SLOWEST]
+    dominant = ranked[0][1] * 2 >= totals.whole
+    checks = [CHECKS[ranked[0][0]], *([SLOWEST] if prominent or dominant else [])]
     return Finding(
         route, route, True, f"{warm_text}; {', '.join(top)}.{cold_text}", len(warm), len(warm), checks, _slowest(warm),
         phases.COLUMNS, totals.rows(), limitations, unlisted=None if prominent else NOT_PROMINENT,
@@ -201,7 +201,11 @@ def _split(route: str, warm: list[Breakdown], cold: Request | None, limitations:
 
 def _route(snapshot: Snapshot, route: str, requests: list[Request], cold_known: bool) -> tuple[Finding, int]:
     cold = requests[0] if cold_known else None
-    warm = [b for r in requests if r is not cold and (b := phases.breakdown_of(r)) is not None]
+    warm = [
+        b
+        for r in requests
+        if r is not cold and (b := phases.breakdown_of(r, snapshot.orm_totals.get(r.request_id))) is not None
+    ]
     unplaced = len(requests) - len(warm) - (cold is not None)
     limitations = _limitations(snapshot, cold_known, unplaced, warm)
     if len(warm) < MIN_WARM_REQUESTS:
@@ -212,7 +216,7 @@ def _route(snapshot: Snapshot, route: str, requests: list[Request], cold_known: 
 def evaluate(snapshot: Snapshot) -> Evaluation:
     cold_known = int(snapshot.status["evictedEvents"]) == 0  # ``firstRequestIsCold``
     by_route: dict[str, list[Request]] = defaultdict(list)
-    for request in project_requests(snapshot, "sql", "ai", "connection", "orm"):
+    for request in project_requests(snapshot, "sql", "ai", "connection"):
         by_route[request.route].append(request)
     findings: list[Finding] = []
     eligible = 0

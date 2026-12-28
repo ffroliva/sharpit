@@ -338,7 +338,7 @@ def _readonly_tx(run: Sampled, _: int) -> None:
     tx: Row = {
         "source": "transaction", "rolledBack": False, "nested": False, "savepoint": False, "startNanos": 0,
         "durationNanos": 20 * MS, "readOnly": False, "rollbackOnly": False, "failureClass": None, "begun": True,
-        "boundaryKnown": True, "thread": "t",
+        "boundaryKnown": True, "ormSession": True, "thread": "t",
     }  # fmt: skip
     orm_clean: Row = {
         "source": "orm", "persistenceUnit": None, "statementsIncomplete": False, "statements": 1,
@@ -350,6 +350,7 @@ def _readonly_tx(run: Sampled, _: int) -> None:
     select: Row = {
         "source": "sql", "sql": "select id from items where owner = ?", "callSite": "app.py:1", "dataSource": "db",
         "failed": False, "provenance": "EXECUTION", "durationNanos": 5 * MS, "completedNanos": 10 * MS, "thread": "t",
+        "textPartial": False,
     }  # fmt: skip
     run.request(f"GET {ITEMS}", tx, select, orm_clean)
 

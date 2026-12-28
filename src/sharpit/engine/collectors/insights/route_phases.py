@@ -54,7 +54,7 @@ def union_nanos(spans: Iterable[tuple[int, int]]) -> int:
     return union
 
 
-def breakdown_of(request: Request) -> Breakdown | None:
+def breakdown_of(request: Request, orm: OrmTotals | None) -> Breakdown | None:
     """``Breakdown.of``: ``None`` when the request has no monotonic start or no duration (counted as unplaced)."""
     if request.start_nanos is None or request.duration_nanos is None:
         return None
@@ -62,7 +62,6 @@ def breakdown_of(request: Request) -> Breakdown | None:
     spans = [s for e in request.children["sql"] if (s := _interval(e, request.start_nanos, duration)) is not None]
     union = union_nanos(spans)
     unattributed = duration - union
-    orm = OrmTotals.of(request)
     orm_flushes = 0
     orm_incomplete = False
     if orm is not None:

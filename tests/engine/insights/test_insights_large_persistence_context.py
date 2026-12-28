@@ -152,6 +152,18 @@ def test_lower_bound_entity_counts_say_at_least_and_never_up_to() -> None:
     assert [row["cells"][1] for row in detail["rows"]] == ["at least 1200"] * 3
 
 
+def test_at_least_n_entities_holds_for_each_request_that_the_sentence_counts() -> None:
+    run = Run()
+    for entities in (1_200, 500, 510):
+        run.request("/api/report/mixed", _orm(entities, entities_lower_bound=True))
+
+    (row,) = run.observations()
+    assert row["sentence"] == (
+        "`POST /api/report/mixed` held at least 500 entities in its ORM session in 3 of 3 requests; the largest held "
+        "at least 1200."
+    )
+
+
 def test_incomplete_flush_time_stays_unknown_while_entity_count_is_still_judged() -> None:
     run = Run()
     for _ in range(2):
@@ -186,8 +198,8 @@ def test_large_persistence_context_advice_uses_sqlalchemy_2_apis() -> None:
     assert "columns" in joined
     assert "yield_per" in joined
     assert "expunge_all" in joined
-    assert "insert(" in joined
-    assert ".values(" in joined
+    assert "session.execute(insert(Model), rows)" in joined
+    assert "drops changes that are not flushed" in joined
 
 
 def test_without_orm_sessions_or_with_core_only_large_context_is_not_applicable() -> None:

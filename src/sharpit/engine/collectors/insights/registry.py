@@ -57,6 +57,11 @@ class KindSpec:
         return None if self.implemented else getattr(self.module, "NOT_APPLICABLE_REASON", None)
 
     @property
+    def reads_when_dropped(self) -> frozenset[str]:
+        """BootUI ``Observation.optionalReads(snapshot)``: sources that count as read once they lost an event."""
+        return getattr(self.module, "READS_WHEN_DROPPED", frozenset())
+
+    @property
     def uses_requests(self) -> bool:
         """BootUI ``unitKinds()`` non-empty: hidden requests leave the kind nothing to examine."""
         return bool(getattr(self.module, "USES_REQUESTS", True))

@@ -2,6 +2,8 @@
 
 A route whose ORM sessions held 500 entities or more at a flush or commit in three requests or more. SQLAlchemy's
 identity map holds entities weakly, so a sampled size is a lower bound (shown as ``at least N``, never ``up to N``).
+"At least N in K requests" is said with the smallest N of those requests, so it holds for each; the largest is named
+beside it.
 """
 
 from __future__ import annotations
@@ -9,9 +11,9 @@ from __future__ import annotations
 from sharpit.engine.collectors.insights import listing
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
 from sharpit.engine.collectors.insights.orm_totals import OrmTotals, no_orm_sessions
-from sharpit.engine.collectors.insights.requests import Request, ids_withheld, project_requests
+from sharpit.engine.collectors.insights.requests import Request, ids_withheld, requests_by_route
 from sharpit.engine.collectors.insights.snapshot import Snapshot
-from sharpit.engine.collectors.insights.text import counted, millis, unit
+from sharpit.engine.collectors.insights.text import EXPUNGE_ALL_LOSES, counted, millis, unit
 
 KIND = "large-persistence-context"
 TITLE = "Large ORM sessions"
@@ -28,8 +30,8 @@ COLUMNS = ["Request", "Entities at a flush", "Flush time (ms)"]
 CHECKS = [
     "Load only what the response needs: select specific columns instead of ORM entities, or stream rows with "
     "`execution_options(yield_per=...)`.",
-    "For batch work, use `insert(Model).values([...])` in bulk, or flush and clear the session between chunks "
-    "with `session.expunge_all()`.",
+    "For batch work, use `session.execute(insert(Model), rows)`, or flush and clear the session between chunks "
+    f"with `session.expunge_all()`. {EXPUNGE_ALL_LOSES}",
 ]
 BASE_LIMITATION = (
     "Counts entities in the identity map at a flush or commit; a read-only session that never flushes or commits is "
@@ -62,8 +64,9 @@ def _finding(route: str, large: list[OrmTotals], measured: int) -> Finding:
     prominent = sufficient or (max_flush_ns is not None and max_flush_ns >= PROMINENT_INSUFFICIENT_FLUSH_NANOS)
     any_lower_bound = any(t.entities_lower_bound for t in large)
     any_unknown_flush = any(t.total_flush_nanos is None for t in large)
-    peak = large[0].entities or 0
-    peak_phrase = f"at least {peak}" if any_lower_bound else f"up to {peak}"
+    peak, least = large[0].entities, large[-1].entities
+    held = f"at least {least}" if any_lower_bound else f"up to {peak}"
+    largest = f"; the largest held at least {peak}" if any_lower_bound and peak != least else ""
     tail = (
         ""
         if sufficient
@@ -74,8 +77,8 @@ def _finding(route: str, large: list[OrmTotals], measured: int) -> Finding:
         subject=route,
         sufficient=sufficient,
         sentence=(
-            f"`{route}` held {peak_phrase} entities in its ORM session in "
-            f"{len(large)} of {counted(measured, noun)}.{tail}"
+            f"`{route}` held {held} entities in its ORM session in "
+            f"{len(large)} of {counted(measured, noun)}{largest}.{tail}"
         ),
         eligible=measured,
         affected=len(large),
@@ -91,11 +94,11 @@ def _finding(route: str, large: list[OrmTotals], measured: int) -> Finding:
     )
 
 
-def _evaluate_route(route: str, requests: list[Request]) -> tuple[Finding | None, int]:
+def _evaluate_route(snapshot: Snapshot, route: str, requests: list[Request]) -> tuple[Finding | None, int]:
     large: list[OrmTotals] = []
     measured = 0
     for request in requests:
-        totals = OrmTotals.of(request)
+        totals = snapshot.orm_totals.get(request.request_id)
         if totals is None or totals.entities is None:
             continue
         measured += 1
@@ -105,13 +108,10 @@ def _evaluate_route(route: str, requests: list[Request]) -> tuple[Finding | None
 
 
 def evaluate(snapshot: Snapshot) -> Evaluation:
-    by_route: dict[str, list[Request]] = {}
-    for request in project_requests(snapshot, "orm"):
-        by_route.setdefault(request.route, []).append(request)
     findings: list[Finding] = []
     eligible = 0
-    for route, requests in by_route.items():
-        finding, measured = _evaluate_route(route, requests)
+    for route, requests in requests_by_route(snapshot).items():
+        finding, measured = _evaluate_route(snapshot, route, requests)
         eligible += measured
         if finding is not None:
             findings.append(finding)

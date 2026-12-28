@@ -153,6 +153,7 @@ def _check(observation: Observation, status: str, eligible: int, findings: int, 
 
 def _partial(observation: Observation, snapshot: Snapshot) -> str | None:
     sources = observation.reads | {s for s in observation.optional_reads if snapshot.available(s)}
+    sources |= getattr(observation, "reads_when_dropped", frozenset())
     dropped = sum(snapshot.dropped(source) for source in sources)
     if not dropped:
         return None

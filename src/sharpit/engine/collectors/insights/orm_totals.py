@@ -1,16 +1,17 @@
 """Shared per-request ORM session totals for the ORM insight kinds (BootUI ``OrmAutoFlush.Totals``).
 
-Lives in the insights package rather than under ``kinds/``, so no kind module imports another. Missing or incomplete
-timings stay ``None`` (never turned into zero), and weak-identity-map entity counts stay marked as lower bounds.
+Lives in the insights package rather than under ``kinds/``, so no kind module imports another. What an event does not
+carry is unknown: it stays ``None``, never zero. Weak-identity-map entity counts stay marked as lower bounds.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from sharpit.engine.collectors.insights.requests import Request, count
+from sharpit.engine.collectors.insights.requests import count, events_by_request
 from sharpit.engine.collectors.insights.snapshot import Snapshot
+from sharpit.engine.collectors.insights.text import counted
 
 NO_ORM_SESSIONS = "No ORM session was recorded: this check applies only to requests that use SQLAlchemy ORM sessions."
 
@@ -28,42 +29,52 @@ def no_orm_sessions(snapshot: Snapshot) -> str | None:
     return None
 
 
-def _non_neg(event: Mapping[str, object], key: str) -> int | None:
-    """Non-negative int for ``key`` when present, 0 when absent, or ``None`` when explicitly null or negative."""
-    if key not in event:
-        return 0
+def left_uncounted(requests: int, noun: str, had: str) -> str:
+    """The note on requests that a kind could not judge, for what their records ``had``."""
+    return f"{counted(requests, noun)} had {had} and {'is' if requests == 1 else 'are'} not counted."
+
+
+def known(event: Mapping[str, object], key: str) -> int | None:
+    """The non-negative number of ``key``; ``None``, unknown, when it is absent, null or negative."""
     value = count(event.get(key))
     return value if value is not None and value >= 0 else None
 
 
-def _add(current: int | None, delta: int | None) -> int | None:
-    return None if current is None or delta is None else current + delta
+def _total(events: Sequence[Mapping[str, object]], key: str) -> int | None:
+    total = 0
+    for event in events:
+        if (value := known(event, key)) is None:
+            return None
+        total += value
+    return total
+
+
+def _wrote(events: Sequence[Mapping[str, object]]) -> bool | None:
+    answers = [event.get("wrote") for event in events]
+    return True if True in answers else False if all(answer is False for answer in answers) else None
 
 
 @dataclass(frozen=True, slots=True)
 class OrmTotals:
-    """One request's ORM session work, summed across all sessions of the request."""
+    """One request's ORM session work, summed across all sessions of the request; ``None`` is unknown."""
 
     request_id: str
     auto_flushes: int | None
     auto_flush_nanos: int | None
     flush_nanos: int | None
-    unknown_flushes: int
+    unknown_flushes: int | None
     unknown_flush_nanos: int | None
+    statements: int | None
     statement_nanos: int | None
+    dirty: int | None
+    wrote: bool | None  # ``None``: a statement ran whose effect the session does not know
     entities: int | None
     entities_lower_bound: bool
-    incomplete: bool
 
     @property
     def total_flush_nanos(self) -> int | None:
         """Full, auto, and unknown-origin flush time together, or ``None`` when any part is unknown."""
-        if (
-            self.incomplete
-            or self.flush_nanos is None
-            or self.auto_flush_nanos is None
-            or self.unknown_flush_nanos is None
-        ):
+        if self.flush_nanos is None or self.auto_flush_nanos is None or self.unknown_flush_nanos is None:
             return None
         return self.flush_nanos + self.auto_flush_nanos + self.unknown_flush_nanos
 
@@ -80,45 +91,28 @@ class OrmTotals:
         return f"at least {self.entities}" if self.entities_lower_bound else str(self.entities)
 
     @classmethod
-    def of(cls, request: Request) -> OrmTotals | None:
-        """Sum all ``orm`` events of ``request``, or ``None`` when the request recorded no ORM session."""
-        events = request.children.get("orm", ())
-        if not events:
-            return None
-        incomplete = False
-        auto_flushes: int | None = 0
-        auto_flush_nanos: int | None = 0
-        flush_nanos: int | None = 0
-        unknown_flushes = 0
-        unknown_flush_nanos: int | None = 0
-        statement_nanos: int | None = 0
-        entities: int | None = None
-        lower_bound = False
-        for event in events:
-            if event.get("statementsIncomplete") is True:
-                incomplete = True
-            auto_flushes = _add(auto_flushes, _non_neg(event, "partialFlushes"))
-            auto_flush_nanos = _add(auto_flush_nanos, _non_neg(event, "partialFlushNanos"))
-            flush_nanos = _add(flush_nanos, _non_neg(event, "flushNanos"))
-            unknown_flush_nanos = _add(unknown_flush_nanos, _non_neg(event, "unknownFlushNanos"))
-            statement_nanos = _add(statement_nanos, _non_neg(event, "statementNanos"))
-            if (unknown := _non_neg(event, "unknownFlushes")) is None:
-                incomplete = True
-            else:
-                unknown_flushes += unknown
-            ent = count(event.get("entitiesInContext"))
-            if ent is not None and ent >= 0:
-                entities = ent if entities is None else max(entities, ent)
-                lower_bound = lower_bound or event.get("entitiesLowerBound") is True
+    def of(cls, request_id: str, events: Sequence[Mapping[str, object]]) -> OrmTotals:
+        """The sum of one request's ``orm`` events. Those with incomplete statements carry null where it matters."""
+        sizes = [(size, event) for event in events if (size := known(event, "entitiesInContext")) is not None]
         return cls(
-            request_id=request.request_id,
-            auto_flushes=None if incomplete else auto_flushes,
-            auto_flush_nanos=None if incomplete else auto_flush_nanos,
-            flush_nanos=None if incomplete else flush_nanos,
-            unknown_flushes=unknown_flushes,
-            unknown_flush_nanos=None if incomplete else unknown_flush_nanos,
-            statement_nanos=None if incomplete else statement_nanos,
-            entities=entities,
-            entities_lower_bound=lower_bound,
-            incomplete=incomplete,
+            request_id=request_id,
+            auto_flushes=_total(events, "partialFlushes"),
+            auto_flush_nanos=_total(events, "partialFlushNanos"),
+            flush_nanos=_total(events, "flushNanos"),
+            unknown_flushes=_total(events, "unknownFlushes"),
+            unknown_flush_nanos=_total(events, "unknownFlushNanos"),
+            statements=_total(events, "statements"),
+            statement_nanos=_total(events, "statementNanos"),
+            dirty=_total(events, "dirtyEntities"),
+            wrote=_wrote(events),
+            entities=max((size for size, _ in sizes), default=None),
+            entities_lower_bound=any(event.get("entitiesLowerBound") is not False for _, event in sizes),
         )
+
+
+def totals_by_request(snapshot: Snapshot) -> dict[str, OrmTotals]:
+    """The totals of each request that recorded an ORM session; ``Snapshot.orm_totals`` keeps them for every kind."""
+    return {
+        request_id: OrmTotals.of(request_id, events)
+        for request_id, events in events_by_request(snapshot, "orm").items()
+    }

@@ -472,6 +472,26 @@ def test_a_split_route_always_points_at_its_slowest_exemplar(run: Run, median_ms
     assert finding.what_to_check[-1] == "Open the slowest exemplar request in Live Activity to see its timeline."
 
 
+# ported: RouteTimeBreakdown.java:452,477: at a 20 ms warm median, or when one phase holds half the time
+@pytest.mark.parametrize(("median_ms", "sql_ms", "pointed"), [(10, 4, False), (10, 5, True), (20, 8, True)])
+def test_a_fast_route_without_a_dominant_phase_does_not_point_at_its_slowest_exemplar(
+    median_ms: int, sql_ms: int, pointed: bool
+) -> None:
+    run = Run(("http", "sql", "ai", "orm"))
+    try:
+        for _ in range(7):
+            request_id = run.request("GET /api/thirds", median_ms, (1, sql_ms))
+            flush = {"flushes": 1, "flushNanos": median_ms * 3 * MS // 10, "partialFlushes": 0, "partialFlushNanos": 0}
+            whole = {"unknownFlushes": 0, "unknownFlushNanos": 0, "statementsIncomplete": False}
+            run.journal.offer({"source": "orm", "requestId": request_id, **flush, **whole})
+        finding = run.findings()["GET /api/thirds"]
+        assert "ORM flushes 30 %" in finding.sentence
+        slowest = "Open the slowest exemplar request in Live Activity to see its timeline."
+        assert (slowest in finding.what_to_check) is pointed
+    finally:
+        run.close()
+
+
 def test_a_too_slow_few_points_at_the_slowest_exemplar_and_asks_for_more_requests(run: Run) -> None:
     finding = _bounds(run, "GET /api/slowfew", [300, 300, 300])
     assert finding.what_to_check == [

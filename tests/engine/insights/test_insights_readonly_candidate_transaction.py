@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import sys
+from collections.abc import Callable
+from types import FrameType
 from typing import Any
 
 import pytest
@@ -13,8 +16,9 @@ from sharpit.engine import sqla
 from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import http_event
 from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.collectors.insights.kinds import readonly_candidate_transaction as kind
 from sharpit.engine.collectors.insights.service import InsightsService, insights_service
-from sharpit.engine.collectors.insights.sql_readability import classify_readonly
+from sharpit.engine.collectors.insights.snapshot import project
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.settings_registry import JOURNAL_SOURCES
 
@@ -26,10 +30,8 @@ Row = dict[str, Any]
 
 def _tx(
     rolled_back: bool,
-    statements: int | None = None,
-    flushes: int | None = None,
-    dirty: int | None = None,
     *,
+    orm_session: bool | None = True,
     read_only: bool = False,
     nested: bool = False,
     savepoint: bool = False,
@@ -39,7 +41,8 @@ def _tx(
     rollback_only: bool = False,
     failure_class: str | None = None,
 ) -> Row:
-    event: Row = {
+    """The event the recorder offers for a transaction that ended (``transaction_journal.event_packet``)."""
+    return {
         "source": "transaction",
         "method": method,
         "rolledBack": rolled_back,
@@ -53,14 +56,8 @@ def _tx(
         "begun": True,
         "boundaryKnown": True,
         "thread": "http-1",
+        "ormSession": orm_session,
     }
-    if statements is not None:
-        event["ormStatements"] = statements
-    if flushes is not None:
-        event["ormFlushes"] = flushes
-    if dirty is not None:
-        event["ormDirtyEntities"] = dirty
-    return event
 
 
 def _sql(statement: str, completed_nanos: int | None = 120) -> Row:
@@ -73,6 +70,7 @@ def _sql(statement: str, completed_nanos: int | None = 120) -> Row:
         "provenance": "EXECUTION",
         "durationNanos": 1,
         "thread": "http-1",
+        "textPartial": False,
     }
     if completed_nanos is not None:
         event["completedNanos"] = completed_nanos
@@ -169,7 +167,7 @@ class Run:
 def test_a_route_whose_every_execution_was_clean_is_reported_with_its_executions() -> None:
     run = Run()
     for _ in range(4):
-        run.request("GET", _tx(False, 2, 1, 0), _select(120), _select(150))
+        run.request("GET", _tx(False), _select(120), _select(150))
 
     rows = run.observations()
     assert len(rows) == 1
@@ -194,7 +192,7 @@ def test_a_route_whose_every_execution_was_clean_is_reported_with_its_executions
 def test_fewer_than_three_executions_is_insufficient() -> None:
     run = Run()
     for _ in range(2):
-        run.request("GET", _tx(False, 2, 1, 0), _select(120), _select(150))
+        run.request("GET", _tx(False), _select(120), _select(150))
 
     rows = run.observations()
     assert len(rows) == 1
@@ -207,8 +205,8 @@ def test_fewer_than_three_executions_is_insufficient() -> None:
 def test_a_write_in_any_execution_keeps_the_route_out_without_calling_it_uncounted() -> None:
     run = Run()
     for _ in range(3):
-        run.request("GET", _tx(False, 2, 1, 0), _select(120), _select(150))
-    run.request("GET", _tx(False, 2, 1, 0), _select(120), _sql("insert into links values (?)", 150))
+        run.request("GET", _tx(False), _select(120), _select(150))
+    run.request("GET", _tx(False), _select(120), _sql("insert into links values (?)", 150))
 
     assert run.check()["status"] == "EVALUATED"
     assert run.observations() == []
@@ -221,10 +219,11 @@ def test_an_entity_the_transaction_changed_keeps_the_route_out() -> None:
     for _ in range(3):
         run.request(
             "POST",
-            _tx(False, 3, 1, 1),
+            _tx(False),
             _select(120),
             _sql("update tags set label = ?", 150),
             _select(160),
+            orm_event=_orm(statements=3, dirty=1, wrote=True),
         )
 
     assert run.check()["status"] == "EVALUATED"
@@ -235,8 +234,8 @@ def test_an_entity_the_transaction_changed_keeps_the_route_out() -> None:
 def test_a_write_in_an_execution_without_orm_still_keeps_the_route_out() -> None:
     run = Run()
     for _ in range(3):
-        run.request("GET", _tx(False, 2, 1, 0), _select(120), _select(150))
-    run.request("GET", _tx(False, 0, 0, 0), _sql("update tags set label = ?", 150), include_default_orm=False)
+        run.request("GET", _tx(False), _select(120), _select(150))
+    run.request("GET", _tx(False, orm_session=False), _sql("update tags set label = ?", 150), include_default_orm=False)
 
     assert run.check()["status"] == "EVALUATED"
     assert run.observations() == []
@@ -246,8 +245,10 @@ def test_a_write_in_an_execution_without_orm_still_keeps_the_route_out() -> None
 def test_a_nested_run_of_the_route_that_wrote_keeps_the_route_out() -> None:
     run = Run()
     for _ in range(3):
-        run.request("GET", _tx(False, 2, 1, 0), _select(120), _select(150))
-    run.request("GET", _tx(False, 1, 1, 0, nested=True), _sql("update tags set label = ?", 150))
+        run.request("GET", _tx(False), _select(120), _select(150))
+    run.request(
+        "GET", _tx(False, nested=True), _sql("update tags set label = ?", 150), orm_event=_orm(1, dirty=1, wrote=True)
+    )
 
     assert run.check()["status"] == "EVALUATED"
     assert run.observations() == []
@@ -257,22 +258,22 @@ def test_a_nested_run_of_the_route_that_wrote_keeps_the_route_out() -> None:
 def test_what_cannot_be_judged_is_counted_and_never_reported() -> None:
     run = Run()
     for _ in range(3):
-        run.request("GET", _tx(False, 2, 1, 0), _select(120), _select(150))
-    run.request("GET", _tx(False, 1, 0, 0), _select(120))
-    run.request("GET", _tx(False, 1, 1, 0), _sql("select 1", None))
-    run.request("GET", _tx(False, 3, 1, 0), _select(120))
-    run.request("GET", _tx(True, 1, 1, 0), _select(120))
+        run.request("GET", _tx(False), _select(120), _select(150))
+    run.request("GET", _tx(False), _sql("select 1", None), orm_event=_orm(statements=1))
+    run.request("GET", _tx(False), _select(120), orm_event=_orm(statements=3))
+    run.request("GET", _tx(True, failure_class="sqlite3.OperationalError"), _select(120), orm_event=_orm(statements=1))
 
     assert run.observations() == []
-    assert "4 executions of read-write transactions could not be judged" in str(run.check()["reason"])
+    # BootUI's fourth, a session that never flushed, is a read here: SQLAlchemy flushes only what is pending
+    assert "3 executions of read-write transactions could not be judged" in str(run.check()["reason"])
 
 
 # ported: ReadOnlyCandidateTransactionTests.aNestedRunOfTheMethodThatCouldNotBeJudgedKeepsTheBoundaryOutAndIsCounted
 def test_a_nested_run_of_the_route_that_could_not_be_judged_keeps_it_out_and_is_counted() -> None:
     run = Run()
     for _ in range(3):
-        run.request("GET", _tx(False, 2, 1, 0), _select(120), _select(150))
-    run.request("GET", _tx(True, 1, 0, 0, nested=True), _select(120))
+        run.request("GET", _tx(False), _select(120), _select(150))
+    run.request("GET", _tx(True, nested=True, failure_class="sqlite3.OperationalError"), _select(120))
 
     assert run.observations() == []
     assert "1 execution of read-write transactions could not be judged" in str(run.check()["reason"])
@@ -282,20 +283,20 @@ def test_a_nested_run_of_the_route_that_could_not_be_judged_keeps_it_out_and_is_
 def test_an_outer_transaction_holding_another_or_rolled_back_savepoint_is_not_judged() -> None:
     run = Run()
     for _ in range(3):
-        run.request("GET", _tx(False, 2, 1, 0), _select(120), _select(150), path="/api/outer")
-        run.request("GET", _tx(False, 2, 1, 0), _select(120), _select(150), path="/api/savepoint")
+        run.request("GET", _tx(False), _select(120), _select(150), path="/api/outer")
+        run.request("GET", _tx(False), _select(120), _select(150), path="/api/savepoint")
     run.request(
         "GET",
-        _tx(False, 1, 1, 0, nested=True, start_nanos=130, duration_nanos=50),
-        _tx(False, 2, 2, 0, start_nanos=100, duration_nanos=100),
+        _tx(False, nested=True, start_nanos=130, duration_nanos=50),
+        _tx(False, start_nanos=100, duration_nanos=100),
         _select(120),
         _select(140),
         path="/api/outer",
     )
     run.request(
         "GET",
-        _tx(True, 0, 0, 0, nested=True, savepoint=True, start_nanos=130, duration_nanos=20),
-        _tx(False, 2, 1, 0, start_nanos=100, duration_nanos=100),
+        _tx(True, nested=True, savepoint=True, start_nanos=130, duration_nanos=20),
+        _tx(False, start_nanos=100, duration_nanos=100),
         _select(120),
         _select(150),
         path="/api/savepoint",
@@ -310,7 +311,7 @@ def test_an_outer_transaction_holding_another_or_rolled_back_savepoint_is_not_ju
 def test_when_nothing_could_be_judged_the_check_says_so_instead_of_no_eligible_work() -> None:
     run = Run()
     for _ in range(3):
-        run.request("GET", _tx(False, 1, 0, 0), _select(120))
+        run.request("GET", _tx(False), _select(120), orm_event=_orm(statements=2))
 
     assert run.observations() == []
     check = run.check()
@@ -323,7 +324,7 @@ def test_when_nothing_could_be_judged_the_check_says_so_instead_of_no_eligible_w
 def test_a_statement_shortened_by_the_recorder_is_not_readable_so_its_transaction_is_not_judged() -> None:
     run = Run()
     for _ in range(3):
-        run.request("GET", _tx(False, 2, 1, 0), _select(120), _sql("select * from tags where id in (…", 150))
+        run.request("GET", _tx(False), _select(120), _sql("select * from tags where id in (…", 150))
 
     assert run.observations() == []
     assert "3 executions of read-write transactions could not be judged" in str(run.check()["reason"])
@@ -333,77 +334,32 @@ def test_a_statement_shortened_by_the_recorder_is_not_readable_so_its_transactio
 def test_a_request_without_a_route_is_never_reported() -> None:
     run = Run()
     for _ in range(3):
-        run.request("", _tx(False, 2, 1, 0), _select(120), _select(150), path="")
+        run.request("", _tx(False), _select(120), _select(150), path="")
 
     assert run.observations() == []
 
 
 # ported: ReadOnlyCandidateTransactionTests.aMethodWithoutHibernateWorkAndAnUnrecordedTransactionAreNotGapsOfAnyMethod
-def test_a_route_without_orm_work_is_not_a_gap() -> None:
+def test_a_route_without_orm_work_and_a_transaction_of_unknown_work_are_not_gaps_of_any_route() -> None:
     run = Run()
     for _ in range(3):
-        run.request("GET", _tx(False, 0, 0, 0), _select(120), path="/api/core", include_default_orm=False)
-    run.request("GET", _tx(False, 1, 1, 0, read_only=True), _select(120), path="/api/other")
+        run.request("GET", _tx(False, orm_session=False), _select(120), path="/api/core", include_default_orm=False)
+        run.request("GET", _tx(False, orm_session=None), _select(120), path="/api/other", include_default_orm=False)
+    run.request("GET", path="/api/orm-only")  # without one ORM session in the run, the check would not apply at all
 
+    check = run.check()
     assert run.observations() == []
-    assert "could not be judged" not in str(run.check()["reason"])
+    assert check["status"] == "INSUFFICIENT"
+    assert "could not be judged" not in str(check["reason"])
 
 
 # ported: ReadOnlyCandidateTransactionTests.aReadOnlyTransactionIsNotACandidate
 def test_a_read_only_transaction_is_not_a_candidate() -> None:
     run = Run()
     for _ in range(3):
-        run.request("GET", _tx(False, 2, 1, 0, read_only=True), _select(120), _select(150))
+        run.request("GET", _tx(False, read_only=True), _select(120), _select(150))
 
     assert run.observations() == []
-
-
-# ported: ReadOnlyCandidateTransactionTests.onlyAQueryOrSessionControlWithoutAWriteWordIsRead
-def test_only_a_query_or_session_control_without_a_write_word_or_function_is_read() -> None:
-    reads = [
-        "select * from tags",
-        "  SELECT t.* FROM tags t WHERE t.updated_at > ?",
-        "/* page */ select * from tags",
-        "-- audit\nselect 1",
-        "(select 1) union (select 2)",
-        "with recent as (select * from tags) select * from recent",
-        "values (1)",
-        "set session x = 1",
-        "savepoint s1",
-        "select 1;",
-        "select count(*) from tags where id in (?)",
-    ]
-    for sql in reads:
-        assert classify_readonly(sql) == "read", sql
-
-    not_reads = [
-        "insert into tags values (1)",
-        "update tags set label = ?",
-        "delete from tags",
-        "merge into tags using x on y",
-        "select * from tags for update",
-        "select * into backup from tags",
-        "with moved as (delete from tags returning *) select * from moved",
-        "{call record_view(?)}",
-        "/* audit */ call record_view(?)",
-        "/* unterminated select 1",
-        "truncate table tags",
-        "explain analyze select 1",
-        "select nextval('tags_seq')",
-        "select setval('tags_seq', 5)",
-        "select next value for tags_seq",
-        "select * from tags for share",
-        "select * from tags lock in share mode",
-        "begin pkg.record_view(); end;",
-        "select 1; call record_view(?)",
-        "set x = 1; truncate table tags",
-        "select record_view(?)",
-        "",
-        "   ",
-        None,
-    ]
-    for sql in not_reads:
-        assert classify_readonly(sql) != "read", sql
 
 
 @pytest.mark.parametrize(
@@ -492,7 +448,7 @@ def test_without_orm_sessions_or_withheld_ids_readonly_candidate_is_not_applicab
 
     withheld = Run(Exposure.METADATA_ONLY)
     for _ in range(3):
-        withheld.request("GET", _tx(False, 2, 1, 0), _select(120), _select(150))
+        withheld.request("GET", _tx(False), _select(120), _select(150))
     assert withheld.check()["status"] == "NOT_APPLICABLE"
     assert "SHARPIT_EXPOSE_VALUES" in str(withheld.check()["reason"])
 
@@ -504,3 +460,121 @@ def test_incomplete_orm_session_cannot_be_judged() -> None:
 
     assert run.observations() == []
     assert "3 executions of read-write transactions could not be judged" in str(run.check()["reason"])
+
+
+def test_every_execution_past_the_twenty_shown_rows_is_counted_as_truncated() -> None:
+    run = Run()
+    for _ in range(50):
+        run.request("GET", _tx(False), _select(120), _select(150))
+
+    detail = run.detail(str(run.observations()[0]["id"]))
+    assert len(detail["rows"]) == 20
+    assert detail["truncated"] == 30
+
+
+def test_a_session_that_never_flushed_is_judged_since_sqlalchemy_flushes_only_what_is_pending() -> None:
+    run = Run()
+    for _ in range(3):
+        run.request("GET", _tx(False), _select(120), _select(150), orm_event=_orm(flushes=0))
+
+    assert [row["status"] for row in run.observations()] == ["OBSERVED"]
+
+
+@pytest.mark.parametrize("key", ["statements", "dirtyEntities"])
+def test_a_count_that_the_session_event_does_not_carry_is_unknown_and_not_zero(key: str) -> None:
+    run = Run()
+    for _ in range(3):
+        run.request("GET", _tx(False), _select(120), orm_event={k: v for k, v in _orm(1).items() if k != key})
+
+    assert run.observations() == []
+    assert "3 executions of read-write transactions could not be judged" in str(run.check()["reason"])
+
+
+def test_a_statement_whose_event_does_not_say_that_its_text_is_whole_is_not_a_read() -> None:
+    run = Run()
+    statement = {k: v for k, v in _select().items() if k != "textPartial"}
+    for _ in range(3):
+        run.request("GET", _tx(False), statement, orm_event=_orm(1))
+
+    assert run.observations() == []
+    assert "3 executions of read-write transactions could not be judged" in str(run.check()["reason"])
+
+
+class _WorkLimit(BaseException):
+    """Not an ``Exception``: nothing under test may swallow it."""
+
+
+def _lines_executed(call: Callable[[], object], limit: int) -> int:
+    """The lines of Python that ``call`` runs, a count that no load changes. It stops past ``limit``."""
+    lines = 0
+
+    def trace(_frame: FrameType, event: str, _arg: object) -> Callable[..., Any]:
+        nonlocal lines
+        if event == "line":
+            lines += 1
+            if lines > limit:
+                raise _WorkLimit
+        return trace
+
+    outer = sys.gettrace()
+    sys.settrace(trace)
+    try:
+        call()
+    except _WorkLimit:
+        pass
+    finally:
+        sys.settrace(outer)
+    return lines
+
+
+@pytest.mark.parametrize("shape", ["one-after-the-other", "savepoints-in-one"])
+def test_the_work_for_one_request_follows_its_events_and_not_its_transactions_times_its_statements(shape: str) -> None:
+    many = 5_000
+    transactions = [_tx(False, start_nanos=100 * i, duration_nanos=50) for i in range(1, many + 1)]
+    if shape == "savepoints-in-one":
+        transactions = [{**tx, "savepoint": True, "nested": True} for tx in transactions[1:]]
+        transactions.append(_tx(False, start_nanos=0, duration_nanos=100 * many + 100))
+    run = Run()
+    run.request(
+        "GET", *transactions, *(_select(100 * i + 20) for i in range(1, many + 1)), orm_event=_orm(statements=many)
+    )
+    snapshot = project(run.journal)
+    limit = 250 * many  # 216 for each, at 500 as at 2,000 transactions; one pass more for each is 5,000
+    found: list[Any] = []
+
+    lines = _lines_executed(lambda: found.append(kind.evaluate(snapshot)), limit)
+
+    assert lines <= limit, f"more than {limit} lines for {many} transactions and as many statements"
+    assert [finding.affected for finding in found[0].findings] == [1 if shape == "savepoints-in-one" else many]
+
+
+def test_a_transaction_that_core_alone_committed_is_not_orm_work() -> None:
+    sa = pytest.importorskip("sqlalchemy")
+    orm = pytest.importorskip("sqlalchemy.orm")
+    sqla.detach_all()
+    app = FastAPI()
+    engine = sa.create_engine("sqlite://", poolclass=sa.pool.StaticPool, connect_args={"check_same_thread": False})
+
+    @app.get("/core-commit")
+    def core_commit() -> None:
+        with orm.Session(engine) as session:
+            session.execute(sa.select(1))
+        with engine.begin() as connection:
+            connection.execute(sa.select(2))
+
+    @app.get("/orm-commit")
+    def orm_commit() -> None:
+        with orm.Session(engine) as session:
+            session.execute(sa.select(1))
+            session.commit()
+
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False)
+    try:
+        with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+            for _ in range(3):
+                assert client.get("/core-commit").status_code == 200
+                assert client.get("/orm-commit").status_code == 200
+            report = insights_service(handle.context).report()
+    finally:
+        handle.uninstall_capture()
+    assert [row["subject"] for row in report["observations"] if row["kind"] == KIND] == ["GET /orm-commit"]

@@ -234,3 +234,23 @@ def test_real_sqlalchemy_session_auto_flushes_trigger_and_commit_only_does_not()
         assert rows[0]["status"] == "OBSERVED"
     finally:
         handle.uninstall_capture()
+
+
+def test_a_key_that_the_session_event_does_not_carry_is_unknown_and_not_zero() -> None:
+    run = Run()
+    event = _orm(4, 3 * MS, 0, 0, 5 * MS, 12)
+    run.request("/api/complete", event)
+    run.request("/api/no-origin", {key: value for key, value in event.items() if key != "unknownFlushes"})
+    run.request("/api/no-time", {key: value for key, value in event.items() if key != "flushNanos"})
+
+    assert [row["subject"] for row in run.observations()] == ["POST /api/complete"]
+    assert "2 requests had incomplete ORM statement or flush timings and are not counted." in str(run.check()["reason"])
+
+
+def test_the_advice_prefers_one_query_without_autoflush_and_warns_about_the_setting_for_all() -> None:
+    run = Run()
+    run.request("/api/complete", _orm(4, 3 * MS, 0, 0, 5 * MS, 12))
+
+    advice = run.observations()[0]["whatToCheck"][1]
+    assert "wrap that query alone in `with session.no_autoflush:`" in advice
+    assert "returns old rows" in advice

@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from sharpit.engine.collectors.insights import listing
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
-from sharpit.engine.collectors.insights.orm_totals import OrmTotals, no_orm_sessions
-from sharpit.engine.collectors.insights.requests import Request, ids_withheld, project_requests
+from sharpit.engine.collectors.insights.orm_totals import OrmTotals, left_uncounted, no_orm_sessions
+from sharpit.engine.collectors.insights.requests import Request, ids_withheld, requests_by_route
 from sharpit.engine.collectors.insights.snapshot import Snapshot
 from sharpit.engine.collectors.insights.text import counted, millis, unit
 
@@ -28,8 +28,9 @@ PROMINENT_AUTO_FLUSH_NANOS = 2_000_000  # 2 ms
 COLUMNS = ["Request", "Auto-flushes that wrote", "Auto-flushing (ms)", "ORM time (ms)"]
 CHECKS = [
     "Run the queries before modifying entities, or move the writes after the reads.",
-    "If a query does not need pending changes, wrap it in `with session.no_autoflush:` (or configure "
-    "`sessionmaker(autoflush=False)` and call `session.flush()` explicitly).",
+    "If a query does not need the pending changes, wrap that query alone in `with session.no_autoflush:`; inside the "
+    "block, queries do not see changes that are not flushed yet. `sessionmaker(autoflush=False)` does this to every "
+    "query of the application, so one that relies on a pending change then returns old rows.",
 ]
 BASE_LIMITATIONS: tuple[str, ...] = (
     "Counts auto-flushes that executed a statement; checks that found nothing to write add time only (SQLAlchemy "
@@ -54,15 +55,10 @@ def _is_flagged(totals: OrmTotals) -> bool:
 def _uncounted_notes(incomplete: int, unknown_origin: int, noun: str) -> list[str]:
     notes: list[str] = []
     if incomplete > 0:
-        verb = "is" if incomplete == 1 else "are"
-        notes.append(
-            f"{counted(incomplete, noun)} had incomplete ORM statement or flush timings and {verb} not counted."
-        )
+        notes.append(left_uncounted(incomplete, noun, "incomplete ORM statement or flush timings"))
     if unknown_origin > 0:
-        verb = "is" if unknown_origin == 1 else "are"
         notes.append(
-            f"{counted(unknown_origin, noun)} had flushes of unknown origin, so auto-flushes could not be judged and "
-            f"{verb} not counted."
+            left_uncounted(unknown_origin, noun, "flushes of unknown origin, so auto-flushes could not be judged")
         )
     return notes
 
@@ -96,18 +92,18 @@ def _finding(route: str, flagged: list[OrmTotals], with_orm: int, route_incomple
     )
 
 
-def _evaluate_route(route: str, requests: list[Request]) -> tuple[Finding | None, int, int, int]:
+def _evaluate_route(snapshot: Snapshot, route: str, requests: list[Request]) -> tuple[Finding | None, int, int, int]:
     flagged: list[OrmTotals] = []
     with_orm = 0
     incomplete = 0
     unknown_origin = 0
     for request in requests:
-        totals = OrmTotals.of(request)
+        totals = snapshot.orm_totals.get(request.request_id)
         if totals is None:
             continue
         if (
-            totals.incomplete
-            or totals.auto_flushes is None
+            totals.auto_flushes is None
+            or totals.unknown_flushes is None
             or totals.auto_flush_nanos is None
             or totals.orm_nanos is None
         ):
@@ -124,15 +120,12 @@ def _evaluate_route(route: str, requests: list[Request]) -> tuple[Finding | None
 
 
 def evaluate(snapshot: Snapshot) -> Evaluation:
-    by_route: dict[str, list[Request]] = {}
-    for request in project_requests(snapshot, "orm"):
-        by_route.setdefault(request.route, []).append(request)
     findings: list[Finding] = []
     eligible = 0
     unjudged_incomplete = 0
     unjudged_unknown = 0
-    for route, requests in by_route.items():
-        finding, route_eligible, route_incomplete, route_unknown = _evaluate_route(route, requests)
+    for route, requests in requests_by_route(snapshot).items():
+        finding, route_eligible, route_incomplete, route_unknown = _evaluate_route(snapshot, route, requests)
         eligible += route_eligible
         unjudged_incomplete += route_incomplete
         unjudged_unknown += route_unknown

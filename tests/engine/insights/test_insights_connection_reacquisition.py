@@ -13,7 +13,6 @@ from sharpit.engine import sqla
 from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import http_event
 from sharpit.engine.capture.journal import RuntimeJournal
-from sharpit.engine.collectors.insights import snapshot as snapshot_module
 from sharpit.engine.collectors.insights.service import InsightsService, insights_service
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.settings_registry import JOURNAL_SOURCES
@@ -54,8 +53,8 @@ def _orm(
         "entitiesLowerBound": False,
         "flushTimeline": [],
     }
-    if max_pool_acquisitions is not None:
-        event["maxPoolAcquisitions"] = None if incomplete else max_pool_acquisitions
+    most = acquisitions if max_pool_acquisitions is None else max_pool_acquisitions
+    event["maxPoolAcquisitions"] = None if incomplete else most
     return event
 
 
@@ -117,20 +116,6 @@ def _ai_call() -> Row:
         "finishReason": "stop",
         "failed": False,
         "durationNanos": 300 * MS,
-        "thread": "http-1",
-    }
-
-
-def _rest_call() -> Row:
-    return {
-        "source": "rest-client",
-        "method": "POST",
-        "authority": "billing:8080",
-        "pathTemplate": "/charge",
-        "status": 200,
-        "client": "httpx",
-        "failed": False,
-        "durationNanos": 250 * MS,
         "thread": "http-1",
     }
 
@@ -456,10 +441,8 @@ def test_fastapi_reports_minor_two_borrow_unlisted_without_pointing_at_sql_after
 
 
 # ported: ConnectionReacquisitionTests.twoCheapBorrowsAcrossAnAiOrRestCallAreIgnoredAndLargerExternalCallRoutesNeverAdviseOneTransaction  # noqa: E501
-def test_two_cheap_borrows_across_external_call_are_ignored_and_larger_never_advise_one_tx(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(snapshot_module, "PRODUCED_SOURCES", snapshot_module.PRODUCED_SOURCES | {"rest-client"})
+# No sharpit producer records an outbound HTTP call, so the larger route calls a model too.
+def test_two_cheap_borrows_across_external_call_are_ignored_and_larger_never_advise_one_tx() -> None:
     run = Run()
     for _ in range(4):
         run.request(_orm(2, MS // 5, 2), _ai_call())
@@ -467,7 +450,7 @@ def test_two_cheap_borrows_across_external_call_are_ignored_and_larger_never_adv
     assert run.observations() == []
 
     for _ in range(4):
-        run.request(_orm(4, 6 * MS, 4), _rest_call())
+        run.request(_orm(4, 6 * MS, 4), _ai_call())
     rows = run.observations()
     assert len(rows) == 1
     obs = rows[0]
@@ -476,24 +459,28 @@ def test_two_cheap_borrows_across_external_call_are_ignored_and_larger_never_adv
     assert "do not wrap external calls in a single transaction" in obs["whatToCheck"][0]
 
 
-def test_unknown_acquisition_time_is_shown_as_unknown_and_exempts_two_borrows_across_ai_call() -> None:
+def test_two_borrows_of_unknown_time_around_a_model_call_are_not_taken_for_cheap_ones() -> None:
     run = Run()
     for _ in range(3):
         run.request(_orm(2, None, 2), _ai_call(), route="POST /chat")
     for _ in range(3):
         run.request(_orm(3, None, 4), route="POST /multi")
 
-    rows = run.observations()
-    assert len(rows) == 1
-    obs = rows[0]
-    assert obs["subject"] == "POST /multi"
+    rows = {row["subject"]: row for row in run.observations()}
+    assert sorted(rows) == ["POST /chat", "POST /multi"]
+    assert rows["POST /chat"]["listed"] is False
+    assert "do not wrap external calls in a single transaction" in rows["POST /chat"]["whatToCheck"][0]
+    obs = rows["POST /multi"]
     assert obs["listed"] is True
     assert any("not measured" in lim for lim in obs["limitations"])
     detail = run.detail(str(obs["id"]))
     assert [row["cells"][2] for row in detail["rows"]] == ["unknown"] * 3
 
 
-def test_commit_then_refresh_gives_two_acquisitions_stays_unlisted_and_gives_sqlalchemy_advice() -> None:
+def _hero_app(
+    expire_on_commit: bool, refresh_before: bool, refresh_after: bool
+) -> tuple[Any, list[int], list[dict[str, Any]]]:
+    """Three POSTs of a real session on SQLite: the finding, each session's acquisitions, and the answers."""
     sa = pytest.importorskip("sqlalchemy")
     orm = pytest.importorskip("sqlalchemy.orm")
 
@@ -504,40 +491,84 @@ def test_commit_then_refresh_gives_two_acquisitions_stays_unlisted_and_gives_sql
         __tablename__ = "cr_hero"
         id = sa.Column(sa.Integer, primary_key=True)
         name = sa.Column(sa.String)
+        rank = sa.Column(sa.Integer, server_default=sa.text("7"))
 
     sqla.detach_all()
     app = FastAPI()
     engine = sa.create_engine("sqlite://", poolclass=sa.pool.StaticPool, connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
+    make_session = orm.sessionmaker(engine, expire_on_commit=expire_on_commit)
 
     @app.post("/heroes")
     def create_hero() -> dict[str, Any]:
-        with orm.Session(engine) as session:
+        with make_session() as session:
             hero = Hero(name="ada")
             session.add(hero)
+            if refresh_before:
+                session.flush()
+                session.refresh(hero)
             session.commit()
-            session.refresh(hero)
-            return {"id": hero.id, "name": hero.name}
+            if refresh_after:
+                session.refresh(hero)
+            return {"id": hero.id, "name": hero.name, "rank": hero.rank}
 
     handle = install(app, enabled="ON", show_banner=False, config_scan=False)
     try:
         with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
-            for _ in range(3):
-                assert client.post("/heroes").status_code == 200
+            answers = [client.post("/heroes").json() for _ in range(3)]
             report = insights_service(handle.context).report()
-        rows = [o for o in report["observations"] if o["kind"] == KIND]
-        assert len(rows) == 1
-        obs = rows[0]
-        assert obs["subject"] == "POST /heroes"
-        assert obs["status"] == "OBSERVED"
-        assert obs["listed"] is False
-        joined = " ".join(obs["whatToCheck"])
-        assert "flush()" in joined
-        assert "refresh(" in joined
-        assert "commit()" in joined
-        assert "expire_on_commit=False" in joined
+            journal = handle.context.capture.journal
+            assert journal is not None
+            acquisitions = [event["maxPoolAcquisitions"] for event in journal.records("orm")]
     finally:
         handle.uninstall_capture()
+    found = [o for o in report["observations"] if o["kind"] == KIND]
+    return (found[0] if found else None), acquisitions, answers
+
+
+def test_the_advice_ends_the_second_acquisition_of_a_real_session_and_neither_half_does_alone() -> None:
+    before, acquisitions, answers = _hero_app(expire_on_commit=True, refresh_before=False, refresh_after=True)
+    assert acquisitions == [2, 2, 2]
+    assert before["subject"] == "POST /heroes"
+    assert before["listed"] is False
+    advice = before["whatToCheck"][1]
+    assert "do both" in advice
+    assert "with no refresh after it" in advice
+    assert "`expire_on_commit=False`" in advice
+    assert "stale" in advice
+
+    # one half of the advice: the commit expires the object, so the response reads it again; or the refresh does
+    assert _hero_app(expire_on_commit=True, refresh_before=True, refresh_after=False)[1] == [2, 2, 2]
+    assert _hero_app(expire_on_commit=False, refresh_before=False, refresh_after=True)[1] == [2, 2, 2]
+
+    finding, acquisitions, followed = _hero_app(expire_on_commit=False, refresh_before=True, refresh_after=False)
+    assert acquisitions == [1, 1, 1]
+    assert finding is None
+    assert followed == answers  # the value the database set included
+
+
+@pytest.mark.parametrize("source", ["ai", "rest-client"])
+def test_a_lost_outbound_call_makes_the_finding_partial_without_naming_a_missing_source(source: str) -> None:
+    run = Run()
+    for _ in range(3):
+        run.request(_orm(3, None, 4))
+    assert run.observations()[0]["status"] == "OBSERVED"
+
+    run.journal.count_dropped(source)
+
+    (row,) = run.observations()
+    assert row["status"] == "PARTIAL"
+    assert run.check()["status"] == "PARTIAL"
+    assert not any("Without the" in text for text in row["limitations"])
+
+
+def test_a_session_event_without_its_acquisitions_is_uncounted_and_not_zero() -> None:
+    run = Run()
+    run.request({key: value for key, value in _orm(3, MS, 3).items() if key != "maxPoolAcquisitions"})
+
+    check = run.check()
+    assert check["eligibleRequests"] == 0
+    assert "1 request had incomplete ORM session records and is not counted." in str(check["reason"])
 
 
 def test_two_engines_in_one_session_binds_are_not_a_reacquisition() -> None:

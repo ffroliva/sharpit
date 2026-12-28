@@ -249,8 +249,8 @@ def test_slow_flush_advice_uses_sqlalchemy_2_apis() -> None:
     assert len(rows) == 1
     joined = " ".join(rows[0]["whatToCheck"])
     assert "session.no_autoflush" in joined
-    assert "insert(" in joined
-    assert ".values(" in joined
+    assert "session.execute(insert(Model), rows)" in joined
+    assert "drops changes that are not flushed" in joined
     assert "yield_per" in joined
     assert "expunge_all" in joined
     assert "columns" in joined
