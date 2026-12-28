@@ -59,7 +59,6 @@ _WRITE_DISJOINT = _WRITE_MODE.isdisjoint
 _REQUEST_GET = REQUEST.get
 _MISS: Any = ()  # a cache miss; no path resolves to it
 _PENDING = 64  # announced copy paths remembered, cleared when full (a copy that failed before opening leaves two)
-_OWN = __file__.removesuffix(os.path.join("engine", "sensors", os.path.basename(__file__)))  # sharpit/
 _COPYFILE = shutil.copyfile.__code__
 _COPY_DEPTH = 12  # frames from the sensor up to the copyfile that opened the file: dispatcher, sensor, a few more
 _DRIVE = re.compile(r"[A-Za-z]:/")
@@ -181,10 +180,10 @@ def _is_import(path: str) -> bool:
     """Whether the interpreter reads ``path`` to import a module: the first frame above sharpit's own is its loader."""
     if not path.endswith((".py", ".pyc")):
         return False  # without a look at the stack, which costs more than the comparison
-    frame = inspect.currentframe()
-    while frame is not None and frame.f_code.co_filename.startswith(_OWN):
-        frame = frame.f_back
-    return frame is not None and frame.f_code.co_filename.startswith("<frozen importlib")
+    depth, module_at = 1, sys._getframemodulename  # pyright: ignore[reportPrivateUsage]  # makes no frame object
+    while (module := module_at(depth) or "").startswith("sharpit."):
+        depth += 1
+    return module.startswith("_frozen_importlib")
 
 
 class FilesSensor:

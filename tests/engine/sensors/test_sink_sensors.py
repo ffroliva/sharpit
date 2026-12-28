@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Iterator
+from importlib.machinery import SourceFileLoader
 from pathlib import Path, PureWindowsPath
 from typing import Any, cast
 from unittest.mock import patch
@@ -202,7 +203,7 @@ def test_a_file_row_for_the_129th_request_is_recorded_without_a_match() -> None:
 def test_a_module_the_interpreter_imports_is_left_out_and_spends_no_check() -> None:
     sensor = files("q=python")
     body = "def get_data(record, *event): return record(*event)"
-    loader: dict[str, Any] = {}
+    loader: dict[str, Any] = {"__name__": SourceFileLoader.get_data.__module__}
     exec(compile(body, "<frozen importlib._bootstrap_external>", "exec"), loader)
     token = REQUEST.set(_SENSOR_REQUESTS[id(sensor)])
     try:
