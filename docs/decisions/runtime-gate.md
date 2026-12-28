@@ -28,18 +28,32 @@ one report and in the sum over several applications or worker processes. What el
 **A pass needs a comparison.** At least one SQL statement must have been compared with a value of the request that ran
 it. An application without a database therefore cannot pass.
 
-**What no session watches is a limit, not a gap.** Limits are stated in the limitations of `get_side_effects` and here,
-not beside each pass:
+**What no session watches is a limit, not a gap.** What the ledger counts is no limit.
 
-- the name of a parameter, headers, bodies, form values and cookies;
-- a value of fewer than 4 characters, and a value the application changed before it reached the sink;
-- a path value before its route was found, as in a middleware;
-- listing a directory, removing a tree, and a module the interpreter imports;
-- SQL sent outside a request, through a driver sharpit does not know, or on a driver's own connection taken out of a
-  SQLAlchemy one;
-- work that runs without the context of its request;
-- a call made in C that raises no audit event, and a template engine other than Jinja2;
-- a watched function that was replaced and put back between two looks at it. One that stays replaced is a gap.
+### Limits
+
+| Id | Limit | Reason |
+|---|---|---|
+| `short-values` | a value of 1 to 3 characters is not compared | Such a value, as the `7` of `/owners/7`, stands in many texts by chance. The pass tells how many there were. |
+| `parameter-names` | the name of a parameter is not compared | A name is held to label a row, and is no value. |
+| `headers-and-bodies` | headers, cookies, bodies and form values are not compared | Only the query string and the path values are read from the request. |
+| `changed-values` | a value that the application or a library changed before the call is not recognized | Values are compared verbatim, and nothing follows a value through the application. An HTTP client that resolves `../` changes a value too. |
+| `stored-values` | a value that was stored and is used by a later request is not recognized | The values of a request are dropped when its response ends. |
+| `early-path-values` | a path value is not compared before its route is found, as in a middleware | The router sets the path values when it finds the route. |
+| `copied-scope` | a path value is not read when a middleware gives the router a copy of the ASGI scope | The router writes the path values into the copy, and the capture holds the original. |
+| `websockets` | the values of a WebSocket are not compared | The capture follows HTTP requests: values are held until the response ends, and a WebSocket has no response. |
+| `no-request-context` | work without the context of its request, or after the application was shut down, is not compared | A text is compared with the values of the request in whose context it is used, and only while the sensors are attached. |
+| `mounted-applications` | a mounted application with a sharpit of its own is judged by its own reports only | Each console holds the values of the requests it captured itself. |
+| `other-arguments` | the environment, working directory and input of a command, and the headers and body of an outbound call, are not compared | The sensors compare the arguments of a command and the URL of a call. |
+| `file-calls` | a file call that is not listed, as one that lists, creates, links or removes a directory, and a file that C code opens, as a database file, are not compared | The files sensor listens to the events of the listed calls. C code that opens a file raises none of them. |
+| `imports` | the path of a module that is imported from the interpreter's own folders is not compared | An import opens many files, which would use up the checks of the request. |
+| `spawned-child` | on POSIX, a command that os.spawn* starts, or os.exec* after os.fork, is not compared: it starts in the child | The event is raised in the child process, and what the child counts ends with it. On Windows `os.spawn*` is compared. |
+| `sqlite3-connections` | a connection of sqlite3.dbapi2.connect or sqlite3.Connection is not recorded | sharpit replaces `sqlite3.connect` only. SQLAlchemy opens SQLite through `sqlite3.dbapi2.connect`, and its statements would be counted twice. |
+| `drivers-inside-sqlalchemy` | a driver called in a listener of SQLAlchemy, and a sqlite3, psycopg2 or pyodbc cursor taken out of one of its connections, are not recorded | A call below the pool, the engine or the events of SQLAlchemy is taken for its own. A cursor of these drivers is written in C and cannot be watched. |
+| `drivers-beside-an-engine` | beside a live engine of the same driver, a pyodbc connection, and a psycopg2 connection opened before the driver was first watched, are not recorded | Of psycopg2 only `connect` can be watched, and of pyodbc nothing. Such a driver is a gap when it is imported and no live engine uses it. |
+| `other-drivers` | a database driver that sharpit does not know is not recorded | The list of known drivers is closed; the ledger has a reason for each. |
+| `other-templates` | a template engine other than Jinja2, a template that a loader returns, and a text compiled under a file name of its own are not compared | Every import raises the `compile` event too, so only the file name `<string>` is compared, and of the template engines only Jinja2 is watched. |
+| `replaced-functions` | a watched function that is replaced and put back between two looks is not noticed | The functions are looked up when a request starts and when a report is made. One that stays replaced is a gap. |
 
 ## Rationale
 
@@ -82,5 +96,8 @@ threads that count one reason at the same moment can lose one count and never th
 - `src/sharpit/engine/sensors/gaps.py` holds the ledger and its reasons.
 - `src/sharpit/engine/testsession/runtime_gate.py` judges the reports; `tests/engine/testsession/test_runtime_gate.py`
   breaks every value it reads and covers the merge.
-- `tests/fastapi/test_runtime_gate_pass_gaps.py` runs one application for each reason and for each stated limit, and an
-  ordinary application that passes through the real sensors.
+- `tests/fastapi/test_runtime_gate_pass_gaps.py` and `tests/fastapi/test_runtime_gate_not_compared.py` run one
+  application for each reason, and an ordinary application that passes through the real sensors.
+- `tests/fastapi/test_runtime_gate_labels.py` plants a value in each call a pass names, and finds the violation.
+- `tests/fastapi/test_runtime_gate_limits.py` has one test for each limit: the value reaches its sink, the session passes
+  and the pass names the limit. `tests/docs/test_runtime_gate_document.py` compares the table with the list of the gate.

@@ -2,11 +2,11 @@
 
 ``read`` turns the answers of ``get_side_effects`` (query ``security-sinks``) and ``get_runtime_insights`` of one
 application into ``Evidence``, ``merge`` adds the evidence of several applications or processes, and ``judge`` judges
-the sum once. A proven observation is a violation, whatever else is wrong. A pass says that during the session every
-watched sink recorded without an error and that no path or query value of a request reached one as it was sent. Every
-reason in the ledger of the sensors (``engine/sensors/gaps.py``) leaves the kind not assessed, a name this module does
-not know included. What no session watches is stated in the report's limitations, not beside each pass. Nothing here
-raises on a report it cannot read.
+the sum once. A proven observation is a violation, whatever else is wrong. A pass says that none of the texts that were
+compared held a path or query value of its request as it was sent, and names the calls (``WATCHED``). Every reason in
+the ledger of the sensors (``engine/sensors/gaps.py``) leaves the kind not assessed, a name this module does not know
+included. What no session watches is a limit: ``LIMITS`` stands whole beside each pass. Nothing here raises on a report
+it cannot read.
 
 The proof that request input was observed is ``requestValueSqlChecks``: SQL statements compared with a value of the
 request that ran them. ``requestValueChecks`` alone is none, because it counts every text compared, also one the
@@ -19,7 +19,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal, TypeGuard, cast, get_args
+from typing import Any, Literal, NamedTuple, TypeGuard, cast, get_args
 
 from sharpit.engine import sqla
 from sharpit.engine.sensors import files, processes
@@ -53,6 +53,65 @@ SINKS_SENSOR = "security-sinks"
 SENSORS = (SINKS_SENSOR, "processes", "files")
 # The calls whose texts are compared, each named beside the sink that compares it
 WATCHED = (*sqla.WATCHED, *processes.WATCHED, *files.WATCHED, *matcher.WATCHED, *text.WATCHED, *clients.WATCHED)
+
+
+class Limit(NamedTuple):
+    """What no session compares. The ``id`` is stable: reports and documents refer to it."""
+
+    id: str
+    text: str
+
+
+# Printed whole beside every pass; docs/decisions/runtime-gate.md has the same table, with the reason of each. What the
+# ledger counts is no limit: tests/fastapi/test_runtime_gate_limits.py passes through each one
+LIMITS = (
+    Limit("short-values", "a value of 1 to 3 characters is not compared"),
+    Limit("parameter-names", "the name of a parameter is not compared"),
+    Limit("headers-and-bodies", "headers, cookies, bodies and form values are not compared"),
+    Limit("changed-values", "a value that the application or a library changed before the call is not recognized"),
+    Limit("stored-values", "a value that was stored and is used by a later request is not recognized"),
+    Limit("early-path-values", "a path value is not compared before its route is found, as in a middleware"),
+    Limit("copied-scope", "a path value is not read when a middleware gives the router a copy of the ASGI scope"),
+    Limit("websockets", "the values of a WebSocket are not compared"),
+    Limit(
+        "no-request-context",
+        "work without the context of its request, or after the application was shut down, is not compared",
+    ),
+    Limit("mounted-applications", "a mounted application with a sharpit of its own is judged by its own reports only"),
+    Limit(
+        "other-arguments",
+        "the environment, working directory and input of a command, and the headers and body of an outbound call, are"
+        " not compared",
+    ),
+    Limit(
+        "file-calls",
+        "a file call that is not listed, as one that lists, creates, links or removes a directory, and a file that C"
+        " code opens, as a database file, are not compared",
+    ),
+    Limit("imports", "the path of a module that is imported from the interpreter's own folders is not compared"),
+    Limit(
+        "spawned-child",
+        "on POSIX, a command that os.spawn* starts, or os.exec* after os.fork, is not compared: it starts in the child",
+    ),
+    Limit("sqlite3-connections", "a connection of sqlite3.dbapi2.connect or sqlite3.Connection is not recorded"),
+    Limit(
+        "drivers-inside-sqlalchemy",
+        "a driver called in a listener of SQLAlchemy, and a sqlite3, psycopg2 or pyodbc cursor taken out of one of its"
+        " connections, are not recorded",
+    ),
+    Limit(
+        "drivers-beside-an-engine",
+        "beside a live engine of the same driver, a pyodbc connection, and a psycopg2 connection opened before the"
+        " driver was first watched, are not recorded",
+    ),
+    Limit("other-drivers", "a database driver that sharpit does not know is not recorded"),
+    Limit(
+        "other-templates",
+        "a template engine other than Jinja2, a template that a loader returns, and a text compiled under a file name"
+        " of its own are not compared",
+    ),
+    Limit("replaced-functions", "a watched function that is replaced and put back between two looks is not noticed"),
+)
 SINK_ROW_KINDS = frozenset({"SQL text", "command", "file path", "outbound URL", "expression", "template"})
 CHECK_ROW_KINDS = frozenset({"weak digest", "weak cipher", "XML parser with external entities"})
 MAX_CALL_SITES = 5
@@ -117,8 +176,8 @@ COUNTS = _MEASURES | _LOST.keys()
 class GateResult:
     """``reason`` is ``-`` unless the kind was not assessed; ``call_sites`` are the first ones of a violation.
 
-    ``details`` are plain sentences: what to do about every gap, and beside a pass what was compared. They hold fixed
-    text, counts and names of closed lists, never a value, an SQL text or a path.
+    ``details`` are plain sentences: what to do about every gap, and beside a pass what was compared, then every limit.
+    They hold fixed text, counts and names of closed lists, never a value, an SQL text or a path.
     """
 
     kind: str
@@ -254,7 +313,7 @@ def _judge(kind: str, evidence: Evidence) -> GateResult:
         return GateResult(kind, "VIOLATION", "-", affected, evidence.call_sites, details)
     if gaps := gaps or _shortfalls(counts):
         return GateResult(kind, "NOT_ASSESSED", gaps[0], details=_details(gaps, evidence))
-    return GateResult(kind, "PASS", details=(_passed(counts),))
+    return GateResult(kind, "PASS", details=(_passed(counts), *(f"Limit {id}: {text}." for id, text in LIMITS)))
 
 
 def _passed(counts: Mapping[str, int]) -> str:
@@ -263,7 +322,7 @@ def _passed(counts: Mapping[str, int]) -> str:
         f" requests were compared with {counts['checks']} texts of their own request, {counts['sqlChecks']} of them SQL"
         " statements; none of the compared texts contained one as it was sent."
         f" {counts['tooShort']} shorter values were not compared. Watched: {', '.join(WATCHED)}."
-        " Calls that are not listed or were not made are not judged."
+        " Calls that are not listed or were not made are not judged. Limits: sharpit docs decision-runtime-gate."
     )
 
 

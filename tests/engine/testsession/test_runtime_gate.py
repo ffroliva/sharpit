@@ -598,6 +598,7 @@ def test_a_pass_says_what_was_compared_and_what_was_not() -> None:
         "6 held values (4 to 256 characters) of 2 requests were compared with 9 texts of their own request, 4 of them"
         " SQL statements; none of the compared texts contained one as it was sent. 2 shorter values were not compared."
         f" Watched: {', '.join(gate.WATCHED)}. Calls that are not listed or were not made are not judged."
+        " Limits: sharpit docs decision-runtime-gate."
     )
 
 
