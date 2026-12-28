@@ -13,6 +13,8 @@ from sharpit.engine import sqla
 from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import http_event
 from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.collectors.insights.kinds import connection_reacquisition as kind
+from sharpit.engine.collectors.insights.registry import KINDS
 from sharpit.engine.collectors.insights.service import InsightsService, insights_service
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.settings_registry import JOURNAL_SOURCES
@@ -639,3 +641,34 @@ def test_without_orm_sessions_or_withheld_ids_connection_reacquisition_is_not_ap
         withheld.request(_orm(3, MS, 4))
     assert withheld.check()["status"] == "NOT_APPLICABLE"
     assert "SHARPIT_EXPOSE_VALUES" in str(withheld.check()["reason"])
+
+
+def test_the_advice_of_a_report_is_masked_once_in_the_exposure_in_force() -> None:
+    run = Run()
+    for route in ("GET /a", "GET /b", "GET /c"):
+        for _ in range(3):
+            run.request(_orm(3, None, 3), route=route)
+    service = InsightsService(run.journal)
+    shown, masked = "MASKED", list[str]()
+
+    def mask(text: str) -> str | None:
+        masked.append(text)
+        return f"{shown}:{text}"
+
+    service._mask = mask  # pyright: ignore[reportPrivateUsage]
+    rows = [row for row in service.report()["observations"] if row["kind"] == KIND]
+
+    assert len(rows) == 3
+    assert {row["whatToCheck"][1] for row in rows} == {f"MASKED:{kind.REFRESH_CHECK}"}
+    assert masked.count(kind.REFRESH_CHECK) == 1
+
+    shown = "FULL"  # the exposure can change between two reports
+    rows = [row for row in service.report()["observations"] if row["kind"] == KIND]
+    assert {row["whatToCheck"][1] for row in rows} == {f"FULL:{kind.REFRESH_CHECK}"}
+
+
+def test_only_what_a_kind_module_spells_out_counts_as_constant() -> None:
+    (spec,) = [spec for spec in KINDS if spec.kind == KIND]
+    assert kind.REFRESH_CHECK in spec.constant_texts
+    assert set(kind.BASE_LIMITATIONS) <= spec.constant_texts
+    assert all(isinstance(text, str) for spec in KINDS for text in spec.constant_texts)

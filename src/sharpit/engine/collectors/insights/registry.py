@@ -6,7 +6,7 @@ and flips its ``IMPLEMENTED`` flag; nothing here changes when a kind lands.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from importlib import import_module
 from types import ModuleType
@@ -60,6 +60,16 @@ class KindSpec:
     def reads_when_dropped(self) -> frozenset[str]:
         """BootUI ``Observation.optionalReads(snapshot)``: sources that count as read once they lost an event."""
         return getattr(self.module, "READS_WHEN_DROPPED", frozenset())
+
+    @property
+    def constant_texts(self) -> frozenset[str]:
+        """The texts that the module spells out itself, its advice among them. None holds anything of the host."""
+        found: list[object] = []
+        for name, value in vars(self.module).items():
+            if name.isupper():
+                texts = value.values() if isinstance(value, dict) else value
+                found += texts if isinstance(texts, Iterable) and not isinstance(texts, str) else [texts]
+        return frozenset(text for text in found if isinstance(text, str))
 
     @property
     def uses_requests(self) -> bool:

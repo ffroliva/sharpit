@@ -16,7 +16,7 @@ the caller says so rather than guess a route. The projection and each source's j
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 
 from sharpit.engine.collectors.insights.snapshot import LOSS_HORIZON_SLACK_MILLIS, Snapshot
 from sharpit.engine.collectors.insights.text import counted
@@ -105,7 +105,8 @@ class RequestIndex:
         if (projected := self._projected.get((failures, sources))) is None:
             joins = {s: self.join(s, _source_events(snapshot, s)) for s in sources}
             projected = self._projected[failures, sources] = tuple(
-                replace(r, children={s: joins[s].get(r.request_id, []) for s in sources})
+                # not ``replace``, which looks at each field of each request: every kind copies them all here
+                Request(**{**vars(r), "children": {s: joins[s].get(r.request_id, []) for s in sources}})
                 for r in (self.all_requests if failures else self.requests)
             )
         return projected

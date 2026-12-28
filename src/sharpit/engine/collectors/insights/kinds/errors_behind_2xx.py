@@ -125,11 +125,10 @@ _BY_SOURCE: dict[str, tuple[str, Callable[[_Event], str | None]]] = {
 }
 
 
-def _behind(request: Request) -> dict[str, list[str]]:
+def _behind(request: Request, windows: TransactionWindows | None) -> dict[str, list[str]]:
     found: dict[str, list[str]] = {}
     tx_events = request.children.get(TRANSACTION, ())
-    if tx_events:
-        windows = TransactionWindows(tx_events, request.children.get("sql", ()))
+    if windows is not None:
         writes = _executed_writes(request)
         for event in tx_events:
             if (item := _rolled_back_root(event)) is not None and _has_placed_write(event, windows, writes):
@@ -176,7 +175,8 @@ def evaluate(snapshot: Snapshot) -> Evaluation:
             by_route.setdefault(request.route, []).append(request)
     findings: list[Finding] = []
     for route, successes in by_route.items():
-        behind = [(r, found) for r in successes if (found := _behind(r))]
+        windows = snapshot.transaction_windows
+        behind = [(r, found) for r in successes if (found := _behind(r, windows.get(r.request_id)))]
         if behind:
             # the total of a route does not say how many answered 2xx, unless every request was kept
             complete = route_total(snapshot, route, kept[route]) == len(kept[route])
