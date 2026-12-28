@@ -30,7 +30,7 @@ from sharpit.engine.collectors.oracle import queries, sql_sessions
 from sharpit.engine.collectors.oracle.service import read_oracle
 from sharpit.engine.context import SharpitContext
 from sharpit.engine.dbread import STATEMENT_TIMEOUT, ReadBudget
-from sharpit.engine.masking import Exposure, Masker
+from sharpit.engine.masking import MASK, Exposure, Masker
 from sharpit.engine.sqla import readonly
 from sharpit.settings import load_settings
 
@@ -501,7 +501,7 @@ def test_a_long_statement_is_cut_by_its_bytes_and_keeps_its_numbers(app: App, si
 
 def test_a_client_name_cut_inside_a_character_leaves_the_other_sessions_in_the_report(app: App) -> None:
     engine = app.engine("sharpit_reader", OWNER_SCHEMA)
-    names = ("module", "action", "client_identifier")
+    names = ("module", "action")  # a client identifier of more than 64 bytes is refused with ORA-28264
     with app.database.login("sharpit_owner") as owner, app.database.login("sys") as sys:
         for name in names:
             setattr(owner.connection, name, "a" + "é" * 100)
@@ -512,15 +512,15 @@ def test_a_client_name_cut_inside_a_character_leaves_the_other_sessions_in_the_r
             answer(f"a long {name}", f"{len(raw)} bytes, last {raw[-2:].hex()}")
         source = app.read_one(engine)
     session = _named(source["sessions"], "sid", str(sid))
-    answer("in the panel", {key: session[key] for key in ("module", "action", "clientIdentifier")})
+    answer("in the panel", {key: session[key] for key in names})
     answer("the section", _sections(source)["sessions"])
     assert session["username"] == "SHARPIT_OWNER"
     assert [one for one in source["sessions"] if one["bootUiProbe"]]
 
 
-@pytest.mark.parametrize("program", ["C:/" + "p" * 200, "a" + "é" * 100], ids=["ascii", "2-bytes"])
-def test_how_long_a_program_name_can_be(sync_app: App, program: str) -> None:
+def test_a_path_that_the_program_column_cut_is_hidden(sync_app: App) -> None:
     url = sync_app.database.url
+    program = "C:/" + "p" * 200  # the driver takes ASCII only
     login = {"user": "sharpit_owner", "password": url.password, "host": url.host, "port": url.port}
     with (
         oracledb.connect(**login, service_name="FREEPDB1", program=program) as connection,
@@ -528,12 +528,11 @@ def test_how_long_a_program_name_can_be(sync_app: App, program: str) -> None:
     ):
         sid = Login(connection).one("SELECT TO_NUMBER(SYS_CONTEXT('USERENV', 'SID')) FROM dual")
         raw = sys.one("SELECT UTL_RAW.CAST_TO_RAW(program) FROM v$session WHERE sid = :sid", sid=sid)
-        answer("a long program", f"{len(raw)} bytes, last {raw[-2:].hex()}")
         session = _named(
             sync_app.read_one(sync_app.engine("sharpit_reader", OWNER_SCHEMA))["sessions"], "sid", str(sid)
         )
-    answer("in the panel", session["program"])
-    assert "ppp" not in str(session["program"])
+    assert len(raw) == 84
+    assert session["program"] == MASK
 
 
 def test_the_marker_stays_in_the_text_and_leaves_sharpits_statements_out(sync_app: App) -> None:
@@ -765,4 +764,5 @@ def test_the_age_of_a_transaction_in_a_container_with_another_time_zone(sync_app
             f"ALTER SYSTEM SET TIME_AT_DBTIMEZONE = {follows} SCOPE = SPFILE",
         )
     answer("Q4 the ages in the panel", ages)
-    assert [age for age in ages.values() if age is not None and not 0 <= age <= 60] == []
+    assert ages.pop("OFF") in range(1, 60)
+    assert ages == {"USER_SQL": None, "DATABASE": None}

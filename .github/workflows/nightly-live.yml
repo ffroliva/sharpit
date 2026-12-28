@@ -146,7 +146,7 @@ jobs:
           test_no_secret_of_another_session_stands_in_the_report=2
           test_a_long_statement_is_cut_by_its_bytes_and_keeps_its_numbers=8
           test_a_client_name_cut_inside_a_character_leaves_the_other_sessions_in_the_report=2
-          test_how_long_a_program_name_can_be=2
+          test_a_path_that_the_program_column_cut_is_hidden=1
           test_the_marker_stays_in_the_text_and_leaves_sharpits_statements_out=1
           test_a_wait_for_a_row_lock_and_the_idle_session_after_it=4
           test_an_open_transaction_is_found_by_its_address=2
