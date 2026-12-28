@@ -10,16 +10,18 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - The `readonly-candidate-transaction` Runtime Insights check, ported from BootUI 2.8.0 and adapted for SQLAlchemy
   2.0, reports routes whose committed read-write ORM transactions changed no entity and issued no write. Implicit
   rollbacks from closing a read session without committing are ignored, and so are transactions that no ORM session
-  committed. A statement counts as a read only when each part of its recorded text is known to read: other function
-  calls, `SELECT ... FOR UPDATE`, comments, quoted names, shortened statements, and incomplete ORM sessions cannot be
-  judged and are never candidates. Advice recommends omitting `session.commit()` for reads and using
-  `execution_options(postgresql_readonly=True)` on PostgreSQL only.
+  committed. A statement counts as a read only when each part of it is known to read in its own database (PostgreSQL,
+  MySQL, MariaDB or SQLite). It is judged once, as it was sent, and the `sql` journal event keeps only the answer in the
+  new field `sqlEffect`: `read`, `write` or `unknown`. Functions that are not listed, `SELECT ... FOR UPDATE`, statements
+  over 20,000 characters and incomplete ORM sessions cannot be judged, and a route with one of them is no candidate,
+  also when it ran in a transaction that did not commit. Advice recommends omitting `session.commit()` for reads and
+  using `execution_options(postgresql_readonly=True)` on PostgreSQL only.
 - The `connection-reacquisition` Runtime Insights check, ported from BootUI 2.8.0 and adapted for SQLAlchemy 2.0,
   reports routes whose ORM session re-acquires a connection from the same engine (excluding multi-engine
   `Session(binds=...)` transactions via the new `maxPoolAcquisitions` field on `orm` events), exempts two borrows
   known to be cheap around an outbound call, keeps the two-borrow `commit()` then `refresh(obj)` pattern unlisted by
-  default, and suggests `flush()`, `refresh()`, then `commit()` together with `expire_on_commit=False`, with a warning
-  about stale values.
+  default, and suggests `flush()`, `refresh()`, then `commit()` together with `expire_on_commit=False`, and loading
+  the relationships that the response reads before the commit, with a warning about stale values.
 - Three ORM Runtime Insights checks (`slow-flush`, `orm-auto-flush`, `large-persistence-context`) and the `ORM
   flushes` phase of `route-time-breakdown`, ported from BootUI 2.8.0 and adapted for SQLAlchemy 2.0
   (`session.no_autoflush`, `session.execute(insert(Model), rows)`, `execution_options(yield_per=...)`,
