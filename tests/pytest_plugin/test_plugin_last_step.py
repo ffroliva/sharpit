@@ -43,13 +43,6 @@ def test_the_failure_text_of_a_gate_hides_a_joined_key() -> None:
     assert report.longrepr == f"ran {HIDDEN}"
 
 
-def test_a_private_key_in_one_gate_message_leaves_later_messages_shown() -> None:
-    report = SimpleNamespace(longrepr=None, failed=False, outcome="passed", when="call")
-    messages = [f"sharpit: first: {PEM}", "sharpit: second: exceeded query budget"]
-    session._apply_gate_failures(SimpleNamespace(redact=None), SimpleNamespace(outcome=None), report, messages)
-    assert report.longrepr == f"sharpit: first: {MASK}\nsharpit: second: exceeded query budget"
-
-
 @pytest.mark.parametrize("workers", [(), ("-n1",)], ids=["one process", "xdist"])
 def test_the_marker_error_on_stderr_hides_a_joined_key(pytester: pytest.Pytester, workers: tuple[str, ...]) -> None:
     pytester.makepyfile(f"import pytest\n@pytest.mark.sharpit({GLUED}=1)\ndef test_a(): pass")

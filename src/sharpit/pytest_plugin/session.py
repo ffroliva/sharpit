@@ -97,8 +97,7 @@ def _apply_gate_failures(state: Any, test: Any, report_obj: Any, messages: list[
     if not messages:
         return
     report_obj.longrepr = f"{report_obj.longrepr}\n" if report_obj.failed else ""
-    lines = "\n".join(more(secret_output.shown(state, message)) for message in messages)
-    report_obj.longrepr = f"{report_obj.longrepr}{lines}"
+    report_obj.longrepr = f"{report_obj.longrepr}{more(secret_output.shown(state, '\n'.join(messages)))}"
     report_obj.outcome = "failed"
     test.outcome = "failed" if report_obj.when == "call" else "error"
 
