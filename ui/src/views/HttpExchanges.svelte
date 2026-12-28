@@ -198,6 +198,7 @@
   .routes { min-height: 0; padding: var(--s4); overflow: auto; }
   .route-table { width: 100%; }
   .statuses span { display: block; white-space: nowrap; }
+  .route-table td:nth-child(n+4) { white-space: nowrap; } /* a figure stays with its unit; a narrow table scrolls */
   .route-table td:first-child > * { display: block; }
   @media (max-width: 720px) { .route-table { display: block; overflow-x: auto; } }
   tr.detail td { height: auto; padding: var(--s2) var(--s4); background: var(--rail); }
