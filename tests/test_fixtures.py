@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from conftest import FIXTURES, SideEffectGuard, golden
+from sharpit.engine.sqltext.identity import KEY_NAME, load_key
 from sharpit.settings import SharpitSettings
 
 
@@ -106,3 +107,15 @@ def test_a_heap_walk_leaves_the_collected_tests_out(request: pytest.FixtureReque
     found = {id(value) for value in gc.get_objects()}
     assert id(made_here) in found
     assert id(request.node) not in found
+
+
+def test_a_state_folder_is_the_one_an_install_makes_with_a_key_of_its_own(
+    tmp_state_dir: Path, tmp_path: Path, _state_files: dict[str, bytes]
+) -> None:
+    before = {path.name: path.read_bytes() for path in tmp_state_dir.iterdir()}
+    key = load_key(tmp_path, create=True)
+
+    assert before.keys() == {path.name for path in tmp_path.iterdir()}
+    assert load_key(tmp_state_dir, create=True) == before[KEY_NAME]
+    assert before[KEY_NAME] not in (key, _state_files[KEY_NAME])
+    assert {path.name: path.read_bytes() for path in tmp_state_dir.iterdir()} == before

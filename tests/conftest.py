@@ -11,6 +11,7 @@ import json
 import linecache
 import logging
 import os
+import secrets
 import socket
 import sqlite3
 import sys
@@ -38,7 +39,7 @@ from sharpit.engine import sqla
 from sharpit.engine.appsource import SourceIndex
 from sharpit.engine.capture import transactions
 from sharpit.engine.sources import sqlite
-from sharpit.engine.sqltext.identity import load_key
+from sharpit.engine.sqltext.identity import KEY_BYTES, KEY_NAME, load_key
 
 pytest_plugins = ["pytester", "_shard"]  # _shard: SHARPIT_SHARD=i/n, the CI shards (tests/_shard.py)
 _REPO_STATE_SNAPSHOT: dict[str, tuple[int, int] | None] = {}
@@ -564,10 +565,20 @@ def _no_sqlite3_patch_leak(request: pytest.FixtureRequest) -> Iterator[None]:
     )
 
 
+@pytest.fixture(scope="session")
+def _state_files(tmp_path_factory: pytest.TempPathFactory) -> dict[str, bytes]:
+    """What ``load_key`` leaves in a new folder, made once: its lock and atomic write are slow on Windows."""
+    made = tmp_path_factory.mktemp("sharpit-state-files")
+    assert load_key(made, create=True)
+    return {path.name: path.read_bytes() for path in made.iterdir()}
+
+
 @pytest.fixture
-def tmp_state_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+def tmp_state_dir(tmp_path_factory: pytest.TempPathFactory, _state_files: dict[str, bytes]) -> Path:
+    """A folder with a key of its own, so install() finds it and writes nothing, under the strict no_side_effects."""
     state_dir = tmp_path_factory.mktemp("sharpit-state")
-    load_key(state_dir, create=True)  # so install() finds it and writes nothing, under the strict no_side_effects
+    for name, content in (_state_files | {KEY_NAME: secrets.token_bytes(KEY_BYTES)}).items():
+        (state_dir / name).write_bytes(content)
     return state_dir
 
 
