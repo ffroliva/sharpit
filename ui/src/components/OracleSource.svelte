@@ -107,6 +107,7 @@
     <span class={['tag', statusClass(sourceStatus(source))]}>{statusLabel(sourceStatus(source))}</span>
     {#if source.racCluster}<span class="tag warn" title="sharpit queries V$ on the connected instance only, never cross-instance GV$.">RAC · single-instance view</span>{/if}
     {#if source.statisticsLevel === 'BASIC'}<span class="tag warn">STATISTICS_LEVEL=BASIC</span>{/if}
+    {#if source.readAt}<span class="sm muted">observed {clock(source.readAt)}</span>{/if}
   </p>
   {#if source.message}<p class="sm">{source.message}</p>{/if}
 

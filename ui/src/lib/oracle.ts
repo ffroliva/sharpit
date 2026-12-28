@@ -12,7 +12,7 @@ export interface Change {
   qualification: string | null;
 }
 export interface Source {
-  name: string; status: string; message: string | null; truncated: boolean;
+  name: string; status: string; message: string | null; truncated: boolean; readAt: number | null;
   schemaName: string | null; sessionUser: string | null; containerName: string | null; containerId: string | null;
   instanceName: string | null; instanceNumber: string | null; serviceName: string | null; databaseRole: string | null;
   serverVersion: string | null; statisticsLevel: string | null; racCluster: boolean | null; probeSid: string | null;

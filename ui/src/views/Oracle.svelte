@@ -8,6 +8,7 @@
   import { incompleteReasons, onlyRowLimits, statusClass, statusLabel } from '../lib/oracle';
   import type { Report } from '../lib/oracle';
   import { panelActionReason } from '../lib/panelState';
+  import { clock } from '../lib/status';
   import type { Panel } from '../lib/types';
 
   let { panel }: { panel: Panel } = $props();
@@ -78,7 +79,7 @@
       {:else}
         <p class="sm muted meta">
           <span class={['tag', limited ? 'muted' : statusClass(report.status)]}>{status}</span>
-          {#if report.readAt}last read {scannedWhen(report.readAt)} ·{' '}{/if}{report.dataSourcesRead} datasource{report.dataSourcesRead === 1 ? '' : 's'} read
+          {#if report.readAt}last read {scannedWhen(report.readAt)} ·{' '}{/if}{#if report.readStartedAt}collection began {clock(report.readStartedAt)} ·{' '}{/if}{report.dataSourcesRead} datasource{report.dataSourcesRead === 1 ? '' : 's'} read
         </p>
         {#if incomplete}
           <div class="reasons">

@@ -4,6 +4,8 @@
 import { flushSync } from 'svelte';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import answers from '../../../tests/fixtures/oracle/page_answers.json';
+import { scannedWhen } from '../../src/lib/format';
+import { clock } from '../../src/lib/status';
 import type { Panel } from '../../src/lib/types';
 import Oracle from '../../src/views/Oracle.svelte';
 import { harness, json, until } from './support';
@@ -196,7 +198,15 @@ describe('reading', () => {
 describe('a report', () => {
   test('says when it was read and how many sources answered', async () => {
     await open(answers.read);
-    expect(squeeze(h.target.querySelectorAll('.meta')[1])).toMatch(/^Read last read .+ · 1 datasource read$/);
+    const [began, read, observed] = [1_797_678_001_000, 1_797_678_009_000, 1_797_678_005_000];
+    const report = Object.assign(structuredClone(answers.readAgain), { readStartedAt: began, readAt: read });
+    report.dataSources[0]!.readAt = observed;
+    h.route(() => json(200, report));
+    press(button());
+    await until(() => expect(squeeze(source())).toContain(`observed ${clock(observed)}`));
+    expect(squeeze(h.target.querySelectorAll('.meta')[1])).toBe(
+      `Read last read ${scannedWhen(read)} · collection began ${clock(began)} · 1 datasource read`,
+    );
   });
 
   test('names the source, its version, container, instance, schema, session user and role', async () => {

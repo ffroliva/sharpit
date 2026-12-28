@@ -42,3 +42,4 @@ oracle:page-unknown-values	adapted	BootUI's page leaves out an identity value th
 oracle:page-withheld-text	adapted	BootUI's page shows Withheld for a statement without text. sharpit's page also names the reasons: METADATA_ONLY exposure, a read of the whole container, or literals that cannot be removed.
 oracle:page-data-source-names	adapted	BootUI's page identifies a data source by its name. The names of two engines can be the same after masking, so sharpit's page identifies them by their position in the report.
 oracle:page-change-scope	adapted	BootUI's page finds the change of a metric by its name. sharpit's page compares the scope as well, so a change of the container is never shown beside a value of the instance.
+oracle:page-copy-state	adapted	BootUI's page resets the text of the copy button after a delay. sharpit's page starts no timer: the button reads Copied until the next copy, and a clipboard that the browser blocks is reported.
