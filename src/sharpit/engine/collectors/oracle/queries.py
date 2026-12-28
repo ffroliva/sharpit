@@ -54,11 +54,16 @@ CONNECTION_LOST = "The Oracle connection became unusable; remaining sections wer
 
 @dataclass(frozen=True)
 class Rows:
-    """At most the asked number of rows, keyed by lower-case column; ``reason`` says why some may be missing."""
+    """At most the asked number of rows, keyed by lower-case column; ``reason`` says why some, or a value, may be
+    missing."""
 
     values: list[Row]
     truncated: bool = False
     reason: str | None = None
+
+
+def _both(in_part: str | None, ended: str | None) -> str | None:
+    return " ".join(reason for reason in (in_part, ended) if reason) or None
 
 
 def read(conn: Any, sql: str, binds: Mapping[str, Any], cap: int, budget: ReadBudget) -> Rows:
@@ -77,16 +82,16 @@ def read(conn: Any, sql: str, binds: Mapping[str, Any], cap: int, budget: ReadBu
             for values in result:
                 spent = _MATERIALIZATION_BUDGET if budget.exhausted() else None
                 if len(rows) == cap:
-                    return Rows(rows, truncated=True, reason=spent or in_part)
+                    return Rows(rows, truncated=True, reason=_both(in_part, spent))
                 if spent is not None:
-                    return Rows(rows, reason=spent)
+                    return Rows(rows, reason=_both(in_part, spent))
                 row = dict(zip(columns, values, strict=True))
                 for column, value in row.items():
                     if isinstance(value, str) and "\ufffd" in value:
                         row[column], in_part = None, DECODED_IN_PART
                 rows.append(row)
     except UnicodeError:  # from the statement itself when the asyncio adapter fetches
-        return Rows(rows, reason=UNDECODED)
+        return Rows(rows, reason=_both(in_part, UNDECODED))
     return Rows(rows, reason=in_part)
 
 

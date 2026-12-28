@@ -109,14 +109,14 @@ def _address(value: object) -> str | None:
     return text.upper() or None
 
 
-def _open_cursors(state: State) -> dict[str | None, str | None]:
+def _open_cursors(state: State) -> dict[str, str | None]:
     found = _beside(state, _STATNAME, sql.OPEN_CURSORS_STAT_ID, {}, 1, f"{_STATNAME} {_NO_CURSORS}")
     statistic = integer(found[0]["stat_id"]) if found else None
     if statistic is None:
         return {}
     binds, cap = {"stat_id": statistic}, max(state.limits.max_sessions, 200)
     rows = _beside(state, _SESSTAT, sql.SESSION_OPEN_CURSORS, binds, cap, f"{_SESSTAT} {_NO_CURSORS}")
-    return {counter(row["sid"]): counter(row["open_cursors"]) for row in rows}
+    return {sid: counter(row["open_cursors"]) for row in rows if (sid := counter(row["sid"])) is not None}
 
 
 class _Objects:
@@ -153,7 +153,7 @@ def _is(value: object, *names: str) -> bool:
 
 
 def _session(
-    state: State, row: Row, transaction: Row | None, cursors: dict[str | None, str | None], objects: _Objects
+    state: State, row: Row, transaction: Row | None, cursors: dict[str, str | None], objects: _Objects
 ) -> Session:
     sid, used = counter(row["sid"]), transaction or {}
     waiting = _is(row["state"], "WAITING")
@@ -180,7 +180,7 @@ def _session(
         "program": _client(state, row, "program"),
         "machine": _client(state, row, "machine"),
         "serviceName": state.exposed("oracle.session.service", row["service_name"]),
-        "openCursors": cursors.get(sid),
+        "openCursors": cursors.get(sid or ""),
         "transactionStatus": state.text(used["status"]) if transaction else opened,
         "transactionAgeSeconds": integer(used.get("age_seconds")),
         "undoBlocks": counter(used.get("used_ublk")),

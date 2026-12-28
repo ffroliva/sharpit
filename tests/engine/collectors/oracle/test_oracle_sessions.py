@@ -186,6 +186,18 @@ def test_a_session_without_a_counter_has_unknown_open_cursors() -> None:
     assert _column(current, "openCursors") == [None]
 
 
+def test_sessions_without_a_readable_id_share_no_open_cursors() -> None:
+    answers = {sql.SESSION_OPEN_CURSORS: (("sid", "open_cursors"), [(None, 1), (None, 2)])}
+    assert _column(_collect({"sid": None}, {"sid": None}, answers=answers), "openCursors") == [None, None]
+
+
+def test_sessions_without_a_readable_address_share_no_transaction() -> None:
+    first, second = "00\ufffdA", "00\ufffdB"
+    rows = [(address, *TRANSACTION[1:]) for address in (first, second)]
+    current = _collect({"taddr": first}, {"taddr": second}, answers={sql.TRANSACTIONS: (TRANSACTION_COLUMNS, rows)})
+    assert _column(current, "undoBlocks", "transactionAgeSeconds") == [(None, None)] * 2
+
+
 # python-oracledb returns a RAW column as bytes, where JDBC returns hexadecimal text
 @pytest.mark.parametrize(
     ("taddr", "addr"),

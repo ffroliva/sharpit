@@ -152,6 +152,17 @@ def test_a_version_or_session_that_cannot_be_decoded_is_an_error_without_its_tex
     assert (error.reason, str(error)) == (queries.UNDECODED, queries.UNDECODED)
 
 
+def test_a_session_decoded_in_part_is_no_timeout_when_the_time_ends_too() -> None:
+    raised: Exception | None = None
+    try:
+        rows = (("caf\ufffd",), ("OTHER",))
+        _identify(_banner(BANNER) | {queries.SESSION_CONTEXT: (("CURRENT_SCHEMA",), rows)}, looks=4)
+    except (identity.IdentityError, TimeoutError) as error:
+        raised = error
+    assert type(raised) is identity.IdentityError
+    assert queries.DECODED_IN_PART in str(raised)
+
+
 def test_a_password_in_a_banner_is_hidden() -> None:
     secret = "tiger" + "9" * 6
     server, _sent = _identify(_banner(f"{BANNER} scott/{secret}@db"))

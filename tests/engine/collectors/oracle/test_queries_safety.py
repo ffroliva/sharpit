@@ -14,11 +14,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tests.engine.collectors.oracle.fakes import FakeOracleConnection, budget, oracle_error, state
+from tests.engine.collectors.oracle.fakes import FakeOracleConnection, budget, oracle_error, state, undecodable
 
 from sharpit.engine.collectors.oracle import queries
 from sharpit.engine.collectors.oracle.common import State
-from sharpit.engine.collectors.oracle.queries import VERSION_V_DOLLAR, read, reason_of
+from sharpit.engine.collectors.oracle.queries import DECODED_IN_PART, UNDECODED, VERSION_V_DOLLAR, read, reason_of
 from sharpit.engine.collectors.oracle.safety import ALLOWED_OBJECTS, FORBIDDEN, MARKER, violations
 from sharpit.engine.sqla.readonly import ORACLE_LOST, ORACLE_TIMED_OUT, ReadOnlyUnavailable
 
@@ -366,3 +366,22 @@ def test_an_error_that_is_not_oracles_is_not_blamed_on_a_view(error: Exception) 
     except (ReadOnlyUnavailable, RuntimeError) as exc:
         raised = exc
     assert raised is error
+
+
+BUDGET = "Read budget exhausted while consuming results; completed rows are retained and remaining rows are unknown."
+
+
+@pytest.mark.parametrize(
+    ("rows", "looks", "ended"),
+    [
+        ([("caf\ufffd",), ("b",)], 1, BUDGET),
+        ([("caf\ufffd",), ("b",), ("c",)], 2, BUDGET),
+        ([("caf\ufffd",), undecodable("hunter2")], 9, UNDECODED),
+    ],
+    ids=["out of time", "out of time and more rows", "a later text"],
+)
+def test_the_reason_of_a_null_value_stays_when_the_rows_end_early(rows: list[Any], looks: int, ended: str) -> None:
+    conn = FakeOracleConnection({VERSION_V_DOLLAR: (["banner"], rows)})
+    found = read(conn, VERSION_V_DOLLAR, {}, 2, budget(free_looks=looks))
+    assert found.values[0] == {"banner": None}
+    assert found.reason == f"{DECODED_IN_PART} {ended}"
