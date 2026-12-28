@@ -9,16 +9,32 @@ from tests.pytest_plugin.inprocess import without_driver_modules
 
 from sharpit import pytest_plugin
 from sharpit.engine.masking import MASK
-from sharpit.pytest_plugin import report_io, secret_output, session
+from sharpit.pytest_plugin import marker, report_io, secret_output, session
 
 SECRET = "a1B2" * 6
 GLUED = f"pool_{'gh'}p_{SECRET}_0"
 HIDDEN = f"pool_{MASK}"
+BODY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"
+PEM = f"BEGIN {'PRIVATE'} KEY-----{BODY}"
 
 
 def test_a_usage_error_hides_a_joined_key() -> None:
     assert str(secret_output.usage_error(f"no {GLUED}", ())) == f"no {HIDDEN}"
     assert str(secret_output.usage_error(f"no {GLUED}", (("label", "made-up-value"),))) == f"no {HIDDEN}"
+
+
+def test_a_require_reason_error_keeps_the_reason_when_the_id_holds_a_private_key() -> None:
+    item = SimpleNamespace(
+        own_markers=[SimpleNamespace(name="sharpit", kwargs={"allow_swallowed": True})],
+        nodeid=f"test_a.py::test_x[{PEM}]",
+    )
+    item.listchain = lambda: [item]
+    with pytest.raises(pytest.UsageError) as exc_info:
+        marker.budget_for(item, None, require_reason=True)
+    shown = str(secret_output.usage_error(str(exc_info.value), ()))
+    assert "@pytest.mark.sharpit requires a reason for accepted findings" in shown
+    assert BODY not in shown
+    assert MASK in shown
 
 
 def test_the_failure_text_of_a_gate_hides_a_joined_key() -> None:
