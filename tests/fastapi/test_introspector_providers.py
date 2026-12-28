@@ -254,6 +254,7 @@ def test_beans_route(no_side_effects: SideEffectGuard):
     def a(repo: str = Depends(get_repo)) -> None: ...
 
     install(app, enabled="ON", show_banner=False, state_dir=str(no_side_effects.state_dir))
+    no_side_effects.installed()
     client = TestClient(app, base_url="http://localhost", client=LOCAL)
     body = client.get("/sharpit/api/beans", params={"q": "get_", "classification": "application", "limit": 2}).json()
     assert [b["name"] for b in body["beans"]] == [f"{HERE}:get_db", f"{HERE}:get_repo"]

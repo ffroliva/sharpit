@@ -41,7 +41,9 @@ def _request(
 
 def _context(no_side_effects, **options):
     app = FastAPI()
-    return install(app, enabled="ON", show_banner=False, config_scan=False, **options).context
+    context = install(app, enabled="ON", show_banner=False, config_scan=False, **options).context
+    no_side_effects.installed()
+    return context
 
 
 def _json(response: ConsoleResponse) -> object:

@@ -155,6 +155,7 @@ def test_get_after_scan_opens_no_source_file(app_pkg: tuple[Any, Path], no_side_
         assert report.status_code == 200
         scan_id = report.json()["violationDetails"]["scanId"]
         page = client.get(f"{URL}/rules/FASTAPI-ASYNC-002/violations", params={"scanId": scan_id})
+        no_side_effects.finish()  # before the shutdown, which is no read
     assert page.status_code == 200
     assert no_side_effects.source_reads == []
 
@@ -169,6 +170,7 @@ def test_fastapi_get_no_side_effects(app_pkg: tuple[Any, Path], no_side_effects:
         no_side_effects.rebaseline()
         no_side_effects.watch_sources(root)
         response = client.get(URL)
+        no_side_effects.finish()  # before the shutdown, which is no read
     assert response.status_code == 200
     assert response.json()["scan"]["status"] == "NOT_SCANNED"
     assert no_side_effects.violations == []

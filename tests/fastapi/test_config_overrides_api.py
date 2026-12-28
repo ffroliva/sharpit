@@ -122,6 +122,7 @@ def test_config_report_override_flags_real(tmp_path: Path) -> None:
 def test_first_config_get_on_a_fresh_install_creates_no_file(tmp_path: Path, no_side_effects: SideEffectGuard) -> None:
     file = tmp_path / "sub" / "o.env"
     client = _client(file)
+    no_side_effects.installed()
     no_side_effects.unblock_network()  # TestClient's Windows Proactor loop connects a self-pipe socketpair once
     env, content = _snapshot(file)
     assert client.get("/sharpit/api/config").status_code == 200
