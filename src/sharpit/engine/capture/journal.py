@@ -272,6 +272,12 @@ def _mask(value: object, name: str, masker: Masker) -> object:
     return shown
 
 
+def _numbered_thread(key: str, value: str | None, masked: object, threads: dict[str, int] | None) -> object:
+    if threads is not None and key in _THREAD_KEYS and masked and masked != value:
+        return f"{masked} #{threads.setdefault(str(value), len(threads) + 1)}"
+    return masked
+
+
 def _started(event: Mapping[str, object], at: int) -> int:
     """The start of a request, an execution or a trace's event (``epochMillis``, else the sql event's ``startedAt``,
     else ``at``, when it was offered), the number its loss moves the horizon to; 0 for an event of none of them (it
@@ -698,10 +704,7 @@ class RuntimeJournal:
                 return _mask(value, key, masker)
             entry = (key, cast("str | None", value))
             if entry not in memo:
-                masked = _mask(value, key, masker)
-                if threads is not None and key in _THREAD_KEYS and masked and masked != value:
-                    masked = f"{masked} #{threads.setdefault(str(value), len(threads) + 1)}"
-                memo[entry] = masked
+                memo[entry] = _numbered_thread(key, entry[1], _mask(value, key, masker), threads)
             return memo[entry]
 
         return tuple({key: shown(key, value) for key, value in event.items()} for event in events)
