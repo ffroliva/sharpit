@@ -10,7 +10,8 @@ Deviations (proposed, by field; the phase maths is ``route_phases``):
   clock. The stack never marks phases (BootUI's WebFlux branch): no handler-unmarked split, no ``Other filters``,
   ``Handler`` or ``Response write`` phase, and the WebFlux limitation names sharpit. The sql text is never read.
 - ``rest-client``, ``authorization`` and ``messaging`` have no producer (``connection`` has, but its ``waitNanos`` is
-  always null, so its wait phase is absent; ``orm`` has, but its flush phase is not ported yet): their phases, the
+  always null, so its wait phase is absent; ``orm`` has, but its flush phase is not ported yet, and a limitation says
+  so): their phases, the
   authorization-share and decision-count prominence triggers and the Kafka limitation are absent. ``ai`` events carry
   no wall-clock start, so their time stays unattributed and a limitation names the requests that made AI calls.
 - ``resources`` (CPU and allocation) and virtual-thread limitations: http carries neither. The code-paths handler
@@ -111,6 +112,12 @@ def _ai(snapshot: Snapshot, warm: list[Breakdown]) -> list[str]:
     ]
 
 
+def _orm_flushes(warm: list[Breakdown]) -> list[str]:
+    if not any(b.request.children["orm"] for b in warm):
+        return []
+    return ["The time of ORM flushes is recorded, but it is not a phase here, so it stays unattributed."]
+
+
 def _pool_wait(warm: list[Breakdown]) -> list[str]:
     """The ``connection`` events' ``waitNanos`` is always null: a pool wait is not a phase. Named only for a route whose
     requests took pooled connections."""
@@ -129,6 +136,7 @@ def _limitations(snapshot: Snapshot, cold_known: bool, unplaced: int, warm: list
         "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed "
         "span around the recorded SQL statements.",
         *_ai(snapshot, warm),
+        *_orm_flushes(warm),
         *_pool_wait(warm),
     ]
 
@@ -195,7 +203,7 @@ def _route(snapshot: Snapshot, route: str, requests: list[Request], cold_known: 
 def evaluate(snapshot: Snapshot) -> Evaluation:
     cold_known = int(snapshot.status["evictedEvents"]) == 0  # ``firstRequestIsCold``
     by_route: dict[str, list[Request]] = defaultdict(list)
-    for request in project_requests(snapshot, "sql", "ai", "connection"):
+    for request in project_requests(snapshot, "sql", "ai", "connection", "orm"):
         by_route[request.route].append(request)
     findings: list[Finding] = []
     eligible = 0

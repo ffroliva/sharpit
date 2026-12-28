@@ -11,6 +11,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
   statements, connection acquisitions, flushes (automatic, explicit, and at a commit), flush time without the statements,
   and the largest number of entities seen in its identity map, which is a lower bound. Entities, parameters and
   statements are never recorded. The request profile in Live Activity and the route latency outliers show these numbers.
+  What sharpit cannot know is reported as unknown: the statements of two sessions on one connection or of a transaction
+  that began before the listeners, and the origin of a flush behind a wrapper. A request that stays open publishes a
+  session once it is gone, and keeps at most 100 at a time; the others are counted as dropped.
   Sessions of `AsyncSession`, `scoped_session` and subclasses of `Session` are included. The listeners need SQL tracing
   on and `sqlalchemy.orm` imported by the time the application starts.
 - The `work-after-response` Runtime Insights check, ported from BootUI, reports SQL, commits, email, AI calls and

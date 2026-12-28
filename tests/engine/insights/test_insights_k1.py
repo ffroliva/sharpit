@@ -289,6 +289,20 @@ def test_ai_calls_are_not_placed_and_the_breakdown_says_their_time_is_unattribut
     assert any("made AI calls" in text and "unattributed" in text for text in limitations)
 
 
+@pytest.mark.parametrize("flushed", [True, False])
+def test_the_breakdown_says_that_the_time_of_orm_flushes_is_unattributed(flushed: bool) -> None:
+    run = Run(("http", "sql", "orm"))
+    try:
+        for _ in range(6):
+            request_id = run.request(ORDERS, 40, (10, 10))
+            if flushed:
+                run.journal.offer({"source": "orm", "requestId": request_id, "flushes": 1, "flushNanos": 5 * MS})
+        limitations = run.rows()[ORDERS]["limitations"]
+    finally:
+        run.close()
+    assert any("ORM flush" in text and "unattributed" in text for text in limitations) is flushed
+
+
 def test_route_time_breakdown_seeded_case_and_counterexample(run: Run) -> None:
     for _ in range(6):
         run.request("GET /api/seeded", 30, (5, 20))  # seeded: two thirds of the request is SQL
