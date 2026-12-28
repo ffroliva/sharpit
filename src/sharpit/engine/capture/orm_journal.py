@@ -64,7 +64,7 @@ class SessionMeter:
     def __init__(self, request_id: str | None) -> None:
         self.request_id = request_id
         self.acquisitions = self.statements = self.statement_ns = self.dirty = 0
-        self.acquisitions_by_pool: dict[object, int] = {}
+        self.acquisitions_by_pool: dict[weakref.ref[object], int] = {}
         self.unknown_flushes = self.unknown_flush_ns = 0
         self.flushes = self.commit_flushes = self.flush_ns = self.auto_flushes = self.auto_flush_ns = 0
         self.incomplete = False  # the session may have statements or a connection that are not counted here
@@ -76,16 +76,10 @@ class SessionMeter:
         self.epoch_ms = time.time_ns() // 1_000_000
         self.opened_ns = self.last_ns = time.perf_counter_ns()
 
-    def acquired(self, pool: object | None) -> None:
+    def acquired(self, pool: object) -> None:
         """Record one connection acquisition, keyed weakly by pool so two bound engines are not a re-acquisition."""
         self.acquisitions += 1
-        if pool is None:
-            key: object = None
-        else:
-            try:
-                key = weakref.ref(pool)
-            except TypeError:
-                key = id(pool)
+        key = weakref.ref(pool)
         self.acquisitions_by_pool[key] = self.acquisitions_by_pool.get(key, 0) + 1
 
     def statement(self, nanos: int, wrote: bool | None) -> None:
