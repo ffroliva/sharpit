@@ -21,6 +21,9 @@ collection held the process, so that `gc-inflated-latency` can compare the slowe
   and the number of shorter collections before it.
 - One function serves every application of the process. It is registered with the first application that records
   requests and removed when recording is suspended or the last application is uninstalled.
+- An application records requests once its capture middleware is in place. The function is not registered while every
+  capture panel is off, nor when the middleware is refused because the installation came too late. It is registered while
+  the Runtime Insights panel is off, because the journal records its sources whether or not that panel reads them.
 - A request that began before the function was registered has none of these keys, which means "not measured".
 - On a free-threaded interpreter the function is not registered, and the check says that pauses are not assessed there.
 

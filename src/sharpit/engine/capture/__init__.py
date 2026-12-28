@@ -85,7 +85,7 @@ class CaptureState:
     sensors: SensorLane | None = None  # W6 S3: the process and file sensors, only when agent_sensors names one
     sink_matcher: SinkMatcher | None = None
     side_effects: Any | None = None
-    gc_pauses: GcPauses | None = None  # None while the journal takes no ``gc`` or no ``http`` event
+    gc_pauses: GcPauses | None = None  # None while no request is recorded or the journal takes no ``gc`` event
     ready_at_ms: int | None = None
     stream_slots: StreamSlots | None = None
     engine_registry: EngineRegistry | None = None
