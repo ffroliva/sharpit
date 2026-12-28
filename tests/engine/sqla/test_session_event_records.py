@@ -193,11 +193,17 @@ def exception_in_the_middle(host: Host) -> None:
         session.commit()
 
 
-def leaves_with_an_error(host: Host) -> None:
-    with pytest.raises(ZeroDivisionError), host.session() as session:
-        session.add(Item(name="a"))
-        session.flush()
+def _leave_session_with_error(session: Any) -> None:
+    with session:
         raise ZeroDivisionError
+
+
+def leaves_with_an_error(host: Host) -> None:
+    session = host.session()
+    session.add(Item(name="a"))
+    session.flush()
+    with pytest.raises(ZeroDivisionError):
+        _leave_session_with_error(session)
 
 
 def reads(host: Host) -> None:

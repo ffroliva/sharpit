@@ -75,17 +75,20 @@ def test_no_side_effects_detects_level_change(
         no_side_effects.verify()
 
 
-def _own_folders(factory: pytest.TempPathFactory, request: pytest.FixtureRequest) -> list[Path]:
-    return list(factory.getbasetemp().glob(f"{request.node.name[:30]}[0-9]*"))
+@pytest.fixture(scope="module")
+def _basetemp(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return tmp_path_factory.getbasetemp()
 
 
-def test_only_a_test_that_builds_settings_gets_a_folder(
-    tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest
-) -> None:
+def _own_folders(basetemp: Path, request: pytest.FixtureRequest) -> list[Path]:
+    return list(basetemp.glob(f"{request.node.name[:30]}[0-9]*"))
+
+
+def test_only_a_test_that_builds_settings_gets_a_folder(_basetemp: Path, request: pytest.FixtureRequest) -> None:
     """``tmp_path`` for each of the 24,000 tests took more time than most of them."""
-    assert _own_folders(tmp_path_factory, request) == []
+    assert _own_folders(_basetemp, request) == []
     settings = SharpitSettings()
-    assert _own_folders(tmp_path_factory, request) == [Path(settings.state_dir).parent]
+    assert _own_folders(_basetemp, request) == [Path(settings.state_dir).parent]
 
 
 def test_a_new_level_baseline_keeps_the_files_of_the_first(

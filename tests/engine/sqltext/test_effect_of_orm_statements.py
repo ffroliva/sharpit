@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import enum
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -137,7 +137,7 @@ NOT_PROVED: dict[str, dict[str, str]] = {
 
 
 @pytest.fixture(scope="module")
-def executed() -> Iterator[dict[str, list[Any]]]:
+def executed() -> dict[str, list[Any]]:
     """The clause elements that each query of ``QUERIES`` executes, by its name."""
     engine = sa.create_engine("sqlite://")
     Base.metadata.create_all(engine)
@@ -164,7 +164,7 @@ def executed() -> Iterator[dict[str, list[Any]]]:
             session.execute(query()).unique().all()
             found[name] = list(seen)
     engine.dispose()
-    yield found
+    return found
 
 
 def _sent(element: Any, driver: str) -> str:
