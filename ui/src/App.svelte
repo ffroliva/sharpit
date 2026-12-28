@@ -187,14 +187,14 @@
           <p>{routePanelState(current)?.reason}</p>
         </div>
       {:else}
-        {#key `${current.id}|${$route.q}|${epoch}`}
+        {#key `${current.id}|${$route.q}|${$route.request ?? ''}|${epoch}`}
           {#if current.id === 'overview'}<Overview {panels} />
           {:else if current.id === 'config'}<Config q={$route.q} />
           {:else if current.id === 'mappings'}<Mappings q={$route.q} />
           {:else if current.id === 'loggers'}<Loggers panel={current} q={$route.q} />
           {:else if current.id === 'beans'}<Beans q={$route.q} />
           {:else if current.id === 'vulnerabilities'}<Vulnerabilities panel={current} />
-          {:else if current.id === 'activity'}<Activity q={$route.q} />
+          {:else if current.id === 'activity'}<Activity q={$route.q} request={$route.request ?? ''} />
           {:else if current.id === 'http-exchanges'}<HttpExchanges q={$route.q} />
           {:else if current.id === 'exceptions'}<Exceptions panel={current} />
           {:else if current.id === 'log-tail'}<LogTail />

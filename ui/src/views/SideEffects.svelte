@@ -1,6 +1,7 @@
 <script lang="ts">
   import PanelShell from '../components/PanelShell.svelte';
   import { errorText, get } from '../lib/api';
+  import { requestsNotCheckedSentence } from '../lib/sampling';
   import type {
     Panel,
     SideEffectsReport,
@@ -192,6 +193,12 @@
   const recordingSensors = $derived(
     (summary?.sensors ?? []).filter((s) => s.state === 'recording').length,
   );
+
+  const summaryNotChecked = $derived(requestsNotCheckedSentence(summary?.limitations));
+
+  function sensorNotChecked(report: SideEffectsSensorReport | null | undefined): string | null {
+    return requestsNotCheckedSentence(report?.limitations) ?? summaryNotChecked;
+  }
 
   function canLoadSensor(sensor: SideEffectsSensor): boolean {
     return sensor.state !== 'not-available';
@@ -543,6 +550,9 @@
         that blocked an event loop, reported, never refused. Thread activity rows show the threads and executors a
         route started, and those still running when its request ended; never what a thread holds.
       </p>
+      {#if summaryNotChecked}
+        <p class="notice warn sm side-effects-not-checked" role="status">{summaryNotChecked}</p>
+      {/if}
       {#if summary.limitations && summary.limitations.length > 0}
         <details class="side-effects-limitations">
           <summary>What these sensors cannot see ({summary.limitations.length})</summary>
@@ -607,6 +617,11 @@
               {#if !sensorRows(sensorReports[sensor.id]).length && sensor.state === 'recording'}
                 <div class="side-effects-empty">
                   <p class="muted">{emptyText(sensor)}</p>
+                  {#if sensor.id === 'security-sinks' && sensorNotChecked(sensorReports[sensor.id])}
+                    <p class="notice warn sm side-effects-empty-not-checked" role="status">
+                      {sensorNotChecked(sensorReports[sensor.id])}
+                    </p>
+                  {/if}
                 </div>
               {:else if sensorRows(sensorReports[sensor.id]).length}
                 {#each sections(sensorReports[sensor.id]) as sec (sec.id)}
@@ -683,6 +698,13 @@
   }
   .side-effects-limitations {
     margin-top: var(--s3);
+  }
+  .side-effects-not-checked,
+  .side-effects-empty-not-checked {
+    margin-top: var(--s2);
+    padding: var(--s2);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
   }
   .side-effects-limitations summary {
     cursor: pointer;

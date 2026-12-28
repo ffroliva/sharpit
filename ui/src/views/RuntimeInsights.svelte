@@ -2,7 +2,7 @@
   import PanelShell from '../components/PanelShell.svelte';
   import { get } from '../lib/api';
   import { loader } from '../lib/load.svelte';
-  import { isDefaultObservation } from '../lib/runtimeInsights';
+  import { isDefaultObservation, isWindowSampled, windowSummaryLine } from '../lib/runtimeInsights';
   import type { Panel, RuntimeInsightEvidence, RuntimeInsightObservation, RuntimeInsightsReport } from '../lib/types';
   let { panel }: { panel?: Panel } = $props();
   let query = $state('');
@@ -26,7 +26,9 @@
     if (!showAll && unlisted) return `Showing ${plural(visible.length, 'review candidate')} of ${plural(observations.length, 'observation')}.`;
     return `All ${plural(observations.length, 'observation')}. Nothing excluded.`;
   });
-  const count = (value: number | null | undefined) => value == null ? 'Unavailable' : value.toLocaleString();
+  const count = (value: number | null | undefined) => value == null ? 'unknown' : value.toLocaleString();
+  const windowSampled = $derived(isWindowSampled(report.data?.window));
+  const windowSummary = $derived(windowSummaryLine(report.data?.window));
   let selection = 0; // only the latest selection's answer may write
   async function select(item: RuntimeInsightObservation) {
     const mine = ++selection;
@@ -52,7 +54,7 @@
     {#if !report.data.available}
       <section class="empty" role="status"><p class="lead">Runtime insights unavailable.</p><p>{report.data.unavailableReason ?? 'The application has no runtime insight data.'}</p></section>
     {:else}
-      {#if report.data.window}<section aria-label="Capture window" class="summary"><h2>Capture window</h2><dl><div><dt>Run</dt><dd>{report.data.window.runId ?? 'Unavailable'}</dd></div><div><dt>Requests</dt><dd>{count(report.data.window.requests)}</dd></div><div><dt>Retained events</dt><dd>{count(report.data.window.retainedEvents)}</dd></div><div><dt>Evicted</dt><dd>{count(report.data.window.evictedEvents)}</dd></div><div><dt>Dropped</dt><dd>{count(report.data.window.droppedEvents)}</dd></div></dl></section>{/if}
+      {#if report.data.window}<section aria-label="Capture window" class="summary"><h2>Capture window</h2>{#if windowSummary}<p class="window-line sm muted" role="status">{windowSummary}</p>{/if}<dl><div><dt>Run</dt><dd>{report.data.window.runId ?? 'unknown'}</dd></div><div><dt>{windowSampled ? 'Recorded requests' : 'Requests'}</dt><dd>{count(report.data.window.requests)}</dd></div><div><dt>Retained events</dt><dd>{count(report.data.window.retainedEvents)}</dd></div><div><dt>Evicted</dt><dd>{count(report.data.window.evictedEvents)}</dd></div><div><dt>Dropped</dt><dd>{count(report.data.window.droppedEvents)}</dd></div>{#if windowSampled}<div><dt>Unsampled</dt><dd>{count(report.data.window.unsampledRequests)}</dd></div>{/if}</dl></section>{/if}
       <section class="coverage"><h2>Coverage</h2>{#if report.data.coverage.length}<div class="table-wrap"><table><thead><tr><th scope="col">Source</th><th scope="col">Events</th><th scope="col">Request linked</th><th scope="col">Execution linked</th><th scope="col">Trace linked</th><th scope="col">Unlinked</th><th scope="col">Dropped</th></tr></thead><tbody>{#each report.data.coverage as item (item.source)}<tr><th scope="row">{item.source}</th><td>{count(item.events)}</td><td>{count(item.byRequestId)}</td><td>{count(item.byExecutionId)}</td><td>{count(item.byTraceId)}</td><td>{count(item.unlinked)}</td><td>{count(item.dropped)}</td></tr>{/each}</tbody></table></div>{:else}<p class="muted">No coverage rows were reported.</p>{/if}</section>
       {#if report.data.checks.length}<section><h2>Checks</h2><div class="table-wrap"><table><thead><tr><th scope="col">Check</th><th scope="col">Status</th><th scope="col">Eligible requests</th><th scope="col">Findings</th><th scope="col">Reason</th></tr></thead><tbody>{#each report.data.checks as check (check.kind)}<tr><th scope="row">{check.title}</th><td><span class="status" data-status={check.status}>{check.status}</span></td><td>{count(check.eligibleRequests)}</td><td>{count(check.findings)}</td><td>{check.reason ?? 'No additional reason reported.'}</td></tr>{/each}</tbody></table></div></section>{/if}
       {#if report.data.limitations.length}<section><h2>Limitations</h2><ul>{#each report.data.limitations as item}<li>{item}</li>{/each}</ul></section>{/if}
@@ -71,6 +73,7 @@
   section { padding: var(--s3) 0; border-bottom: 1px solid var(--line); }
   h2 { font-size: 14.5px; font-weight: 600; margin: 0 0 var(--s2); }
   h2.sub { font-size: 13px; font-weight: 600; margin: var(--s3) 0 var(--s1); }
+  .window-line { margin: 0 0 var(--s2); }
   dl { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); margin: 0; }
   dl div { display: flex; gap: var(--s1); } dd { margin: 0; font-family: var(--mono); }
   .table-wrap { overflow-x: auto; }

@@ -4,6 +4,7 @@ import { readable } from 'svelte/store';
 export interface Route {
   panel: string;
   q: string;
+  request?: string;
 }
 
 /** Server panel id for a canonical route, including the Dependencies rename. */
@@ -12,7 +13,14 @@ export const panelId = (panel: string): string => panel === 'dependencies' ? 'vu
 export function parse(hash: string): Route {
   const [path = '', query = ''] = hash.replace(/^#\/?/, '').split('?', 2);
   const panel = decode(path) || 'overview';
-  return { panel: panel === 'vulnerabilities' ? 'dependencies' : panel, q: new URLSearchParams(query).get('q') ?? '' };
+  const params = new URLSearchParams(query);
+  const req = params.get('request');
+  const parsed: Route = {
+    panel: panel === 'vulnerabilities' ? 'dependencies' : panel,
+    q: params.get('q') ?? '',
+  };
+  if (req && req.trim()) parsed.request = req;
+  return parsed;
 }
 
 /** A malformed escape (a lone `%`) is kept as typed instead of throwing out of routing. */
