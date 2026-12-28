@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openPanel, settled } from './support';
+import { openOracle, openPanel, settled } from './support';
 
 async function theme(page: Page, scheme: 'light' | 'dark'): Promise<void> {
   await page.emulateMedia({ colorScheme: scheme });
@@ -198,10 +198,10 @@ for (const scheme of ['light', 'dark'] as const) {
       }
     });
 
-    for (const id of ['health', 'exceptions', 'traces', 'sql-trace', 'transactions', 'security-logs', 'alembic', 'mysql', 'postgresql']) {
+    for (const id of ['health', 'exceptions', 'traces', 'sql-trace', 'transactions', 'security-logs', 'alembic', 'mysql', 'postgresql', 'oracle']) {
       test(`${id} header actions sit right`, async ({ page }) => {
         await page.setViewportSize({ width: 1280, height: 800 });
-        await openPanel(page, id);
+        await (id === 'oracle' ? openOracle(page) : openPanel(page, id));
         const header = page.locator('.panel-head');
         if (id === 'mysql' || id === 'postgresql') await expect(header.locator('.count')).toHaveCount(0);
         const control = header.locator('button, input, select').last();
@@ -224,6 +224,20 @@ for (const scheme of ['light', 'dark'] as const) {
         }
       });
     }
+
+    test('the Oracle page fits a 390px window, scrolls only its tables and keeps 24px targets', async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 800 });
+      await openOracle(page);
+      const body = page.locator('main .panel-body');
+      for (const name of ['Sessions', 'Statements', 'Storage']) {
+        await page.getByRole('tab', { name }).click();
+        expect(await body.evaluate((el) => el.scrollWidth - el.clientWidth), name).toBeLessThanOrEqual(0);
+      }
+      const heights = await body
+        .locator('button, summary, input')
+        .evaluateAll((items) => items.map((item) => item.getBoundingClientRect().height));
+      expect(Math.min(...heights), heights.join(', ')).toBeGreaterThanOrEqual(24);
+    });
 
     test('details and link buttons meet the 24px target at 390px', async ({ page }) => {
       await page.setViewportSize({ width: 390, height: 800 });

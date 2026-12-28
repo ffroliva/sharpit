@@ -126,7 +126,7 @@ See the [Safety model](https://ffroliva.github.io/sharpit/safety/) and the
 | Configuration | Every setting and the source it came from (pydantic-settings), with secrets masked |
 | Routes | Every route with its handler and dependency providers; the REST API advisor |
 | SQL | Every statement from SQLAlchemy (sync and async) or raw `sqlite3`, with the request that ran it; N+1 candidates per route and the slowest statement |
-| Databases | PostgreSQL and MySQL panels read on request, an Oracle report over the CLI and MCP, Alembic migrations, SQLAlchemy models |
+| Databases | PostgreSQL, MySQL and Oracle panels read on request, Alembic migrations, SQLAlchemy models |
 | Requests and errors | HTTP exchanges, unhandled exceptions and swallowed exceptions; Live Activity over the bounded runtime journal |
 | Runtime | Health checks, connection pools, transaction-aware request insights, and loggers whose level you can change while the app runs |
 | Security | The security advisor, per-route authentication schemes, an HTTP security header and CORS probe, OSV/EPSS vulnerability assessment, and opt-in request-value security-sink checks for commands, file paths, SQL and observed outbound URLs (see [Security](#security)) |
@@ -379,8 +379,8 @@ security headers your responses actually carry, and the vulnerability scan check
 **Which frameworks are supported?** The console runs in FastAPI and Starlette apps. The pytest gates also run against
 Flask apps. Django is not supported.
 
-**Which databases does it trace?** SQLAlchemy 2.0 (sync and async engines) and raw `sqlite3`. PostgreSQL and MySQL
-engines get their own panels, and Oracle engines a report over HTTP, the CLI and MCP. See [SQL sources](https://ffroliva.github.io/sharpit/sql-sources/).
+**Which databases does it trace?** SQLAlchemy 2.0 (sync and async engines) and raw `sqlite3`. PostgreSQL, MySQL
+and Oracle engines get their own panels. See [SQL sources](https://ffroliva.github.io/sharpit/sql-sources/).
 
 **Does it work with AI coding agents?** Yes. The MCP endpoint at `/sharpit/api/mcp` is off until
 `SHARPIT_MCP_ENABLED=ON`; the `sharpit` CLI works from any agent that can run a shell command.

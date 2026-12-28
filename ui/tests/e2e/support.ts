@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test';
+import oracle from '../../../tests/fixtures/oracle/page_answers.json' with { type: 'json' };
 
 /** The server's token (playwright.config.ts sets SHARPIT_AUTHENTICATION_TOKEN to it). */
 export const TOKEN = 'e2e-token';
@@ -33,6 +34,20 @@ export const PANELS = [
 /** Open a panel by its hash route and wait until its data has rendered. */
 export async function openPanel(page: Page, id: string, q = ''): Promise<void> {
   await page.goto(`./#/${id}${q ? `?q=${encodeURIComponent(q)}` : ''}`);
+  await settled(page);
+}
+
+/** The Oracle panel with a recorded report. No sample application has an Oracle Database, so the panel is made available. */
+export async function openOracle(page: Page): Promise<void> {
+  await page.route('**/api/panels', async (route) => {
+    const response = await route.fetch();
+    const { panels, ...rest } = (await response.json()) as { panels: { id: string }[] };
+    await route.fulfill({ response, json: { ...rest, panels: panels.map((p) => (p.id === 'oracle' ? oracle.panel : p)) } });
+  });
+  await page.route('**/api/oracle', (route) => route.fulfill({ json: oracle.read }));
+  await openPanel(page, 'oracle');
+  await page.reload(); // the panels are read once per page
+  await expect(page.getByRole('region', { name: 'orders sessions' })).toBeVisible();
   await settled(page);
 }
 

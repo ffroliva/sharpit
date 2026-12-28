@@ -40,6 +40,7 @@
   import Fastapi from './views/Fastapi.svelte';
   import FastapiSecurity from './views/FastapiSecurity.svelte';
   import MySql from './views/MySql.svelte';
+  import Oracle from './views/Oracle.svelte';
   import PostgreSql from './views/PostgreSql.svelte';
   import Security from './views/Security.svelte';
   import SecurityLogs from './views/SecurityLogs.svelte';
@@ -215,6 +216,7 @@
           {:else if current.id === 'transactions' && panelImplemented('transactions')}<Transactions panel={current} />
           {:else if current.id === 'postgresql' && panelImplemented('postgresql')}<PostgreSql panel={current} />
           {:else if current.id === 'mysql' && panelImplemented('mysql')}<MySql panel={current} />
+          {:else if current.id === 'oracle' && panelImplemented('oracle')}<Oracle panel={current} />
           {:else if current.id === 'traces' && panelImplemented('traces')}<Traces panel={current} />
           {:else if current.id === 'security' && panelImplemented('security')}<Security panel={current} />
           {:else if current.id === 'security-logs' && panelImplemented('security-logs')}<SecurityLogs panel={current} />

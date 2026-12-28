@@ -4,7 +4,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import path from 'node:path';
 import poolSizing from '../component/fixtures/poolSizing.json' with { type: 'json' };
-import { openPanel, PANELS, settled } from './support';
+import { openOracle, openPanel, PANELS, settled } from './support';
 
 // The committed images change only on purpose: `SHOTS=1 npm run e2e`.
 const SHOTS = process.env.SHOTS === '1' ? path.join(import.meta.dirname, 'screenshots') : null;
@@ -50,6 +50,7 @@ const VIEWS: { name: string; open: (page: Page) => Promise<void>; shot?: (page: 
       await settled(page);
     },
   },
+  { name: 'oracle', open: openOracle },
 ];
 
 for (const scheme of ['light', 'dark'] as const) {

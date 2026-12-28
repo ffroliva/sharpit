@@ -6,11 +6,12 @@ import type { Panel04Id } from '../../src/lib/types';
 import { harness, panel } from './support';
 
 /** Each 0.4 panel's placeholder view (F1b); its owning lane replaces only this file and flips its two flag files. */
-const VIEWS: Record<Exclude<Panel04Id, 'oracle'>, string> = {
+const VIEWS: Record<Panel04Id, string> = {
   data: 'Data',
   transactions: 'Transactions',
   postgresql: 'PostgreSql',
   mysql: 'MySql',
+  oracle: 'Oracle',
   traces: 'Traces',
   security: 'Security',
   'security-logs': 'SecurityLogs',

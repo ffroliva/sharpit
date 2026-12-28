@@ -10,7 +10,7 @@ const ALL = [
   'overview', 'activity', 'health', 'threads', 'startup', 'scheduled', 'metrics', 'log-tail', 'exceptions', 'http-exchanges', 'http-probe', 'sql-trace',
   'database-connection-pools', 'alembic', 'config', 'loggers', 'mappings', 'beans', 'mcp-server', 'cli', 'rest-api',
   'vulnerabilities', 'pentesting', 'runtime-insights',
-  'data', 'transactions', 'postgresql', 'mysql', 'traces', 'security', 'security-logs', 'database-advisor',
+  'data', 'transactions', 'postgresql', 'mysql', 'oracle', 'traces', 'security', 'security-logs', 'database-advisor',
   'architecture', 'sqlalchemy-statistics', 'fastapi-security', 'fastapi',
 ];
 
