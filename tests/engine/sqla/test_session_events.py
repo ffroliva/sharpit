@@ -37,9 +37,9 @@ pytestmark = pytest.mark.needs_sqlalchemy
 
 FIELDS = {
     "source", "epochMillis", "durationNanos", "traceId", "thread", "requestId", "failedOrSlow", "persistenceUnit",
-    "statements", "statementNanos", "connectionAcquisitions", "acquisitionNanos", "flushes", "commitFlushes",
-    "flushNanos", "partialFlushes", "partialFlushNanos", "dirtyEntities", "entitiesInContext", "entitiesLowerBound",
-    "wrote", "flushTimeline", "statementsIncomplete", "unknownFlushes", "unknownFlushNanos",
+    "statements", "statementNanos", "connectionAcquisitions", "maxPoolAcquisitions", "acquisitionNanos", "flushes",
+    "commitFlushes", "flushNanos", "partialFlushes", "partialFlushNanos", "dirtyEntities", "entitiesInContext",
+    "entitiesLowerBound", "wrote", "flushTimeline", "statementsIncomplete", "unknownFlushes", "unknownFlushNanos",
 }  # fmt: skip
 
 
@@ -633,8 +633,8 @@ def test_a_session_made_with_the_info_of_another_has_its_own_event():
 
 
 UNKNOWN_WHEN_INCOMPLETE = (
-    "statements", "statementNanos", "connectionAcquisitions", "flushNanos", "partialFlushes", "partialFlushNanos",
-    "unknownFlushNanos",
+    "statements", "statementNanos", "connectionAcquisitions", "maxPoolAcquisitions", "flushNanos", "partialFlushes",
+    "partialFlushNanos", "unknownFlushNanos",
 )  # fmt: skip
 
 
@@ -1070,6 +1070,20 @@ def test_a_statement_after_a_session_was_dropped_without_close_is_not_the_sessio
             connection.execute(sa.text("select 2"))
         assert [event["requestId"] for event in _records(handle)] == ["leaks"]
         assert not hasattr(connection, session_events.OWNER)  # later statements pay the one lookup again
+
+
+@pytest.mark.parametrize("finish", ["commit", "rollback"])
+def test_a_transaction_that_core_ends_after_a_session_was_dropped_without_close_is_not_the_sessions(finish: str):
+    handle = _install(("orm", "transaction"))
+    with handle.engine.connect() as connection:
+        _leak(connection)
+        getattr(connection, finish)()
+        assert not hasattr(connection, session_events.OWNER)
+        with orm.Session(connection) as session:
+            session.execute(sa.text("select 1"))
+            getattr(session, finish)()
+    journal = handle.context.capture.journal
+    assert [event["ormSession"] for event in journal.records("transaction")] == [False, True]
 
 
 def test_a_session_that_outlives_the_one_it_shared_the_connection_with_has_the_later_statements():

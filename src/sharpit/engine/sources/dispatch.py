@@ -6,12 +6,16 @@ import logging
 import threading
 import time
 import weakref
+
+# listed in ``asyncio.events.__all__``; the public function raises in a thread without a loop, which costs more
+from asyncio import _get_running_loop  # pyright: ignore[reportPrivateUsage]
 from collections.abc import Sized
-from typing import TYPE_CHECKING, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
 from sharpit.engine import otel
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST, TEST, RequestInfo, children_wanted
 from sharpit.engine.capture.journal import SCALAR_BYTES
+from sharpit.engine.capture.journal_events import ON_EVENT_LOOP
 from sharpit.engine.capture.sqltrace import call_site, category_of, known_rowcount
 from sharpit.engine.context import application_family
 from sharpit.engine.sqla.dialect_source import event_dialect
@@ -22,6 +26,7 @@ if TYPE_CHECKING:
     from sharpit.engine.capture.sqltrace import SqlTraceRecorder
     from sharpit.engine.context import SharpitContext
     from sharpit.engine.sensors.sinks.matcher import SinkMatcher
+    from sharpit.engine.sqltext import Effect
 
 
 class SqlEvent(NamedTuple):
@@ -166,20 +171,21 @@ def recording(engine: object | None, source: str = "sqlalchemy") -> list[Sharpit
 
 _SQL_KEYS = (
     "source", "sql", "traceId", "requestId", "thread", "durationNanos", "startedAt", "dataSource", "failed", "phase",
-    "completedNanos", "codePathStamp", "provenance", "batchSize", "callSite", "rowCount",
+    "completedNanos", "codePathStamp", "provenance", "batchSize", "callSite", "rowCount", "sqlEffect",
+    ON_EVENT_LOOP,
 )  # fmt: skip
-# every key's length, the two constant texts ("sql", "EXECUTION") and the nine scalar fields (``phase`` is always
+# every key's length, the two constant texts ("sql", "EXECUTION") and the ten scalar fields (``phase`` is always
 # None): what ``_flat`` charges
-_SQL_EVENT_BYTES = sum(map(len, _SQL_KEYS)) + len("sql") + len("EXECUTION") + 9 * SCALAR_BYTES
+_SQL_EVENT_BYTES = sum(map(len, _SQL_KEYS)) + len("sql") + len("EXECUTION") + 10 * SCALAR_BYTES
 
 
 # the drivers that hold a SELECT's whole result when the statement ends, so ``rowcount`` is the rows it returned
 _BUFFERING_DRIVERS = frozenset({"asyncpg", "psycopg", "pymysql"})
 
 
-def _row_count(event: SqlEvent) -> int | None:
+def _row_count(event: SqlEvent, dialect: object) -> int | None:
     """``SqlPayload.rowCount`` for a SELECT; None when unknown, never 0 (another driver may say 0 before a fetch)."""
-    if getattr(getattr(event.engine, "dialect", None), "driver", None) not in _BUFFERING_DRIVERS:
+    if getattr(dialect, "driver", None) not in _BUFFERING_DRIVERS:
         return None
     if event.error is not None or event.executemany or category_of(event.sql) != "SELECT":
         return None
@@ -196,6 +202,31 @@ def _batch(event: SqlEvent) -> int:
     return max(len(event.parameters), 1) if isinstance(event.parameters, Sized) else 0
 
 
+def _on_event_loop(ctx: SharpitContext, event: SqlEvent, dialect: Any) -> bool | None:
+    """Whether the statement held the event loop that serves ``ctx``'s application, asked on the statement's thread.
+
+    None when not known: the asyncio loop that serves the application is not known yet (a trio host has none) or is
+    one that an earlier server ended, the dialect does not say whether it is asynchronous, or the thread runs another
+    loop, which may serve nobody (``asyncio.run`` in a worker thread)."""
+    serving = ctx.capture.loop
+    if serving is None:
+        return None
+    running = _get_running_loop()
+    if running is None:
+        return False if serving.is_running() else None
+    if dialect is None:
+        is_async = False if event.source == "sqlite3" else None
+    else:
+        try:  # a plain attribute costs less than ``getattr`` with a default or a cache by engine
+            is_async = dialect.is_async
+        except AttributeError:
+            is_async = None
+    # an asynchronous driver raises its events on the loop's thread too (greenlet), but waits without holding it
+    if is_async is True:
+        return False
+    return True if is_async is False and running is serving else None
+
+
 def _journal_event(
     ctx: SharpitContext,
     recorder: SqlTraceRecorder,
@@ -204,17 +235,23 @@ def _journal_event(
     info: RequestInfo | None,
     thread: str,
     site: str | None,
+    effect: Effect,
 ) -> tuple[dict[str, str | int | bool | None], int, int]:
     """BootUI's ``sql`` journal event (``SqlPayload`` and its envelope), its charged size and its loss start (what the
     journal's ``_lost_start`` would read: its start if it names a unit of work, else 0), computed here per statement
     instead of by walking the event: the literal-free text, never a parameter.
 
     ``phase`` is None: BootUI's ``RequestPhase`` (FILTERS/HANDLER/RESPONSE) has no sharpit source, and outside a request
-    it is null, so the lifespan's STARTUP/SHUTDOWN is not carried."""
+    it is null, so the lifespan's STARTUP/SHUTDOWN is not carried.
+
+    ``sqlEffect`` (no BootUI counterpart, which judges the text): ``read``, ``write`` or ``unknown``, judged on the raw
+    statement (``sqltext.effect``). The text cannot prove it: it has no comments, though MySQL runs what stands in
+    ``/*! */``, its literals and names can be ``?``, and it can be cut."""
     trace_id = otel.current_trace_id()
     request_id = info.id if info is not None and info.context_id == ctx.context_id else None
     site = site if recorder.capture_call_site else None
     started_at = time.time_ns() // 1_000_000 - event.duration_ns // 1_000_000
+    dialect = getattr(event.engine, "dialect", None)  # read once, for the two fields that ask it
     record: dict[str, str | int | bool | None] = {
         "source": "sql",
         "sql": text,
@@ -232,11 +269,14 @@ def _journal_event(
         "provenance": "EXECUTION",
         "batchSize": _batch(event),
         "callSite": site,
-        "rowCount": _row_count(event),
+        "rowCount": _row_count(event, dialect),
+        "sqlEffect": effect,
+        ON_EVENT_LOOP: _on_event_loop(ctx, event, dialect),
     }
     size = (
         _SQL_EVENT_BYTES
         + len(text)
+        + len(effect)
         + len(thread)
         + (SCALAR_BYTES if trace_id is None else len(trace_id))
         + (SCALAR_BYTES if request_id is None else len(request_id))
@@ -327,7 +367,7 @@ def _record(  # NOSONAR - per-statement hot path; splitting shifts call_site's f
             continue
         # the guard stays inline: a statement with no journal takes no extra call on the per-statement path
         if (journal := ctx.capture.journal) is not None and text is not None:
-            _offer_to_journal(journal, ctx, recorder, event, text, info, thread, site)
+            _offer_to_journal(journal, ctx, recorder, event, dialect, text, info, thread, site)
 
 
 def _offer_to_journal(
@@ -335,13 +375,15 @@ def _offer_to_journal(
     ctx: SharpitContext,
     recorder: SqlTraceRecorder,
     event: SqlEvent,
+    dialect: Dialect,
     text: str,
     info: RequestInfo | None,
     thread: str,
     site: str | None,
 ) -> None:
     try:  # its own guard: a journal failure is never reported as the SQL hook's
-        record, size, started = _journal_event(ctx, recorder, event, text, info, thread, site)
+        effect = recorder.effect(event.sql, dialect)
+        record, size, started = _journal_event(ctx, recorder, event, text, info, thread, site, effect)
         # SqlTraceRecorder.isFailedOrSlow; the event carries no flag (D-sqlslow)
         journal.offer_flat(record, size, started, event.error is not None or recorder.slow_held(event.duration_ns))
     except Exception as exc:  # noqa: BLE001

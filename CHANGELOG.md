@@ -25,6 +25,27 @@ and the project uses [Semantic Versioning](https://semver.org/).
   Diagnostics Pack or the Tuning Pack is queried, and a missing grant affects its own section only. The row limits are
   `SHARPIT_ORACLE_MAX_*`. The console page shows the last report, and only its button starts a read; a value that could
   not be read is shown as unknown, and a skipped or failed section names its reason and the grant that it needs.
+- The `readonly-candidate-transaction` Runtime Insights check, ported from BootUI 2.8.0 and adapted for SQLAlchemy
+  2.0, reports routes whose committed read-write ORM transactions changed no entity and issued no write. Implicit
+  rollbacks from closing a read session without committing are ignored, and so are transactions that no ORM session
+  committed. A statement counts as a read only when each part of it is known to read in its own database (PostgreSQL,
+  MySQL, MariaDB or SQLite). It is judged once, as it was sent, and the `sql` journal event keeps only the answer in the
+  new field `sqlEffect`: `read`, `write` or `unknown`. Functions that are not listed, `SELECT ... FOR UPDATE`, statements
+  over 20,000 characters and incomplete ORM sessions cannot be judged, and a route with one of them is no candidate,
+  also when it ran in a transaction that did not commit. Advice recommends omitting `session.commit()` for reads and
+  using `execution_options(postgresql_readonly=True)` on PostgreSQL only.
+- The `connection-reacquisition` Runtime Insights check, ported from BootUI 2.8.0 and adapted for SQLAlchemy 2.0,
+  reports routes whose ORM session re-acquires a connection from the same engine (excluding multi-engine
+  `Session(binds=...)` transactions via the new `maxPoolAcquisitions` field on `orm` events), exempts two borrows
+  known to be cheap around an outbound call, keeps the two-borrow `commit()` then `refresh(obj)` pattern unlisted by
+  default, and suggests `flush()`, `refresh()`, then `commit()` together with `expire_on_commit=False`, and loading
+  the relationships that the response reads before the commit, with a warning about stale values.
+- Three ORM Runtime Insights checks (`slow-flush`, `orm-auto-flush`, `large-persistence-context`) and the `ORM
+  flushes` phase of `route-time-breakdown`, ported from BootUI 2.8.0 and adapted for SQLAlchemy 2.0
+  (`session.no_autoflush`, `session.execute(insert(Model), rows)`, `execution_options(yield_per=...)`,
+  `session.expunge_all()`, and column selection). Weak-identity-map entity counts are shown as lower bounds (`at least
+  N`, true for each request counted), incomplete ORM timings and unknown-origin flushes are reported as unknown or
+  uncounted rather than zero, and routes without recorded ORM sessions report `NOT_APPLICABLE`.
 - The runtime journal records the `orm` source: one event for each SQLAlchemy ORM session of a request, with its
   statements, connection acquisitions, flushes (automatic, explicit, and at a commit), flush time without the statements,
   and the largest number of entities seen in its identity map, which is a lower bound. Entities, parameters and
@@ -43,6 +64,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
   Closing a session is not work. The `http` journal event has the new fields `responseEndedAt` and `callEndedAt`.
   The duration of a request, in that event and in HTTP Exchanges, now includes handing the last body part to the
   server.
+- The `event-loop-blocking` Runtime Insights check, ported from BootUI, reports SQL statements of a synchronous driver
+  that ran on the event loop: a synchronous engine or `sqlite3` used in `async def`. One statement is enough, and from
+  three requests on the row says that it recurs. It gives the call site and the time the statements took. The same code
+  in `def`, `run_in_threadpool` or `asyncio.to_thread`, and an asynchronous engine, are not reported. Neither
+  are synchronous HTTP calls, which are not recorded, and statements of a WebSocket handler, which belong to no
+  request. The `sql` journal event has the new field `onEventLoop`, which is null when it is not known.
 - `pytest --sharpit` can fail a test that writes a secret to its output. Declare made-up secrets in `sharpit_canaries`; the new `sharpit.secret-output` gate looks for them in the log records, stdout and stderr pytest captured during a test's setup, call and teardown. Off until a secret is declared (#488).
 - `SHARPIT_RUNTIME_JOURNAL_SAMPLING_ENABLED=true`, ported from BootUI, records only some of the requests while more than
   `SHARPIT_RUNTIME_JOURNAL_SAMPLING_THRESHOLD_PER_SECOND` (100) arrive in a second, down to about

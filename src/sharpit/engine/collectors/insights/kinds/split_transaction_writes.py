@@ -18,7 +18,7 @@ from sharpit.engine.collectors.insights.requests import Request, ids_withheld, p
 from sharpit.engine.collectors.insights.snapshot import Snapshot
 from sharpit.engine.collectors.insights.sql_readability import MASKED_NAME, MASKED_READ, read_statement
 from sharpit.engine.collectors.insights.text import counted, stable_hash, statement_ref, statement_text, unit
-from sharpit.engine.collectors.insights.transaction_windows import TransactionWindows, Window
+from sharpit.engine.collectors.insights.transaction_windows import NO_TRANSACTIONS, TransactionWindows, Window
 
 KIND = "split-transaction-writes"
 TITLE = "Write atomicity to verify"
@@ -128,13 +128,13 @@ def _add_to_unit(
     data_source: str | None,
     position: object,
     boundary: Window | None,
-    boundaries: tuple[Window, ...],
+    windows: TransactionWindows,
     placed: bool,
     write: dict[str, object],
 ) -> None:
     key = (data_source, position)
     if key not in units:
-        boundary_number = 0 if boundary is None else boundaries.index(boundary) + 1
+        boundary_number = 0 if boundary is None else windows.number(boundary)
         units[key] = _Unit(data_source, boundary, boundary_number, placed)
     units[key].add(write)
 
@@ -147,7 +147,6 @@ def _group_writes(
 ) -> tuple[dict[tuple[str | None, object], _Unit], set[object], bool]:
     units: dict[tuple[str | None, object], _Unit] = {}
     split_candidates: set[object] = set()
-    boundaries = windows.windows
     boundary_known = placed
     for write in writes:
         boundary = _boundary(windows, write) if placed else None
@@ -159,7 +158,7 @@ def _group_writes(
         position = _position(boundary, write, placed)
         if placed and not rolled_back and (boundary is None or boundary.independent):
             split_candidates.add(position)
-        _add_to_unit(units, _data_source(write), position, boundary, boundaries, placed, write)
+        _add_to_unit(units, _data_source(write), position, boundary, windows, placed, write)
     return units, split_candidates, boundary_known
 
 
@@ -276,8 +275,8 @@ def _detached_read_then_write(
             table=table,
             table_visible_in_shape=all(table in statement_text(text).lower() for text in (sql, write_sql)),
             sources_known=sources_known,
-            read_boundary_number=windows.windows.index(read_boundary) + 1,
-            write_boundary_number=windows.windows.index(write_boundary) + 1,
+            read_boundary_number=windows.number(read_boundary),
+            write_boundary_number=windows.number(write_boundary),
             read_statement=statement_ref(sql),
             write_statement=statement_ref(write_sql),
             reselected_on_merge=shape in merge_selects,
@@ -294,11 +293,10 @@ class _Judged:
     masked_tables: bool = False
 
 
-def _evaluate_request(request: Request) -> _Judged:
+def _evaluate_request(request: Request, windows: TransactionWindows) -> _Judged:
     writes = [event for event in request.children["sql"] if _committed_write(event)]
     if not writes:
         return _Judged()
-    windows = TransactionWindows(request.children["transaction"], request.children["sql"])
     placed = all(windows.can_place(write) for write in writes)
     multiple_sources = _multiple_named_sources(writes)
     units, split_candidates, boundary_known = _group_writes(writes, windows, placed, multiple_sources)
@@ -455,7 +453,8 @@ def _evaluate_route(route: str, route_requests: list[Request], snapshot: Snapsho
     visible_table_name: dict[str, bool] = {}
     sources_known: dict[str, bool] = {}
     for request in route_requests:
-        judged = _evaluate_request(request)
+        windows = snapshot.transaction_windows.get(request.request_id, NO_TRANSACTIONS)
+        judged = _evaluate_request(request, windows)
         route_eligible += int(judged.eligible)
         unplaced += int(judged.unplaced)
         masked_tables += int(judged.masked_tables)

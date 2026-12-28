@@ -245,6 +245,7 @@ def _request_events(request: int) -> list[dict[str, str | int | bool | None]]:
     """One request's events as the producers build them, in BootUI's mix: seven ``sql``, one ``ai``, one ``http``.
 
     BootUI's request holds a ``connection`` event where this one holds ``ai``: sharpit produces no connection source.
+    Every statement held the event loop, so ``event-loop-blocking`` has a finding for each route and call site.
     """
     request_id, route = f"r{request}", f"/api/route{request % 200}/{{id}}"
     sql: list[dict[str, str | int | bool | None]] = [
@@ -253,6 +254,7 @@ def _request_events(request: int) -> list[dict[str, str | int | bool | None]]:
             "thread": "MainThread", "durationNanos": 1_000_000, "startedAt": 1_700_000_000_000 + request,
             "dataSource": None, "failed": False, "phase": None, "completedNanos": 10_000 + request,
             "codePathStamp": 0, "provenance": "EXECUTION", "batchSize": 1, "callSite": f"app/db.py:load:{n}",
+            "rowCount": None, "sqlEffect": "read", "onEventLoop": True,
         }
         for n in range(7)
     ]  # fmt: skip
@@ -280,6 +282,7 @@ def test_a_full_journal_is_projected_and_evaluated_well_within_the_read_budget()
         best = min(best, time.perf_counter() - start)
     assert report["window"]["retainedEvents"] == 50_000
     assert report["window"]["evictedEvents"] == 0
+    assert sum(row["kind"] == "event-loop-blocking" for row in report["observations"]) == 200 * 7
     check_wall_budget("insights report over a full journal", best, 2.0)
 
 
@@ -365,6 +368,25 @@ def test_finding_text_is_masked_in_the_report() -> None:
     journal.offer(AI)
     report = InsightsService(journal, [kind]).report()
     assert "hunter2hunter2" not in json.dumps(report)
+
+
+def test_only_the_constant_texts_of_a_kind_are_masked_once_and_host_text_each_time() -> None:
+    class Advising(FakeKind):
+        constant_texts = frozenset({"fixed advice"})
+
+    advice = ["fixed advice", "see host text"]
+    findings = [Finding(key, key, True, "a sentence", 1, 1, advice, [], [], [], []) for key in ("a", "b")]
+    journal = _journal()
+    journal.offer(AI)
+    service = InsightsService(journal, [Advising(evaluate=lambda _s: Evaluation(1, findings))])
+    masked: list[str] = []
+    service._mask = lambda text: masked.append(text) or f"masked {text}"
+
+    rows = service.report()["observations"]
+
+    assert [row["whatToCheck"] for row in rows] == [["masked fixed advice", "masked see host text"]] * 2
+    assert masked.count("fixed advice") == 1
+    assert masked.count("see host text") == 2
 
 
 def test_a_kind_that_raises_logs_only_its_id(caplog: pytest.LogCaptureFixture) -> None:

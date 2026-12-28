@@ -98,3 +98,10 @@ def checkouts_left_out(requests: int) -> str:
     return (
         f"Request sampling left out {counted(requests, 'request')}, whose routine checkouts are not in these figures."
     )
+
+
+# the warning beside the advice to clear a session, the same in each kind that gives it
+EXPUNGE_ALL_LOSES = (
+    "Flush first: `expunge_all()` drops changes that are not flushed, and a later change to an object it detached is "
+    "not saved."
+)

@@ -189,7 +189,7 @@ def after_begin(session: Any, transaction: Any, connection: Any) -> None:
         meter = None if INTERNAL.get() else _meter(state)
         # a savepoint uses the connection its parent has, and a session bound to a ``Connection`` acquires none
         if meter is not None and not transaction.nested and _acquired(transaction, connection):
-            meter.acquisitions += 1
+            meter.acquired(connection.engine.pool)
     except Exception as exc:  # noqa: BLE001 - a listener never changes the host's transaction
         dispatch.routing_failed(exc)
 
@@ -246,6 +246,11 @@ def _live_owners(connection: Any) -> list[SessionState]:
     if len(live) < len(marked):
         _mark(connection, live)
     return live
+
+
+def used_by_session(connection: Any) -> bool:
+    """Whether an ORM session uses the connection now; one that was dropped without ``close()`` does not."""
+    return hasattr(connection, OWNER) and bool(_live_owners(connection))
 
 
 def statement(connection: Any, nanos: int, context: Any) -> None:

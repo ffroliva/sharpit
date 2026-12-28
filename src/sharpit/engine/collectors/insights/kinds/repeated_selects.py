@@ -6,7 +6,7 @@ The finding names a statement shape because SQL names and values can trigger the
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
@@ -27,7 +27,7 @@ from sharpit.engine.collectors.insights.text import (
     primary_call_site,
     unit,
 )
-from sharpit.engine.collectors.insights.transaction_windows import TransactionWindows
+from sharpit.engine.collectors.insights.transaction_windows import NO_TRANSACTIONS, TransactionWindows
 from sharpit.engine.sqltext import MASK
 
 KIND = "repeated-selects"
@@ -121,10 +121,7 @@ def _record_repeat(
     return first, 0
 
 
-def _request_repeats(request: Request, transactions_placeable: bool) -> tuple[dict[str, _Repeat], int]:
-    windows = (
-        TransactionWindows(request.children["transaction"], request.children["sql"]) if transactions_placeable else None
-    )
+def _request_repeats(request: Request, windows: TransactionWindows | None) -> tuple[dict[str, _Repeat], int]:
     first: str | None = None
     counts: dict[str, _Repeat] = {}
     unread = 0
@@ -166,7 +163,7 @@ def _sql_execution_eligible(request: Request, snapshot: Snapshot) -> bool:
 
 def _group_repeats(
     requests: Sequence[Request],
-    transactions_placeable: bool,
+    windows: Mapping[str, TransactionWindows] | None,
 ) -> tuple[dict[tuple[str, str], list[_Repeat]], dict[str, int], set[str], int]:
     groups: dict[tuple[str, str], list[_Repeat]] = {}
     route_counts: dict[str, int] = {}
@@ -176,7 +173,9 @@ def _group_repeats(
         route_counts[request.route] = route_counts.get(request.route, 0) + 1
         if any(_unverified(event) for event in request.children["sql"]):
             unverified_requests.add(request.request_id)
-        counts, skipped = _request_repeats(request, transactions_placeable)
+        counts, skipped = _request_repeats(
+            request, None if windows is None else windows.get(request.request_id, NO_TRANSACTIONS)
+        )
         unread += skipped
         for fingerprint, repeat in counts.items():
             groups.setdefault((request.route, fingerprint), []).append(repeat)
@@ -365,7 +364,9 @@ def evaluate(snapshot: Snapshot) -> Evaluation:
     unverified = sum(1 for request in all_requests for event in request.children["sql"] if _unverified(event))
     eligible_requests = [request for request in all_requests if _sql_execution_eligible(request, snapshot)]
     uncounted = len(all_requests) - len(eligible_requests)
-    groups, route_counts, unverified_requests, unread = _group_repeats(eligible_requests, transactions_placeable)
+    groups, route_counts, unverified_requests, unread = _group_repeats(
+        eligible_requests, snapshot.transaction_windows if transactions_placeable else None
+    )
     findings = [
         finding
         for (route, fingerprint), candidates in groups.items()
