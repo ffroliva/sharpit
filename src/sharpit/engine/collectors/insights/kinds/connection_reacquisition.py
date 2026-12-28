@@ -187,6 +187,12 @@ def _limitations(
     return notes
 
 
+def _call_sites_cell(result: _Reacquired) -> str:
+    if not result.placed:
+        return "not placed"
+    return ", ".join(result.call_sites) if result.call_sites else "-"
+
+
 def _rows(reacquired: list[_Reacquired], sites: bool) -> list[list[str]]:
     out: list[list[str]] = []
     for r in reacquired:
@@ -194,7 +200,7 @@ def _rows(reacquired: list[_Reacquired], sites: bool) -> list[list[str]]:
         stmt_cell = "unknown" if r.statements is None else str(r.statements)
         row = [r.request_id, str(r.acquisitions), acq_cell, stmt_cell]
         if sites:
-            row.append("not placed" if not r.placed else (", ".join(r.call_sites) if r.call_sites else "-"))
+            row.append(_call_sites_cell(r))
         out.append(row)
     return out
 
