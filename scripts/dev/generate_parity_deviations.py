@@ -146,6 +146,7 @@ FRAGMENTS_0_13_0 = [
     ("secret-output", "0.13.0-secret-output.tsv"),
     ("event-loop-blocking", "0.13.0-event-loop-blocking.tsv"),
     ("gc-inflated-latency", "0.13.0-gc-inflated-latency.tsv"),
+    ("transaction-across-remote-call", "0.13.0-transaction-across-remote-call.tsv"),
 ]
 SECTION_HEADING_0_7_0 = "## 0.7.0 against BootUI 2.4.0: deviations"
 SECTION_HEADING_0_8_0 = "## 0.8.0 against BootUI 2.5.0: deviations"

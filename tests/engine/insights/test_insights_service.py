@@ -17,7 +17,7 @@ from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.collectors.insights import snapshot as snapshot_module
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
 from sharpit.engine.collectors.insights.kinds import proxy_bypass
-from sharpit.engine.collectors.insights.registry import KINDS, KindSpec
+from sharpit.engine.collectors.insights.registry import KindSpec
 from sharpit.engine.collectors.insights.service import DISABLED, InsightsService, id_of
 from sharpit.settings_registry import JOURNAL_SOURCES
 
@@ -137,14 +137,10 @@ def test_a_recorded_kind_without_an_evaluator_is_not_applicable_yet() -> None:
     assert check["reason"] == "sharpit has not implemented this observation yet."
 
 
-def test_a_recorded_kind_without_an_evaluator_in_the_real_registry_is_not_applicable_yet(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(snapshot_module, "PRODUCED_SOURCES", frozenset(JOURNAL_SOURCES))
-    stub = next(spec for spec in KINDS if spec.evaluate is None and not spec.not_applicable_reason)
-    journal = _journal()
-    check = InsightsService(journal, [stub]).report()["checks"][0]
-    assert check["kind"] == stub.kind
+def test_a_recorded_kind_without_an_evaluator_and_a_reason_of_its_own_is_not_applicable_yet() -> None:
+    """Every kind of the registry has one or the other today."""
+    check = InsightsService(_journal(), [FakeKind(kind="a-stub", evaluate=None)]).report()["checks"][0]
+    assert check["kind"] == "a-stub"
     assert check["status"] == "NOT_APPLICABLE"
     assert check["reason"] == "sharpit has not implemented this observation yet."
 
@@ -435,14 +431,13 @@ def test_the_log_source_is_recorded_only_when_enabled() -> None:
     assert not snapshot_module.project(disabled).journaled("log")
 
 
-def test_stubs_that_read_transaction_stay_not_implemented() -> None:
+def test_kinds_that_read_transaction_answer_for_themselves() -> None:
     journal = _journal()
     journal.offer({"source": "http", "requestId": "r1", "status": 200, "route": "GET /x", "routeTemplate": "/x"})
     journal.offer({"source": "sql", "sql": "insert into t values (?)", "requestId": "r1"})
     journal.offer({"source": "transaction", "requestId": "r1", "begun": True, "boundaryKnown": True})
     checks = _checks(journal)
-    assert checks["transaction-across-remote-call"]["status"] == "NOT_APPLICABLE"
-    assert checks["transaction-across-remote-call"]["reason"] == "sharpit has not implemented this observation yet."
+    assert checks["transaction-across-remote-call"]["status"] == "INSUFFICIENT"
     assert checks["proxy-bypass"]["status"] == "NOT_APPLICABLE"
     assert checks["proxy-bypass"]["reason"] == proxy_bypass.NOT_APPLICABLE_REASON
     assert checks["split-transaction-writes"]["reason"] != "sharpit has not implemented this observation yet."
