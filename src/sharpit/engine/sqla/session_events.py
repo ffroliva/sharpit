@@ -88,12 +88,8 @@ def _state(session: Any, begun: Any = None) -> SessionState:
 
 
 def _meter(state: SessionState) -> SessionMeter | None:
-    """The meter of the session's work now; ``None`` for sharpit's own work and a request that is not sampled."""
-    return None if INTERNAL.get() else _hosts_meter(state)
-
-
-def _hosts_meter(state: SessionState) -> SessionMeter | None:
-    """``_meter`` for work that is known to be the application's."""
+    """The meter of the session's work now; ``None`` for a request that is not sampled. The caller has left out
+    sharpit's own work (``INTERNAL``)."""
     info = REQUEST.get()
     if info is not None and not info.call_returned:
         if not info.sampled:
@@ -102,7 +98,8 @@ def _hosts_meter(state: SessionState) -> SessionMeter | None:
     else:
         request_id = None if info is None else info.id
         if state.meter is None or state.meter.request_id != request_id:
-            _publish_outside(state)
+            if state.meter is not None:
+                _publish_outside(state)
             state.meter = SessionMeter(request_id)
         meter = state.meter
     if meter is not None and state.missed:
@@ -117,23 +114,29 @@ def _open(info: RequestInfo, state: SessionState) -> SessionMeter | None:
     if state.left_out_of == info.id:
         return None
     sessions = info.orm_sessions
-    journals = [ctx.capture.journal for ctx in dispatch.connection_targets(None, SOURCE)]  # the request's own
-    for gone in [
+    gone = [
         known
         for known in list(sessions)  # NOSONAR - snapshot: removing list() races with concurrent dict writes
         if known.session() is None
-    ]:
-        if (ended := sessions.pop(gone, None)) is not None:
-            _publish(gone, ended, journals)
+    ]
+    journals = _request_journals() if gone else []
+    for known in gone:
+        if (ended := sessions.pop(known, None)) is not None:
+            _publish(known, ended, journals)
     if len(sessions) < MAX_SESSIONS:
         meter = sessions[state] = SessionMeter(info.id)
         meter.incomplete = info.started_ns < _attached_ns
         return meter
     state.left_out_of = info.id
-    for journal in journals:
+    for journal in journals or _request_journals():
         if journal is not None:
             journal.count_dropped(SOURCE)
     return None
+
+
+def _request_journals() -> list[JournalSink | None]:
+    """The journals of the request that runs now: its own context only."""
+    return [ctx.capture.journal for ctx in dispatch.connection_targets(None, SOURCE)]
 
 
 def _flush_kind(frame: FrameType | None) -> FlushKind:  # NOSONAR - per-flush frame walk; splitting adds calls
@@ -146,8 +149,9 @@ def _flush_kind(frame: FrameType | None) -> FlushKind:  # NOSONAR - per-flush fr
         if frame is None:  # an async session's flush runs in a greenlet: its stack ends here
             return FlushKind.EXPLICIT if flushing else kind
         name = frame.f_code.co_name
-        sqlalchemys = frame.f_globals.get("__name__") == _SESSION_MODULE
-        if name in _KINDS and sqlalchemys:
+        # read only where it decides something
+        sqlalchemys = (flushing or name in _KINDS) and frame.f_globals.get("__name__") == _SESSION_MODULE
+        if sqlalchemys and name in _KINDS:
             return _KINDS[name] if kind is FlushKind.UNKNOWN else FlushKind.UNKNOWN
         if name == "flush":  # ``Session.flush``, and a subclass's or a ``scoped_session``'s around it
             flushing = True
@@ -163,7 +167,7 @@ def before_flush(session: Any, flush_context: Any, instances: Any) -> None:
     del instances
     try:
         state = _state(session)
-        meter = _meter(state)
+        meter = None if INTERNAL.get() else _meter(state)
         if meter is None:
             return
         meter.dirty += len(session.dirty)
@@ -182,7 +186,7 @@ def after_begin(session: Any, transaction: Any, connection: Any) -> None:
         if state not in owners:
             setattr(connection, OWNER, (*owners, state))
             state.connections.append(weakref.ref(connection))
-        meter = _meter(state)
+        meter = None if INTERNAL.get() else _meter(state)
         # a savepoint uses the connection its parent has, and a session bound to a ``Connection`` acquires none
         if meter is not None and not transaction.nested and _acquired(transaction, connection):
             meter.acquisitions += 1
@@ -197,7 +201,8 @@ def _acquired(transaction: Any, connection: Any) -> bool:
 
 def before_commit(session: Any) -> None:
     try:
-        if (meter := _meter(_state(session))) is not None:
+        state = _state(session)
+        if not INTERNAL.get() and (meter := _meter(state)) is not None:
             meter.sample(len(session.identity_map))
     except Exception as exc:  # noqa: BLE001 - a listener never changes the host's commit
         dispatch.routing_failed(exc)
@@ -215,18 +220,15 @@ def after_transaction_end(session: Any, transaction: Any) -> None:
                 state.flush = None
                 window.meter.flush_ended(window, ended_ns, len(session.identity_map))
         if transaction.parent is None:
-            _publish_outside(state)
+            if state.meter is not None:
+                _publish_outside(state)
             for ref in state.connections:
                 if (connection := ref()) is not None:
-                    _disown(connection, state)
+                    _mark(connection, [owner for owner in getattr(connection, OWNER, ()) if owner is not state])
             state.connections.clear()
             state.missed = False
     except Exception as exc:  # noqa: BLE001 - a listener never changes the host's transaction
         dispatch.routing_failed(exc)
-
-
-def _disown(connection: Any, state: SessionState) -> None:
-    _mark(connection, [owner for owner in getattr(connection, OWNER, ()) if owner is not state])
 
 
 def _mark(connection: Any, owners: list[SessionState]) -> None:
@@ -249,9 +251,11 @@ def _live_owners(connection: Any) -> list[SessionState]:
 def statement(connection: Any, nanos: int, context: Any) -> None:
     """A statement ran on a connection that sessions use (the statement listener calls this)."""
     try:  # its own guard: a failure here never loses the statement's own row
-        owners = _live_owners(connection)
+        owners = getattr(connection, OWNER, ())
+        if len(owners) != 1 or owners[0].session() is None:
+            owners = _live_owners(connection)  # several, or one that is gone
         for state in owners:
-            if state.gaps != _gaps or (meter := _hosts_meter(state)) is None:
+            if state.gaps != _gaps or (meter := _meter(state)) is None:
                 continue  # the statement listener has left out sharpit's own work
             if len(owners) == 1:
                 meter.statement(nanos, meter.wrote or _wrote(context))

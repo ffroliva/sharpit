@@ -35,7 +35,7 @@ import time
 from collections import Counter, OrderedDict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from types import MappingProxyType
+from types import MappingProxyType, NoneType
 from typing import Any, NamedTuple, Protocol, cast
 
 from sharpit.engine import sqltext
@@ -50,6 +50,7 @@ _MAX_EVICTED_TRACES = 16_384
 REENTRANT, FAILED = "reentrant", "failed"  # the dropped keys of offers without a readable source
 _MAX_DEPTH = 32  # deeper than any event a sensor builds: a cycle
 SCALAR_BYTES = 8  # estimate for a number, bool or None: the event's own field lengths, never sys.getsizeof
+_SCALARS = (str, int, NoneType, bool, float)
 _COUNTS = {"ai": frozenset({"inputTokens", "outputTokens"})}  # AiPayload's Long token counts: numbers, not secrets
 DURABLE_STATUS_DEFAULTS: Mapping[str, int | bool] = MappingProxyType(
     {
@@ -119,19 +120,32 @@ def _snapshot(value: object, depth: int = 0) -> tuple[object, int]:
     """
     if depth > _MAX_DEPTH:
         raise ValueError("journal event nested too deep")
-    plain = _plain(value)
+    kind = type(value)
+    plain = value if kind is dict or kind is list else _plain(value)
     if isinstance(plain, str):
         return plain, len(plain)
-    if isinstance(plain, Mapping):
+    size = 0
+    if kind is dict or isinstance(plain, Mapping):  # ``Mapping`` last: its check is a call in Python
+        # a scalar of exactly these types needs no copy, so it takes no call; below the last level it is too deep
+        scalars = _SCALARS if depth < _MAX_DEPTH else ()
         copied: dict[str, object] = {}
-        size = 0
         for key, item in cast("Mapping[object, object]", plain).items():
-            copied[str(key)], item_size = _snapshot(item, depth + 1)
-            size += len(str(key)) + item_size
+            name = key if type(key) is str else str(key)
+            size += len(name)
+            if type(item) in scalars:
+                copied[name] = item
+                size += len(item) if isinstance(item, str) else SCALAR_BYTES
+            else:
+                copied[name], item_size = _snapshot(item, depth + 1)
+                size += item_size
         return copied, size
     if isinstance(plain, list | tuple):
-        items = [_snapshot(item, depth + 1) for item in cast("Sequence[object]", plain)]
-        return [item for item, _ in items], sum(size for _, size in items)
+        items: list[object] = []
+        for item in cast("Sequence[object]", plain):
+            stored, item_size = _snapshot(item, depth + 1)
+            items.append(stored)
+            size += item_size
+        return items, size
     return plain, SCALAR_BYTES
 
 
