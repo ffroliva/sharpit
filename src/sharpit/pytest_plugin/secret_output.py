@@ -38,7 +38,7 @@ def parse_canaries(lines: Iterable[str]) -> tuple[tuple[str, str], ...]:
             raise ValueError(f"{INI}: line {number} is not {expected}")
         if len(value) < MIN_LENGTH:
             raise ValueError(f"{INI}: the value on line {number} needs at least {MIN_LENGTH} characters")
-        if re.search(r"\s[#;]", value) or re.search(r"[^ -~]|[\"'\\]", value):
+        if re.search(r"\s[#;]", value) or re.search(r"[^ -~]", value) or re.search(r"[\"'\\]", value):
             refused = "a comment, a quote, a backslash or a non-ASCII character"
             raise ValueError(f"{INI}: line {number} has {refused} in the value; output can write these differently")
         if label in found:

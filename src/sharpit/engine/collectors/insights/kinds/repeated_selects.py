@@ -195,7 +195,12 @@ def _sentence(
     floor: int,
 ) -> str:
     first_event_shape = f"`{shape}`" if MASK not in shape else "a repeated SELECT statement shape"
-    context_phrase = "" if mixed else (" after another statement" if preceded > 0 else " without a preceding SQL query")
+    if mixed:
+        context_phrase = ""
+    elif preceded > 0:
+        context_phrase = " after another statement"
+    else:
+        context_phrase = " without a preceding SQL query"
     split = f" ({preceded} with a preceding statement, {len(repeats) - preceded} without)" if mixed else ""
     unit_name = unit(route)
     if sufficient:

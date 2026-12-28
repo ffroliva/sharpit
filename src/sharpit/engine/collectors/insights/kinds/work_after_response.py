@@ -198,7 +198,7 @@ class _Call:
                 ):  # an email "fails" when the development trap holds it
                     work.errors.append(f"a failed {NOUNS[source]}")
 
-    def transactions(self, events: Iterable[_Event], statements: Iterable[_Event]) -> None:
+    def _transaction_windows(self, events: Iterable[_Event]) -> list[Window]:
         windows: list[Window] = []
         for event in _work_events("transaction", events):
             start, took = count(event.get("startNanos")), count(event.get("durationNanos"))
@@ -206,21 +206,28 @@ class _Call:
                 self.unknown[UNPLACED] += 1
             else:
                 windows.append(Window(event, start, start + took))
+        return windows
+
+    def _record_failed_transaction(self, window: Window, failure: str) -> None:
+        # a rollback that closes an earlier transaction can carry the error of a statement before the response
+        if window.rolled_back and window.start_nanos < self.ended:
+            return
+        if (work := self.place(window.start_nanos, window.end_nanos)) is None:
+            return
+        if window.rolled_back:
+            work.errors.append(simple_name(failure))
+        else:
+            work.failed = simple_name(failure)
+
+    def transactions(self, events: Iterable[_Event], statements: Iterable[_Event]) -> None:
+        windows = self._transaction_windows(events)
         commits: list[Window] = []
         for window in windows:
             failure = text_or_none(window.event.get("failureClass"))
             if failure is None and window.end_nanos > self.ended and window.boundary_known and not window.rolled_back:
                 commits.append(window)
-            # a rollback that closes an earlier transaction can carry the error of a statement before the response
-            elif (
-                failure
-                and (not window.rolled_back or window.start_nanos >= self.ended)
-                and (work := self.place(window.start_nanos, window.end_nanos))
-            ):
-                if window.rolled_back:
-                    work.errors.append(simple_name(failure))
-                else:
-                    work.failed = simple_name(failure)
+            elif failure:
+                self._record_failed_transaction(window, failure)
         if commits:
             done = (s for s in _work_events("sql", statements) if s.get("failed") is not True and _is_write(s))
             times = (count(s.get("completedNanos")) for s in done)
