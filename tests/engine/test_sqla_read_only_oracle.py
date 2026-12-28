@@ -720,6 +720,23 @@ def test_the_call_timeout_is_put_back_when_the_read_does_not_succeed(fail: dict[
     assert len(server.connections) == 1
 
 
+def test_after_a_timeout_the_pool_has_the_same_connection_with_the_call_timeout_of_its_last_user() -> None:
+    """The live test's proof on a stand-in: a listener gives each new connection 9000, so 8000 can only be put back."""
+    server = _Server(timeout=0, fail={SELECT: ["DPY-4024"]})
+    engine = _engine(server)
+
+    @sa.event.listens_for(engine, "connect")
+    def connected(_dbapi: Any, record: Any) -> None:
+        record.driver_connection.call_timeout = 9000
+
+    _pooled(engine).call_timeout = 8000
+    outcome, _ran = _outcome(engine, server)
+
+    assert "DPY-4024" in str(outcome)
+    assert len(server.connections) == 1
+    assert server.connections[0].call_timeout == 8000
+
+
 @pytest.mark.parametrize("fault", ["missing", "refused"])
 def test_a_call_timeout_that_cannot_be_set_refuses_before_any_statement(fault: str, driver: str) -> None:
     server = _Server(timeout_fault=fault)
