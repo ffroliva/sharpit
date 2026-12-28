@@ -244,9 +244,10 @@ def _sound(part: Evidence) -> bool:
     """Whether every field has the type and range ``read`` gives it."""
     if any(type(names) is not tuple for names in (part.gaps, part.call_sites, part.unrecorded)):
         return False
-    if type(part.counts) is not dict:
+    given: object = part.counts
+    if type(given) is not dict:
         return False
-    counts = cast("dict[Any, Any]", part.counts)
+    counts = cast("dict[Any, Any]", given)
     if any(type(count) is not int or count < 0 for count in counts.values()):
         return False
     texts: tuple[Any, ...] = (*part.gaps, *part.call_sites, *part.unrecorded)

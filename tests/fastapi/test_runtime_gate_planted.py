@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import http.client
 import sqlite3
 import tempfile
 from collections.abc import Callable, Iterator
@@ -293,6 +294,34 @@ def test_injected_input_the_capture_does_not_report_never_passes(
         answers = clinic.answers(client)
     assert _judge(answers).status != "PASS"
     assert INJECTED not in repr(_judge(answers))
+
+
+@pytest.mark.parametrize("event", ["urllib.Request", "http.client.send"])
+def test_a_url_requested_after_the_response_is_counted_and_not_listed(
+    planted: Callable[..., Planted], event: str
+) -> None:
+    clinic = planted()
+
+    @clinic.app.get("/fetch")
+    def fetch(q: str) -> list[Any]:
+        work = contextvars.copy_context()
+        line = b"GET /owners/%s HTTP/1.1\r\nHost: up.test\r\n\r\n" % q.encode()
+        connection = http.client.HTTPConnection("up.test")
+        args = (f"http://up.test/{q}",) if event == "urllib.Request" else (connection, line)
+        clinic.later.append(lambda: work.run(clinic.hook.fire, event, *args))
+        return clinic.rows("SELECT name FROM owners WHERE name = :name", name=q)
+
+    with clinic.client() as client:
+        assert client.get("/fetch", params={"q": "Franklin"}).status_code == 200
+        before = clinic.answers(client)[0]
+        for work in clinic.later:
+            work()
+        after, insights = clinic.answers(client)
+    assert before["requestValueGaps"]["late"] == 0
+    assert after["requestValueGaps"]["late"] == 1
+    assert after["rows"] == before["rows"] == []
+    assert "Franklin" not in repr((after, insights))
+    assert _judge((after, insights)).reason == "PARTIAL_CAPTURE"
 
 
 def test_three_requests_do_not_make_one_that_carried_input_to_sql(planted: Callable[..., Planted]) -> None:
