@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from fastapi import FastAPI, Request
 from sharpit import install
 from sharpit.engine.sensors import audit
+from sharpit.engine.testsession.runtime_gate import SINK_KIND, GateResult, evaluate
 from sharpit.fastapi.adapter import SharpitHandle
 
 LOCAL = ("127.0.0.1", 50000)
@@ -351,3 +352,63 @@ def test_the_limit_argument_is_validated_and_clamped(tmp_path: Path, hook: Hook)
     handle.uninstall_capture()
     assert refused.status_code == 400
     assert long_query["matched"] == 0
+
+
+SAMPLED = {
+    "runtime_journal_sampling_enabled": True,
+    "runtime_journal_sampling_threshold_per_second": 1,
+    "runtime_journal_sampling_target_per_second": 1,
+    "runtime_journal_sampling_per_route_floor_per_second": 1,
+}
+
+
+def _gate(tmp_path: Path, hook: Hook, *paths: str, **options: Any) -> GateResult:
+    """The runtime gate over what the two tools of a running application answer."""
+    sensors = {"agent_sensors": ("processes", "files", "security-sinks"), "agent_security_sinks_request_values": True}
+    app, handle = _app(tmp_path, hook, **{**sensors, **options})
+
+    @app.get("/fixed/{name}")
+    def open_fixed(name: str) -> str:
+        hook.fire("open", "reports/monthly-summary.csv", "r", 0)
+        return "ok"
+
+    @app.get("/plain/{name}")
+    def plain(name: str) -> str:
+        return "ok"
+
+    def answer(name: str, query: str) -> Any:  # None: the tool is not served
+        result = _rpc(client, "tools/call", {"name": name, "arguments": {"query": query}}).get("result", {})
+        return result.get("structuredContent")
+
+    with _client(app) as client:
+        statuses = {client.get(path).status_code for path in paths}
+        reports = answer(TOOL, "security-sinks"), answer("get_runtime_insights", SINK_KIND)
+    handle.uninstall_capture()
+    assert statuses <= {200}
+    return evaluate([SINK_KIND], *reports)[0]
+
+
+def test_the_runtime_gate_finds_request_input_in_a_file_path(tmp_path: Path, hook: Hook) -> None:
+    result = _gate(tmp_path, hook, f"/read/{SEEDED}", f"/read/{SEEDED[::-1]}")
+    assert result == GateResult(SINK_KIND, "VIOLATION", "-", 2, (f"{__name__}:Hook.fire",))
+
+
+def test_the_runtime_gate_passes_a_sink_that_no_request_input_reached(tmp_path: Path, hook: Hook) -> None:
+    assert _gate(tmp_path, hook, f"/fixed/{SEEDED}") == GateResult(SINK_KIND, "PASS")
+
+
+@pytest.mark.parametrize(
+    ("paths", "options", "reason"),
+    [
+        ((), {}, "NO_REQUESTS"),
+        ((f"/plain/{SEEDED}",), {}, "NO_REQUEST_VALUES"),
+        ((f"/fixed/{SEEDED}",), {"agent_security_sinks_request_values": False}, "REQUEST_VALUES_OFF"),
+        ((f"/fixed/{SEEDED}",), {"agent_sensors": ("processes", "security-sinks")}, "SENSOR_NOT_RECORDING"),
+        ((f"/fixed/{SEEDED}",), {"runtime_journal_enabled": False}, "ERROR"),
+        ((f"/fixed/{SEEDED}",) * 20, SAMPLED, "PARTIAL_CAPTURE"),
+    ],
+)
+def test_the_runtime_gate_does_not_assess_incomplete_evidence(
+    tmp_path: Path, hook: Hook, paths: tuple[str, ...], options: dict[str, Any], reason: str
+) -> None:
+    assert _gate(tmp_path, hook, *paths, **options) == GateResult(SINK_KIND, "NOT_ASSESSED", reason)
