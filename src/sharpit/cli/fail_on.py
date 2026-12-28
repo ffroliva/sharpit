@@ -102,12 +102,14 @@ INSUFFICIENT_TOOLS: frozenset[str] = frozenset(
     }
 )
 
+_RUNTIME_VIEW_REASON = "runtime views have no severities to gate on."
+
 # Reads that grade nothing: runtime views and a heap-dump inventory have no severities to gate on,
 # or lack evidence sensors.
 EXCLUDED: Mapping[str, str] = {
-    "get_postgresql_report": "runtime views have no severities to gate on.",
-    "get_mysql_report": "runtime views have no severities to gate on.",
-    "get_oracle_report": "runtime views have no severities to gate on.",
+    "get_postgresql_report": _RUNTIME_VIEW_REASON,
+    "get_mysql_report": _RUNTIME_VIEW_REASON,
+    "get_oracle_report": _RUNTIME_VIEW_REASON,
     "get_exceptions": "sharpit records no caught-in-code evidence, so this gate cannot be evaluated.",
 }
 

@@ -111,11 +111,11 @@ describe('reading', () => {
     press(button());
     expect(squeeze(button())).toBe('Reading…');
     expect(button().getAttribute('aria-disabled')).toBe('true');
-    expect(reads().length).toBe(1);
+    expect(reads()).toHaveLength(1);
     answer(json(200, answers.read));
     await until(() => expect(squeeze(source())).toContain('orders'));
     expect(squeeze(button())).toBe('Run Oracle read');
-    expect(h.calls('GET').length).toBe(1);
+    expect(h.calls('GET')).toHaveLength(1);
   });
 
   test('the button keeps the focus and the outcome is announced', async () => {
@@ -135,7 +135,7 @@ describe('reading', () => {
     await until(() => expect(text()).toContain(answers.busy.message));
     expect(text()).toContain('The last completed report is still shown below. No retry runs automatically.');
     expect(squeeze(source())).toContain('orders');
-    expect(reads().length).toBe(1);
+    expect(reads()).toHaveLength(1);
   });
 
   test('a read that the panel refuses shows the reason', async () => {
@@ -174,7 +174,7 @@ describe('reading', () => {
       await vi.advanceTimersByTimeAsync(100); // one frame of the renderer
       expect(vi.getTimerCount()).toBe(0);
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(h.fetchMock.mock.calls.length).toBe(1);
+      expect(h.fetchMock.mock.calls).toHaveLength(1);
     });
 
     test('leaving the page during a read leaves no timer and no error', async () => {
@@ -188,7 +188,7 @@ describe('reading', () => {
       await unmount(page);
       answer(json(200, answers.read));
       await vi.advanceTimersByTimeAsync(0);
-      expect(reads().length).toBe(1);
+      expect(reads()).toHaveLength(1);
       expect(vi.getTimerCount()).toBe(0);
       expect(text()).toBe('');
     });
@@ -270,7 +270,7 @@ describe('a report', () => {
   ])('the section %s holds the table %s', async (section, label, rows) => {
     await open(answers.read);
     press(tab(section));
-    expect(cells(label).length).toBe(rows);
+    expect(cells(label)).toHaveLength(rows);
   });
 
   test('equal statements stay two rows with their own digits', async () => {
@@ -311,7 +311,7 @@ describe('a report', () => {
 
   test('two sources and sessions of one masked name are all shown', async () => {
     await open(answers.twins);
-    expect(h.target.querySelectorAll('section.source').length).toBe(2);
+    expect(h.target.querySelectorAll('section.source')).toHaveLength(2);
     press(source(1).querySelectorAll<HTMLElement>('[role="tab"]')[1]!);
     const selected = (index: number) => squeeze(source(index).querySelector('[role="tab"][aria-selected="true"]'));
     expect(selected(0)).toMatch(/^Sessions/);
@@ -443,7 +443,7 @@ describe('tables and tabs', () => {
     input.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
     expect(tabPanel()).toContain('No retained row matches the filter.');
-    expect(h.fetchMock.mock.calls.length).toBe(1);
+    expect(h.fetchMock.mock.calls).toHaveLength(1);
   });
 
   test('the arrow keys, Home and End move between the sections', async () => {
@@ -457,7 +457,7 @@ describe('tables and tabs', () => {
     expect([key('ArrowRight'), key('End'), key('ArrowRight'), key('ArrowLeft'), key('Home')]).toEqual([
       'Statements', 'Settings', 'Sessions', 'Settings', 'Sessions',
     ]);
-    expect(tabs().filter((t) => t.tabIndex === 0).length).toBe(1);
+    expect(tabs().filter((t) => t.tabIndex === 0)).toHaveLength(1);
     expect(tab('Sessions').getAttribute('aria-selected')).toBe('true');
   });
 });

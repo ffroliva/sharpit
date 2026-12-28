@@ -18,7 +18,8 @@ export function formatMicros(value: unknown): string {
   if (micros === null) return UNKNOWN;
   const tenths = (micros + 50n) / 100n;
   const rest = tenths % 10n;
-  return `${(tenths / 10n).toLocaleString('en-US')}${rest ? `.${rest}` : ''}`;
+  const whole = (tenths / 10n).toLocaleString('en-US');
+  return rest ? `${whole}.${rest}` : whole;
 }
 
 export function formatNumber(value: unknown, unit: string, digits = 2): string {

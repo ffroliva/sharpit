@@ -87,6 +87,15 @@ def _state(session: Any, begun: Any = None) -> SessionState:
     return state
 
 
+def _outside_meter(state: SessionState, info: RequestInfo | None) -> SessionMeter:
+    request_id = None if info is None else info.id
+    if state.meter is None or state.meter.request_id != request_id:
+        if state.meter is not None:
+            _publish_outside(state)
+        state.meter = SessionMeter(request_id)
+    return state.meter
+
+
 def _meter(state: SessionState) -> SessionMeter | None:
     """The meter of the session's work now; ``None`` for a request that is not sampled. The caller has left out
     sharpit's own work (``INTERNAL``)."""
@@ -96,12 +105,7 @@ def _meter(state: SessionState) -> SessionMeter | None:
             return None
         meter = info.orm_sessions.get(state) or _open(info, state)
     else:
-        request_id = None if info is None else info.id
-        if state.meter is None or state.meter.request_id != request_id:
-            if state.meter is not None:
-                _publish_outside(state)
-            state.meter = SessionMeter(request_id)
-        meter = state.meter
+        meter = _outside_meter(state, info)
     if meter is not None and state.missed:
         meter.incomplete = True
     return meter

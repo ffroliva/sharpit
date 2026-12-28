@@ -23,7 +23,7 @@ from sharpit.engine.sqltext.row_limits import MAX_SCAN_LENGTH
 
 type Effect = Literal["read", "write", "unknown"]
 
-_DIGITS = re.compile(r"[0-9]+")
+_DIGITS = re.compile(r"\d+", re.ASCII)
 _READ_FIRST = frozenset({"select", "with", "values", "show", "savepoint", "release"})
 _WRITE_FIRST = frozenset(
     {"insert", "update", "delete", "merge", "replace", "truncate", "create", "alter", "drop", "grant", "revoke"}
@@ -127,6 +127,16 @@ _RULES = {
 }  # fmt: skip
 
 
+_FIXED_TOKENS: dict[str | None, str] = {"value": "?", "quoted": '"'}
+_READ_PUNCTUATION = frozenset({",", "::", '"'}) | _OPERATORS
+
+
+def _word_token(word: str, functions: AbstractSet[str], glued: bool) -> str:
+    if word.isascii():  # a database folds ASCII letters only
+        word = word.lower()
+    return f"{word}(" if glued and word in functions else word
+
+
 def _tokenize(sql: str, rules: _Rules) -> tuple[list[str], bool]:
     """The statement's words, symbols, values (``?``) and quoted names (``"``), and whether they are all of it. A listed
     function glued to its ``(`` is ``name(``: with a space between, MySQL reads a function of the application."""
@@ -135,14 +145,13 @@ def _tokenize(sql: str, rules: _Rules) -> tuple[list[str], bool]:
     while (match := match_at(sql, at)) is not None:
         at, kind = match.end(), match.lastgroup
         if kind == "word":
-            word = match["word"]
-            if word.isascii():  # a database folds ASCII letters only
-                word = word.lower()
-            tokens.append(word + "(" if word in functions and sql.startswith("(", at) else word)
+            tokens.append(_word_token(match["word"], functions, sql.startswith("(", at)))
         elif kind == "end":
             return tokens, True
+        elif (fixed := _FIXED_TOKENS.get(kind)) is not None:
+            tokens.append(fixed)
         else:
-            tokens.append("?" if kind == "value" else '"' if kind == "quoted" else match["symbol"])
+            tokens.append(match["symbol"])
     return tokens, False
 
 
@@ -160,13 +169,28 @@ def _opens_group(tokens: list[str], at: int, rules: _Rules) -> bool:
     return before not in rules.not_groups and behind in _OPENS_GROUP_BEHIND.get(before, ())
 
 
+def _expects_type(before: str, opened: list[str]) -> bool:
+    return before == "::" or (before == "as" and bool(opened) and opened[-1] == "cast(")
+
+
+def _read_token_allowed(part: str, before: str) -> bool:
+    """Whether a non-parenthesis token ``part`` after ``before`` is allowed in a read statement."""
+    if part == "?":
+        return before in _BEFORE_VALUE  # elsewhere the word before it can be a type of the application
+    if part == ".":
+        return before == '"' or before.isidentifier()
+    if part in _READ_PUNCTUATION:
+        return True
+    return part not in _NEVER_IN_A_READ and (part[0].isalpha() or part[0] == "_")
+
+
 def _only_reads(tokens: list[str], rules: _Rules) -> bool:
     """Whether every token is one that a read can have where it stands; anything not listed is no proof."""
     opened: list[str] = []
     tokens = ["", "", "", *tokens]
     for at in range(3, len(tokens)):
         part, before = tokens[at], tokens[at - 1]
-        if before == "::" or (before == "as" and opened and opened[-1] == "cast("):
+        if _expects_type(before, opened):
             allowed = part in rules.types
         elif part == "(":
             allowed = _opens_group(tokens, at, rules)
@@ -176,14 +200,8 @@ def _only_reads(tokens: list[str], rules: _Rules) -> bool:
                 return False
             opened.pop()
             allowed = True
-        elif part == "?":
-            allowed = before in _BEFORE_VALUE  # elsewhere the word before it can be a type of the application
-        elif part == ".":
-            allowed = before == '"' or before.isidentifier()
-        elif part in {",", "::", '"'} or part in _OPERATORS:
-            allowed = True
         else:
-            allowed = part not in _NEVER_IN_A_READ and (part[0].isalpha() or part[0] == "_")
+            allowed = _read_token_allowed(part, before)
         if not allowed:
             return False
     return not opened

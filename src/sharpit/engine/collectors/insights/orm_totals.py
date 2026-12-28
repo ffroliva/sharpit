@@ -51,7 +51,9 @@ def _total(events: Sequence[Mapping[str, object]], key: str) -> int | None:
 
 def _wrote(events: Sequence[Mapping[str, object]]) -> bool | None:
     answers = [event.get("wrote") for event in events]
-    return True if True in answers else False if all(answer is False for answer in answers) else None
+    if True in answers:
+        return True
+    return False if all(answer is False for answer in answers) else None
 
 
 @dataclass(frozen=True, slots=True)

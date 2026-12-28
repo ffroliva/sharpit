@@ -804,5 +804,6 @@ def test_a_copy_takes_thirty_two_levels_and_no_more(nest: Any, leaf: object) -> 
     for _ in range(32):
         value = nest(value)
     assert copy(value)[0] == value
+    too_deep = nest(value)
     with pytest.raises(ValueError, match="nested too deep"):
-        copy(nest(value))
+        copy(too_deep)

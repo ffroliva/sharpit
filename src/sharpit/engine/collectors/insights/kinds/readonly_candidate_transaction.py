@@ -280,7 +280,7 @@ def _finding(route: str, boundary: _Boundary) -> Finding:
     )
 
 
-def evaluate(snapshot: Snapshot) -> Evaluation:
+def _collect_boundaries(snapshot: Snapshot) -> tuple[dict[str, _Boundary], int]:
     boundaries: dict[str, _Boundary] = {}
     transactions, sql = events_by_request(snapshot, "transaction"), events_by_request(snapshot, "sql")
     eligible = 0
@@ -294,6 +294,11 @@ def evaluate(snapshot: Snapshot) -> Evaluation:
                 totals = snapshot.orm_totals.get(request.request_id)
                 windows = snapshot.transaction_windows.get(request.request_id, NO_TRANSACTIONS)
                 eligible += _judge_request(request, events, _evidence(windows, statements, totals), boundary)
+    return boundaries, eligible
+
+
+def evaluate(snapshot: Snapshot) -> Evaluation:
+    boundaries, eligible = _collect_boundaries(snapshot)
     findings: list[Finding] = []
     unjudged = 0
     examined = False
