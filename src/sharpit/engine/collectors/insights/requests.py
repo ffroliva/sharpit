@@ -106,7 +106,12 @@ class RequestIndex:
             joins = {s: self.join(s, _source_events(snapshot, s)) for s in sources}
             projected = self._projected[failures, sources] = tuple(
                 # not ``replace``, which looks at each field of each request: every kind copies them all here
-                Request(**{**vars(r), "children": {s: joins[s].get(r.request_id, []) for s in sources}})
+                Request(  # ``vars`` gives no type for each field
+                    **{  # pyright: ignore[reportArgumentType]
+                        **vars(r),
+                        "children": {s: joins[s].get(r.request_id, []) for s in sources},
+                    }
+                )
                 for r in (self.all_requests if failures else self.requests)
             )
         return projected

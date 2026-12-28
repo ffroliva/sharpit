@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from importlib import import_module
 from types import ModuleType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from sharpit.engine.collectors.insights.finding import Evaluation
@@ -67,7 +67,7 @@ class KindSpec:
         found: list[object] = []
         for name, value in vars(self.module).items():
             if name.isupper():
-                texts = value.values() if isinstance(value, dict) else value
+                texts = cast("dict[str, object]", value).values() if isinstance(value, dict) else value
                 found += texts if isinstance(texts, Iterable) and not isinstance(texts, str) else [texts]
         return frozenset(text for text in found if isinstance(text, str))
 
