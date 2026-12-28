@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import threading
+from collections import deque
+
+import pytest
 
 from sharpit.engine.capture.journal import RuntimeJournal
-from sharpit.engine.sensors.rows import RING_CAPACITY, SensorRows, TeeSink
+from sharpit.engine.sensors.rows import RING_CAPACITY, HandOver, SensorRows, TeeSink
 
 
 def _row(source: str, n: int = 0, at: int = 1) -> dict[str, str | int | bool | None]:
@@ -47,6 +50,29 @@ def test_a_full_ring_fed_through_the_tee_counts_dropped() -> None:
         tee.offer_flat(_row("files", n))
     assert len(rows.drain("files")) == RING_CAPACITY
     assert rows.dropped("files") == 3
+
+
+class _BrokenRing(deque[dict[str, object]]):
+    def append(self, _row: object) -> None:
+        raise RuntimeError("no room")
+
+
+@pytest.mark.parametrize("offer", ["offer", "offer_flat"])
+def test_a_row_that_cannot_be_kept_counts_as_a_dropped_check(offer: str) -> None:
+    rows = SensorRows()
+    rows._rings["security-sinks"] = _BrokenRing()
+    getattr(TeeSink(RuntimeJournal(sources=[]), rows), offer)(_row("security-sinks"))
+    assert rows.dropped("security-sinks") == 1
+
+
+def test_a_row_left_after_the_recording_ended_counts_as_dropped() -> None:
+    rows = SensorRows()
+    held = HandOver(TeeSink(RuntimeJournal(sources=[]), rows), rows)
+    held.open()
+    held.close()
+    held.put(_row("security-sinks"))
+    assert rows.drain("security-sinks") == []
+    assert rows.dropped("security-sinks") == 1
 
 
 def test_a_file_flood_never_drops_a_security_sinks_row() -> None:

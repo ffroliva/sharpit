@@ -29,6 +29,21 @@ SYNC, ASYNC = "outbound URLs of httpx.Client", "outbound URLs of httpx.AsyncClie
 AIOHTTP = "outbound URLs of aiohttp.ClientSession"
 
 
+def test_a_client_replaced_after_it_was_watched_is_a_gap_that_outlives_it(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host.run(lambda: None)
+    inner = httpx.Client.send
+    before = host.lane.not_recorded()
+    with monkeypatch.context() as patched:
+        patched.setattr(httpx.Client, "send", lambda *args, **options: inner(*args, **options))
+        during = host.lane.not_recorded()
+        host.lane.keep_sources()
+    assert before == []
+    assert during == ["sinksOff"]
+    assert host.lane.gaps == {"sinksOff": 1}
+
+
 def _tools() -> list[str | None]:
     return [sys.monitoring.get_tool(tool_id) for tool_id in TOOL_IDS]
 
@@ -289,6 +304,8 @@ def test_only_a_plain_text_is_read_from_the_library_s_caller(
 ) -> None:
     ask(given, httpx.Request("GET", "http://up.test/"))
     assert host.targets() == targets
+    left_out = type(given) is str and given.startswith("//")  # a text that may name a user is not compared
+    assert host.lane.gaps["unread"] == left_out
 
 
 @pytest.mark.parametrize(("between", "targets"), [(1, ["http://up.test/p/{q}"]), (2, [])])

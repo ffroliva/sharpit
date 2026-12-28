@@ -31,6 +31,7 @@ from sharpit.engine.sensors import audit
 from sharpit.engine.sensors.sinks.matcher import SinkMatcher
 from sharpit.engine.sources import dispatch
 from sharpit.engine.testsession.runtime_gate import SINK_KIND, Evidence, GateResult, evaluate, judge, merge, read
+from sharpit.fastapi.capture import HOOK_SQLA_LISTENERS, HOOK_SQLITE_LISTENERS
 
 pytestmark = [pytest.mark.needs_sqlalchemy, pytest.mark.usefixtures("no_early_sqlite")]
 
@@ -346,6 +347,20 @@ def test_a_request_while_a_sensor_was_off_never_passes(planted: Callable[..., Pl
         lane.unpause(sensor)
         answers = clinic.answers(client)
     assert _judge(answers).status != "PASS"
+
+
+@pytest.mark.parametrize("listeners", [HOOK_SQLA_LISTENERS, HOOK_SQLITE_LISTENERS])
+def test_a_sql_source_that_was_suspended_stays_in_the_ledger(planted: Callable[..., Planted], listeners: str) -> None:
+    clinic = planted()
+    wiring = clinic.handle.context.capture.wiring
+    with clinic.client() as client:
+        assert client.get("/owners?name=Davis").status_code == 200
+        before = clinic.answers(client)[0]["requestValueGaps"]
+        wiring.suspend_hook(listeners)
+        wiring.resume_hook(listeners)
+        after = clinic.answers(client)[0]["requestValueGaps"]
+    assert before == {}
+    assert after == {"sqlalchemy" if listeners == HOOK_SQLA_LISTENERS else "sqlite3": 1}
 
 
 @pytest.mark.parametrize("broken", ["check_sql", "event_dialect"])

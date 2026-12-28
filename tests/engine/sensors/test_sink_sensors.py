@@ -281,6 +281,7 @@ def test_a_check_that_raises_keeps_the_row_and_hides_its_target() -> None:
         p_rows = run(p_sensor, "subprocess.Popen", None, ["tool", "arg"], None, None)
         assert len(p_rows) == 1
         assert p_rows[0]["target"] == NOT_CHECKED
+    assert matcher.gaps["errors"] == 1
 
     f_sensor = files("name=quarterly")
     f_matcher = cast(Any, f_sensor)._matcher
@@ -289,6 +290,7 @@ def test_a_check_that_raises_keeps_the_row_and_hides_its_target() -> None:
         f_rows = run(f_sensor, "open", "reports/quarterly.csv", "r", 0)
         assert len(f_rows) == 1
         assert f_rows[0]["target"] == NOT_CHECKED
+    assert f_matcher.gaps["errors"] == 1
 
 
 def test_unlinking_a_temp_file_without_a_request_value_leaves_an_unchanged_row() -> None:

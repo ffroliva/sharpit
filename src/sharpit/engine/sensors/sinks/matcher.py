@@ -406,17 +406,11 @@ class SecuritySinksSensor:
         if event == "http.client.send" and len(args) >= 2:
             text = send_match_text(args[0], args[1])
         elif event == "urllib.Request" and args and type(args[0]) is str:
-            text = url_match_text(args[0])
-            if text is None or len(args[0]) > MAX_FIRST_LINE:
-                matcher.missed(req, "unread" if text is None else "urlsCut")
+            text = url_match_text(args[0]) if len(args[0]) <= MAX_FIRST_LINE else self._cut_url(args[0], req)
         else:
             return self._record_expression(event, args, req)
-        if text is None:
-            if event == "http.client.send" and (why := unmatched_send(args[-1])) is not None:
-                matcher.missed(req, why)
-            return ()
-        if len(text) < MIN_LENGTH:
-            return ()
+        if text is None or len(text) < MIN_LENGTH:
+            return self._not_compared(event, args, req, text)
         if self._seen:
             seen_key = _canonical_seen_key(req.id, text)
             if self._is_seen(seen_key):
@@ -429,6 +423,17 @@ class SecuritySinksSensor:
         if seen_key is None:
             seen_key = _canonical_seen_key(req.id, text)
         return self._publish_url(event, args, req, text, seen_key, match)
+
+    def _cut_url(self, url: str, req: RequestInfo) -> str | None:
+        self.matcher.missed(req, "urlsCut")
+        return url_match_text(url)
+
+    def _not_compared(self, event: str, args: tuple[Any, ...], req: RequestInfo, text: str | None) -> tuple[()]:
+        """A text that is too short holds no value; one that could not be read may."""
+        why = None if text is not None else unmatched_send(args[1]) if event == _HTTP_SEND else "unread"
+        if why is not None:
+            self.matcher.missed(req, why)
+        return ()
 
     def _record_expression(self, event: str, args: tuple[Any, ...], req: RequestInfo) -> tuple[Row, ...]:
         """The rows are handed over, not returned: the hub would wait for the journal's lock."""

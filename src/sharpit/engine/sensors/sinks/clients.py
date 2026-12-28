@@ -131,7 +131,7 @@ class ClientSink(CheckGroup):
         if not matcher.enabled:
             return
         read: _Parts | None = watch.read(*values)
-        if read is None:
+        if read is None or SEPARATOR in read[0]:
             self.unread(caller)
             return
         origin, path, query = read
@@ -146,9 +146,6 @@ class ClientSink(CheckGroup):
             or len(text) > MAX_FIRST_LINE
             or text.count(SEPARATOR) != 2
         ):  # something to cut, decode or split
-            if SEPARATOR in origin:
-                self.unread(caller)
-                return
             *kept, cut = bounded_parts(origin, path, query)
             if cut:
                 matcher.missed(request, "urlsCut")

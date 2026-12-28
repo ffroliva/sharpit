@@ -130,9 +130,9 @@ class SensorLane:
         return [*self.sources(), *(() if self._checks is None else self._checks.replaced)]
 
     def keep_sources(self) -> None:
-        """Before the SQL sources are detached or suspended: what they did not record until now stays a gap."""
+        """Before the SQL sources are detached or suspended: what holds until now stays a gap."""
         if self.attached:
-            for name in self.sources():
+            for name in self.not_recorded():
                 self.gaps[name] += 1
 
     def check_groups(self) -> dict[str, GroupStatus]:

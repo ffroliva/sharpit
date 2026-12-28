@@ -38,7 +38,8 @@ not beside each pass:
 - SQL sent outside a request, through a driver sharpit does not know, or on a driver's own connection taken out of a
   SQLAlchemy one;
 - work that runs without the context of its request;
-- a call made in C that raises no audit event, and a template engine other than Jinja2.
+- a call made in C that raises no audit event, and a template engine other than Jinja2;
+- a watched function that was replaced and put back between two looks at it. One that stays replaced is a gap.
 
 ## Rationale
 
