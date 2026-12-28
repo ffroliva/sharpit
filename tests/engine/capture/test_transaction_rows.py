@@ -271,7 +271,7 @@ def test_a_begin_over_an_open_transaction_leaves_only_its_own_row_on_the_connect
     assert [entry_id for _recorder_ref, entry_id in connection.info["sharpit_tx"]] == [newest]
 
 
-def test_a_panel_resumed_while_a_transaction_begins_shows_no_unknown_count(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_panel_resumed_while_a_transaction_begins_lists_it_with_its_count(monkeypatch: pytest.MonkeyPatch) -> None:
     recorder, _journal = _recorder(recording=False)
     application, connection = _Application(recorder), _connection()
     _route(monkeypatch, application)
@@ -294,7 +294,7 @@ def test_a_panel_resumed_while_a_transaction_begins_shows_no_unknown_count(monke
         )
         transactions.tx_commit(connection)
     counts = [row["sqlStatementCount"] for row in recorder.report()["entries"]]
-    assert set(counts) == {1}, "a count is known when neither recorder paused during the transaction"
+    assert counts == [1, 1], "the transaction that began in that instant is listed, and its statements are known"
 
 
 @pytest.mark.parametrize("in_request", [True, False], ids=["request", "job"])

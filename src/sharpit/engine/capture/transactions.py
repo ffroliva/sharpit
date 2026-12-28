@@ -203,11 +203,8 @@ class TransactionRecorder:
         journal_accepts: bool | None = None,
         sampled: bool = True,
     ) -> int:
-        """Open a row. That of a request that is not sampled is not listed or counted until it ends failed or slow.
-
-        A caller that found the panel paused passes ``journal_accepts``: a resume since then is for the next row, as
-        this one has no connection to count statements by."""
-        panel = journal_accepts is None and self.recording
+        """Open a row. That of a request that is not sampled is not listed or counted until it ends failed or slow."""
+        panel = self.recording
         journal, has_offer_flat = self._journal_binding
         if not panel and not (
             journal_offer
@@ -685,7 +682,7 @@ def _begin(  # NOSONAR - per-transaction hot path with a budget; a split adds a 
                 method or "unknown",
                 thread_name,
                 request_id,
-                _connection_id(conn) if recording else None,  # only a panel's row counts its statements
+                _connection_id(conn),  # of a paused panel too: it can be resumed before the row is there
                 request_id,
                 otel_trace_id,
                 savepoint,
