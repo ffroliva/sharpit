@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The `connection-reacquisition` Runtime Insights check, ported from BootUI 2.8.0 and adapted for SQLAlchemy 2.0,
+  reports routes whose ORM session re-acquires a connection from the same engine (excluding multi-engine
+  `Session(binds=...)` transactions via the new `maxPoolAcquisitions` field on `orm` events), exempts two cheap borrows
+  around an outbound call, keeps the two-borrow `commit()` then `refresh(obj)` pattern unlisted by default, and suggests
+  `flush()`, `refresh()`, then `commit()` or `expire_on_commit=False`.
 - Three ORM Runtime Insights checks (`slow-flush`, `orm-auto-flush`, `large-persistence-context`) and the `ORM flushes`
   phase of `route-time-breakdown`, ported from BootUI 2.8.0 and adapted for SQLAlchemy 2.0 (`session.no_autoflush`,
   `insert(Model).values([...])`, `execution_options(yield_per=...)`, `session.expunge_all()`, and column selection).

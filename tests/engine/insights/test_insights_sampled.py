@@ -327,8 +327,8 @@ def _worked_after_its_response(run: Sampled, _: int) -> None:
 def _orm_work() -> Row:
     return {
         "source": "orm", "persistenceUnit": None, "statementsIncomplete": False, "statements": 4,
-        "statementNanos": 20 * MS, "connectionAcquisitions": 1, "acquisitionNanos": None, "flushes": 1,
-        "commitFlushes": 0, "flushNanos": 150 * MS, "partialFlushes": 3, "partialFlushNanos": 10 * MS,
+        "statementNanos": 20 * MS, "connectionAcquisitions": 3, "maxPoolAcquisitions": 3, "acquisitionNanos": None,
+        "flushes": 1, "commitFlushes": 0, "flushNanos": 150 * MS, "partialFlushes": 3, "partialFlushNanos": 10 * MS,
         "unknownFlushes": 0, "unknownFlushNanos": 0, "dirtyEntities": 600, "entitiesInContext": 600,
         "entitiesLowerBound": True, "flushTimeline": [],
     }  # fmt: skip
@@ -351,6 +351,7 @@ REQUEST_OF: dict[str, Callable[[Sampled, int], object]] = {
     "orm-auto-flush": lambda run, _: run.request(f"POST {ITEMS}", _orm_work()),
     "large-persistence-context": lambda run, _: run.request(f"POST {ITEMS}", _orm_work()),
     "slow-flush": lambda run, _: run.request(f"POST {ITEMS}", _orm_work()),
+    "connection-reacquisition": lambda run, _: run.request(f"POST {ITEMS}", _orm_work()),
     "large-result-set": lambda run, _: run.request(f"GET {ITEMS}", _read(1, 900)),
     "ai-usage-by-route": lambda run, _: run.request(f"GET {ITEMS}", _model_call()),
     "framework-warnings-by-route": lambda run, _: run.request(f"GET {ITEMS}", _warned()),
@@ -386,6 +387,7 @@ def _answer(kind: str, unsampled: int) -> tuple[Row, list[Row]]:
             "orm-auto-flush",
             "large-persistence-context",
             "slow-flush",
+            "connection-reacquisition",
         }
         else "GET"
     )

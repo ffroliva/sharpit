@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import threading
 import time
+import weakref
 from enum import Enum
 
 from sharpit.engine import otel
@@ -55,14 +56,15 @@ class SessionMeter:
     """One session's counters within one request. A session is used by one thread at a time, so nothing is locked."""
 
     __slots__ = (
-        "acquisitions", "auto_flush_ns", "auto_flushes", "commit_flushes", "dirty", "entities", "epoch_ms", "flush_ns",
-        "flushes", "incomplete", "last_ns", "opened_ns", "request_id", "statement_ns", "statements", "thread",
-        "timeline", "trace_id", "unknown_flush_ns", "unknown_flushes", "wrote",
+        "acquisitions", "acquisitions_by_pool", "auto_flush_ns", "auto_flushes", "commit_flushes", "dirty", "entities",
+        "epoch_ms", "flush_ns", "flushes", "incomplete", "last_ns", "opened_ns", "request_id", "statement_ns",
+        "statements", "thread", "timeline", "trace_id", "unknown_flush_ns", "unknown_flushes", "wrote",
     )  # fmt: skip
 
     def __init__(self, request_id: str | None) -> None:
         self.request_id = request_id
         self.acquisitions = self.statements = self.statement_ns = self.dirty = 0
+        self.acquisitions_by_pool: dict[object, int] = {}
         self.unknown_flushes = self.unknown_flush_ns = 0
         self.flushes = self.commit_flushes = self.flush_ns = self.auto_flushes = self.auto_flush_ns = 0
         self.incomplete = False  # the session may have statements or a connection that are not counted here
@@ -73,6 +75,18 @@ class SessionMeter:
         self.trace_id = otel.current_trace_id()
         self.epoch_ms = time.time_ns() // 1_000_000
         self.opened_ns = self.last_ns = time.perf_counter_ns()
+
+    def acquired(self, pool: object | None) -> None:
+        """Record one connection acquisition, keyed weakly by pool so two bound engines are not a re-acquisition."""
+        self.acquisitions += 1
+        if pool is None:
+            key: object = None
+        else:
+            try:
+                key = weakref.ref(pool)
+            except TypeError:
+                key = id(pool)
+        self.acquisitions_by_pool[key] = self.acquisitions_by_pool.get(key, 0) + 1
 
     def statement(self, nanos: int, wrote: bool | None) -> None:
         self.statements += 1
@@ -126,6 +140,7 @@ class SessionMeter:
             "statements": self.statements if known else None,
             "statementNanos": self.statement_ns if known else None,
             "connectionAcquisitions": self.acquisitions if known else None,
+            "maxPoolAcquisitions": max(self.acquisitions_by_pool.values(), default=0) if known else None,
             "acquisitionNanos": None,  # not measured
             "flushes": self.flushes,
             "commitFlushes": self.commit_flushes,
