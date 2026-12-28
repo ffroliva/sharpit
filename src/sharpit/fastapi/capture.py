@@ -17,6 +17,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
+from starlette.middleware.errors import ServerErrorMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 import sharpit.fastapi.capture_exceptions as capture_exceptions
@@ -26,11 +27,13 @@ from sharpit.engine.capture import route_path, under
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo, decide_failed, new_request_id
 from sharpit.engine.capture.exchanges import exchange_row, failed_or_slow, http_event
 from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.capture.journal_events import ORIGIN_BACKGROUND_TASK, ORIGIN_YIELD_DEPENDENCY
 from sharpit.engine.capture.logtail import SharpitLogHandler
 from sharpit.engine.capture.mail import HOOK as MAIL_HOOK
 from sharpit.engine.capture.mail import ensure_wrapped as ensure_mail_wrapped
 from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
 from sharpit.engine.capture.securitylogs import attach as attach_security_logs
+from sharpit.engine.capture.transaction_journal import failure_class
 from sharpit.engine.capture.transactions import SOURCE as TRANSACTIONS_SOURCE
 from sharpit.engine.capture.transactions import TransactionRecorder
 from sharpit.engine.collectors.sideeffects.arming import arm_sensors
@@ -217,6 +220,31 @@ def _sqlite_traced(ctx: SharpitContext) -> bool:
 
 def _nothing() -> None:
     return None
+
+
+def _watch_dependency_exit(scope: Scope, on_exit: Callable[[object, object, object], None]) -> object:
+    """Call ``on_exit`` before the first ``yield`` dependency of the request exits. FastAPI keeps their exits on the
+    stack returned; without one (or without the stack's own list, a detail of ``contextlib``) nothing is marked."""
+    stack = scope.get("fastapi_inner_astack")
+    if getattr(stack, "_exit_callbacks", None) and isinstance(stack, contextlib.AsyncExitStack):
+        stack.push(on_exit)
+        return cast("object", stack)
+    return None
+
+
+# None when another library has replaced the method: no frame has that code, so nothing is recognised
+_RUN_EXITS = getattr(contextlib.AsyncExitStack.__aexit__, "__code__", None)
+_ANSWER_ERROR = getattr(ServerErrorMiddleware.__call__, "__code__", None)
+
+
+def _passed(raised: Exception, code: object, local: str, value: object) -> bool:
+    """Whether ``raised`` left a call of ``code`` whose ``local`` is ``value``, read from its traceback."""
+    trace = raised.__traceback__
+    while trace is not None:
+        if trace.tb_frame.f_code is code and trace.tb_frame.f_locals.get(local, _nothing) is value:
+            return True
+        trace = trace.tb_next
+    return False
 
 
 def wiring_of(ctx: SharpitContext) -> CaptureWiring | None:
@@ -668,7 +696,17 @@ class CaptureMiddleware:
             response_headers: list[tuple[bytes, bytes]] = []
             size = 0
             end_ns: int | None = None
+            dep_exit_ns: int | None = None
+            answered_exc: object = None  # being handled when the response ended: it came first
+            exits: object = None  # the stack that runs the exits of the ``yield`` dependencies
             disconnected = client_left = False  # client_left: before the answer was whole
+
+            def _mark_dep_exit(_exc_type: object, _exc: object, _exc_tb: object) -> None:
+                nonlocal dep_exit_ns
+                try:  # it runs among the application's own exits
+                    dep_exit_ns = time.perf_counter_ns()
+                except Exception as exc:  # noqa: BLE001
+                    wiring.hook_failed("response", exc)
 
             async def capture_receive() -> Message:
                 nonlocal disconnected, client_left
@@ -679,7 +717,8 @@ class CaptureMiddleware:
                 return message
 
             async def capture_send(message: Message) -> None:
-                nonlocal status, response_headers, size, end_ns
+                nonlocal status, response_headers, size, end_ns, answered_exc, exits
+                final_body = False
                 try:
                     kind = message["type"]
                     if kind == "http.response.start":
@@ -698,11 +737,17 @@ class CaptureMiddleware:
                             response_headers = message["headers"]
                     elif kind == "http.response.body":
                         size += len(message.get("body", b""))
-                        if not message.get("more_body", False):
-                            end_ns = time.perf_counter_ns()
+                        final_body = not message.get("more_body", False)
                 except Exception as exc:  # noqa: BLE001
                     wiring.hook_failed("response", exc)
                 await send(message)  # every chunk goes out as it comes: nothing is buffered
+                if final_body and end_ns is None:
+                    try:
+                        end_ns = time.perf_counter_ns()
+                        answered_exc = sys.exception()
+                        exits = _watch_dependency_exit(scope, _mark_dep_exit)
+                    except Exception as exc:  # noqa: BLE001
+                        wiring.hook_failed("response", exc)
 
             token = REQUEST.set(info)
             failed = cancelled = False
@@ -727,8 +772,30 @@ class CaptureMiddleware:
                         wiring.hook_failed("security event", exc)
                 REQUEST.reset(token)
                 try:
-                    finished = end_ns or time.perf_counter_ns()
+                    call_ended_ns = time.perf_counter_ns()
+                    response_ended_ns = None if (end_ns is None or client_left) else end_ns
+                    dep_exit = cast("int | None", dep_exit_ns)  # set by _mark_dep_exit; pyright cannot see the closure
+                    finished = end_ns or call_ended_ns
                     info.finished_ns = finished
+                    info.response_ended_ns = response_ended_ns
+                    info.call_ended_ns = call_ended_ns
+                    info.dependency_exit_ns = dep_exit
+                    # an error middleware answers an exception and raises it again: that one came before the response.
+                    # Sent from another task only Starlette's own is recognised, so none is claimed after a 5xx.
+                    if (
+                        raised is not None
+                        and response_ended_ns
+                        and raised is not cast("object", answered_exc)
+                        and (sent or 500) < 500
+                        and not _passed(raised, _ANSWER_ERROR, "response_started", False)
+                    ):
+                        info.after_response_error = failure_class(raised)
+                        info.after_response_error_origin = (
+                            ORIGIN_YIELD_DEPENDENCY
+                            if (ran := cast("object", exits)) is not None and _passed(raised, _RUN_EXITS, "self", ran)
+                            else ORIGIN_BACKGROUND_TASK
+                        )
+                    answered_exc = None  # its traceback holds this frame
                     info.call_returned = True  # dependency teardown and background tasks ran before this line
                     if info.orm_sessions:
                         with _request_end_guard(wiring):

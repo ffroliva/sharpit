@@ -74,6 +74,15 @@ class RequestInfo:
     # what each ORM session did for this request, by the session's state; offered when the request ends. A lambda: every
     # request builds it, and calling ``dict[...]`` costs several times more
     orm_sessions: dict[Any, SessionMeter] = field(default_factory=lambda: {})
+    # monotonic perf_counter_ns of the last response body byte (None when no full response body completed)
+    response_ended_ns: int | None = None
+    # monotonic perf_counter_ns when the ASGI call returned or raised (after background tasks and dependency exits)
+    call_ended_ns: int | None = None
+    # monotonic perf_counter_ns when FastAPI yield dependency teardown began (after BackgroundTasks)
+    dependency_exit_ns: int | None = None
+    # exception class name and origin when an uncaught error escaped the ASGI call after responseEndedAt
+    after_response_error: str | None = None
+    after_response_error_origin: str | None = None
 
 
 REQUEST: ContextVar[RequestInfo | None] = ContextVar("sharpit_request", default=None)

@@ -13,6 +13,16 @@ and the project uses [Semantic Versioning](https://semver.org/).
   statements are never recorded. The request profile in Live Activity and the route latency outliers show these numbers.
   Sessions of `AsyncSession`, `scoped_session` and subclasses of `Session` are included. The listeners need SQL tracing
   on and `sqlalchemy.orm` imported by the time the application starts.
+- The `work-after-response` Runtime Insights check, ported from BootUI, reports SQL, commits, email, AI calls and
+  failures recorded after the last response body byte. It names where they ran: `BackgroundTasks` or middleware, the
+  exit of a `yield` dependency, or a task or thread that the request started. Outbound HTTP calls and broker messages
+  are not recorded, so they are not reported. The outcome of a commit is
+  reported as unknown unless its error left the request, because a commit is recorded before the database answers it.
+  Work that starts more than 5 minutes after its request, or whose request is not retained, is counted as unknown.
+  Closing a session is not work. The `http` journal event has the new fields `responseEndedAt` and `callEndedAt`.
+  The duration of a request, in that event and in HTTP Exchanges, now includes handing the last body part to the
+  server.
+- `pytest --sharpit` can fail a test that writes a secret to its output. Declare made-up secrets in `sharpit_canaries`; the new `sharpit.secret-output` gate looks for them in the log records, stdout and stderr pytest captured during a test's setup, call and teardown. Off until a secret is declared (#488).
 - `SHARPIT_RUNTIME_JOURNAL_SAMPLING_ENABLED=true`, ported from BootUI, records only some of the requests while more than
   `SHARPIT_RUNTIME_JOURNAL_SAMPLING_THRESHOLD_PER_SECOND` (100) arrive in a second, down to about
   `SHARPIT_RUNTIME_JOURNAL_SAMPLING_TARGET_PER_SECOND` (50) and at least
@@ -36,9 +46,16 @@ and the project uses [Semantic Versioning](https://semver.org/).
   When the application is not found or a lookup fails, the findings stay and the scan is `PARTIAL`.
 - `SHARPIT_VULNERABILITIES_PROVIDER=dependency-track`, ported from BootUI, reads the findings of one OWASP
   Dependency-Track project for the installed packages. It needs the server address, an API key with `VIEW_PORTFOLIO` and
-  `VIEW_VULNERABILITY`, and the project (`SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_*`). It only reads: no bill of
-  materials is uploaded. A package that is not in the project, or a list that was not read in full, makes the scan
-  `PARTIAL`.
+  `VIEW_VULNERABILITY`, and the project (`SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_*`). By default it only reads. A
+  package that is not in the project, or a list that was not read in full, makes the scan `PARTIAL`.
+- `SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_UPLOAD_BOM` (default `false`), ported from BootUI, uploads a CycloneDX bill
+  of materials to the Dependency-Track project before each scan, which replaces the component list of the project. It
+  holds the name, version and package URL of all installed packages, and nothing is uploaded when one of them cannot be
+  read. The report before the scan, the tool list of the command line and the result name the server and the project.
+  sharpit cannot confirm that the analysis on the server has ended: a scan with an upload is `PARTIAL`, and its evidence
+  holds that limitation.
+  `SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_AUTO_CREATE` (default `false`) also creates a project given by name and
+  version.
 - `GET /sharpit/api/database-connection-pools/sizing`, the read tool `get_database_connection_pool_sizing` and
   `sharpit db pool-sizing`, ported from BootUI, say for each SQLAlchemy pool what the recorded checkouts show about its
   maximum size: `INSUFFICIENT_EVIDENCE`, `NO_RESIZE_NEEDED` under the observed traffic, or `SHORTEN_HOLD_TIME_FIRST`.
@@ -248,6 +265,13 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A vulnerability scan is `PARTIAL`, with incomplete coverage, when an installed distribution has no readable name or
+  version, for every provider. The message, also before the first scan, says how many there are. Such a distribution was
+  left out without a word, or its error ended the scan.
+- A vulnerability scan is also `PARTIAL` when a folder on `sys.path` exists and cannot be listed: Python hides the error,
+  and the packages in it were left out without a word.
+- An installed distribution whose metadata raises a read error no longer ends the package inventory of the
+  Vulnerabilities panel: the other packages are listed and scanned.
 - With FastAPI 0.166 and later, the Beans page lists the application's own lifespan again instead of a FastAPI internal.
   With FastAPI 0.167 and later, a route guarded by `include_router(..., dependencies=[Annotated[T, Depends(...)]])` is no
   longer shown as unsecured. With Starlette 1.11.1 and later, the security explanation finds a mounted application again.

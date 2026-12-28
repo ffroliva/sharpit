@@ -297,6 +297,8 @@ SPECS: dict[str, tuple[_Parser, Any]] = {
     ),  # never unset: the name would be used
     "vulnerabilities_dependency_track_project_name": (_str, UNSET),
     "vulnerabilities_dependency_track_project_version": (_str, UNSET),
+    "vulnerabilities_dependency_track_upload_bom": (parse_bool, False),
+    "vulnerabilities_dependency_track_auto_create": (parse_bool, False),
     "vulnerabilities_dependency_track_include_suppressed": (parse_bool, None),
     "vulnerabilities_nexus_iq_base_uri": (safe_base_uri, "invalid"),  # the provider is disabled and says why
     "vulnerabilities_nexus_iq_username": (_str, UNSET),
@@ -489,6 +491,8 @@ _NON_CREDENTIAL_FIELDS = {
     "vulnerabilities_dependency_track_project_uuid": "Project identifier, not a credential.",
     "vulnerabilities_dependency_track_project_name": "Project name, not a credential.",
     "vulnerabilities_dependency_track_project_version": "Project version, not a credential.",
+    "vulnerabilities_dependency_track_upload_bom": _FLAG,
+    "vulnerabilities_dependency_track_auto_create": _FLAG,
     "vulnerabilities_dependency_track_include_suppressed": _FLAG,
     "vulnerabilities_epss_enabled": _FLAG,
     "mcp_enabled": "Boolean feature mode, not a credential.",

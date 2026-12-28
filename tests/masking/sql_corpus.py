@@ -60,7 +60,7 @@ class Row:
     markers: tuple[str, ...]  # must stay hidden
     shape: str  # the class of statement
     plain: bool  # no name or literal opener in it is sensitive: the output must equal ``expected``
-    expected: str  # what the statement surface shows, from the template
+    expected: str | None  # what the statement surface shows, from the template; None: no text at all
     quoted_identifier: tuple[str, ...] = ()  # decision D6, issue #59: shown as identifiers, counted and not failed
     ambiguous: bool = False  # reads two ways: stops at its first opener
     tail: str = ""  # what follows the literals in the statement: a row that is not ambiguous keeps it
@@ -635,3 +635,97 @@ def keyword_name_rows(seed: int, n: int, dialect: str) -> list[Row]:
         raise ValueError(dialect)
     rng = random.Random(seed)
     return [_keyword_name_row(rng, KEYWORDS[index % len(KEYWORDS)], dialect) for index in range(n)]
+
+
+_ORACLE_QUOTES = ("[]", "{}", "<>", "()", "!!", "||", "xx", '""', "''")
+
+
+def _oracle_value(rng: random.Random) -> tuple[str, str]:
+    """A marker and an Oracle literal that holds it."""
+    m, d, (opened, closed) = _mark(rng), _digits(rng), rng.choice(_ORACLE_QUOTES)
+    prefix = rng.choice(("q", "Q", "nq", "NQ"))
+    return rng.choice(
+        (
+            (m, f"'{m}'"),
+            (m, f"N'it''s {m}'"),
+            (m, f"'C:\\{m}\\'"),
+            (m, f"'-- /* \" {m}'"),
+            (m, f"{prefix}'{opened}it's {m} 'so' {closed}'"),
+            (m, f'"{m} x"'),
+            (d, d),
+            (d, f".{d}"),
+            (d, f"{d}.5e-3"),
+        )
+    )
+
+
+def _oracle_hidden(rng: random.Random, p: str) -> str:
+    """A statement with ``p`` where its reading is not certain, so that no text of it may be shown."""
+    return rng.choice(
+        (
+            f"administer key management export keys with secret {p} to 'f'",
+            f"create pluggable database l using 'f' decrypt using {p}",
+            f"alter system set encryption wallet open authenticated by {p}",
+            f'create java source named "Db" as class Db {{ String p = "{p}"; }}',
+            f'select a from external ((a int) access parameters (load when (a = "{p}")))',
+            f"with function f return int as mle language other q {p}; select f from t",
+            f'with function f return int as language java name "{p}"; select f from t',
+            f"select ai 5 biggest customers of {p}",
+            f"select `{p}` from t",
+            f"select u://{p} from t",
+            f"select a -- x\r, '\n{p} -- ' from t",
+            f"select 1q'[it's {p} 'x]' from t",
+            f"select identified\u00a0by {p} from t",
+            f"select 5identified by {p} from t",
+        )
+    )
+
+
+def _oracle_row(rng: random.Random) -> Row:
+    (m1, a), (m2, b), (m3, c) = (_oracle_value(rng) for _ in range(3))
+    p, q, n = _mark(rng), _mark(rng), _digits(rng)
+    k = str(rng.randint(10**4, 10**5 - 1))  # as short as the number of a bind variable
+    password, old = rng.choice(((p, q), (f'"{p}"', f'"{q}"')))
+    shape, text, expected = rng.choice(
+        (
+            (
+                "select",
+                f"select id from t where a = {a} and b in ({b}, {c}) -- {p}\norder by id",
+                "select id from t where a = ? and b in (?) order by id",
+            ),
+            (
+                "update",
+                f"/* {p} it's */ update t set a={a},b={b} where c=:1 or c<{c}",
+                "update t set a=?,b=? where c=:1 or c<?",
+            ),
+            ("insert", f'insert into "T" values({a},{b}||{c})', 'insert into "T" values(?,?||?)'),
+            ("block", f"begin p(x => {a}, y => {b}); z := {c}; end;", "begin p(x => ?, y => ?); z := ?; end;"),
+            ("password", f"alter user u identified by {password} replace {old}", "alter user u identified by ?"),
+            ("hash", f"create user u identified by values 'S:{p};T:{q}'", "create user u identified by ?"),
+            (
+                "link",
+                f"create database link l connect to u identified by {password} using '{q}'",
+                "create database link l connect to u identified by ?",
+            ),
+            (
+                "role",
+                f"set role r identified by {password}, s identified by {old}",
+                "set role r identified by ?",
+            ),
+            (
+                "member",
+                f"select json_object(a.b[0]:{k}, c :{k}, upper(d) :{k}) from t where e = :{n}",
+                "select json_object(a.b[?]:?, c :?, upper(d) :?) from t where e = :?",
+            ),
+            ("array", f'select json [[{k}], "{p}"] from t', None),
+            ("hidden", _oracle_hidden(rng, p), None),
+            ("cut", f"select {a}, {b} from t where c = {rng.choice(('', 'n'))}'{p}", "select ?, ? from t where c = ?"),
+        )
+    )
+    return Row(text, tuple(m for m in (m1, m2, m3, p, q, n, k) if m in text), shape, True, expected)
+
+
+def oracle_rows(seed: int, n: int) -> list[Row]:
+    """Oracle statements with a secret in each value and password position. The ``cut`` shape ends inside a literal."""
+    rng = random.Random(seed)
+    return [_oracle_row(rng) for _ in range(n)]

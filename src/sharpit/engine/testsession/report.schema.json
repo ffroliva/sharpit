@@ -76,7 +76,8 @@
         "nPlusOneThreshold": {"type": "integer"},
         "failOnSeverity": {"enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]},
         "allowUnknown": {"type": "boolean"},
-        "maxUnattributedPercent": {"type": "number"}
+        "maxUnattributedPercent": {"type": "number"},
+        "secretOutput": {"type": "boolean", "description": "Whether a made-up secret is declared, so that the gate ran."}
       }
     },
     "sources": {"type": "array", "items": {"$ref": "#/$defs/source"}},

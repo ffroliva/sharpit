@@ -71,7 +71,11 @@ def _statement_budget(handle: SharpitHandle, *, read: bool) -> None:
         _round(conn, statement)  # warm the statement cache and the normaliser cache
         sqla.remove(handle.context)
 
+        rounds = 0  # that recorded: ``paired_reading`` times again when the reader got no turn
+
         def on() -> int:
+            nonlocal rounds
+            rounds += 1
             sqla.add(handle.context, statements=True, discovery=True)
             r = _round(conn, statement)
             sqla.remove(handle.context)
@@ -82,7 +86,7 @@ def _statement_budget(handle: SharpitHandle, *, read: bool) -> None:
 
         result = paired_reading((lambda: handle.context.capture.journal) if read else None, off, on, ROUNDS)
     recorder = handle.context.capture.sql_trace
-    captured = (ROUNDS + 1) * PER_ROUND  # with the warm-up
+    captured = (rounds + 1) * PER_ROUND  # with the warm-up
     assert recorder is not None
     assert recorder.report([])["totalCaptured"] == captured
     check_budget("SQL listener per statement" + (", feed read" if read else ""), result, BUDGET_NS, "µs", 1000)

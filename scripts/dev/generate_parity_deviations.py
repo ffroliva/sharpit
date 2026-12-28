@@ -140,6 +140,8 @@ FRAGMENTS_0_13_0 = [
     ("not-exercised", "0.13.0-not-exercised.tsv"),
     ("oracle", "0.13.0-oracle.tsv"),
     ("orm-session", "0.13.0-orm-session.tsv"),
+    ("work-after-response", "0.13.0-work-after-response.tsv"),
+    ("secret-output", "0.13.0-secret-output.tsv"),
 ]
 SECTION_HEADING_0_7_0 = "## 0.7.0 against BootUI 2.4.0: deviations"
 SECTION_HEADING_0_8_0 = "## 0.8.0 against BootUI 2.5.0: deviations"
