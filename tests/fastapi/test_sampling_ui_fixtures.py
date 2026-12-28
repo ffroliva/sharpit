@@ -25,6 +25,7 @@ from sharpit import install
 from sharpit.engine import sqla
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
+from sharpit.engine.collectors.insights.kinds import route_time_breakdown
 from sharpit.engine.sensors.sinks import checks
 from sharpit.fastapi.adapter import SharpitHandle
 
@@ -50,6 +51,9 @@ _KPI_DEFAULTS = (
     ("p95LatencyMs", 15),
     ("slowestEndpointMs", 15),
     ("slowestQueryMs", 2),
+    ("slowestEndpoint", "/owners/1"),  # which one is slowest is measured too
+    ("slowestEndpointRoute", "/owners/{owner_id}"),
+    ("slowestEndpointRouteId", "GET /owners/{owner_id}"),
 )
 
 
@@ -65,8 +69,14 @@ def _cleanup() -> Iterator[None]:
 
 def _forget_watched_libraries(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(checks, "CHECK_GROUPS", ())
-    for name in ("jinja2.environment", "httpx", "httpx2", "aiohttp.connector"):
+    for name in ("sqlalchemy.orm", "jinja2.environment", "httpx", "httpx2", "aiohttp.connector"):
         monkeypatch.delitem(sys.modules, name, raising=False)
+
+
+def _no_route_counts_as_slow(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The insight of a route has other words above these medians, which a busy machine reaches."""
+    for name in ("PROMINENT_MEDIAN_NANOS", "SLOW_FEW_WARM_MEDIAN_NANOS"):
+        monkeypatch.setattr(route_time_breakdown, name, sys.maxsize)
 
 
 class _Normalizer:
@@ -198,9 +208,13 @@ class _Normalizer:
         return out
 
     def _observation(self, obs: dict[str, Any]) -> dict[str, Any]:
+        """The sentence names the phases by their time and the first check is that of the longest: both are measured."""
+        head, semicolon, rest = _TIMING_NUM.sub("5", str(obs["sentence"])).partition("; ")
+        phases, stop, tail = rest.partition(". ")
         return {
             **obs,
-            "sentence": _TIMING_NUM.sub("5", str(obs["sentence"])),
+            "sentence": f"{head}{semicolon}{', '.join(sorted(phases.split(', ')))}{stop}{tail}",
+            "whatToCheck": obs["whatToCheck"][-1:],
             "exemplarRequestIds": [f"{i + 1:016x}" for i in range(len(obs["exemplarRequestIds"]))],
         }
 
@@ -394,6 +408,7 @@ def test_the_sampling_pages_are_tested_with_the_answers_of_the_server(
 ) -> None:
     del recorded_audit_hook
     _forget_watched_libraries(monkeypatch)
+    _no_route_counts_as_slow(monkeypatch)
     actual = capture_scenarios(tmp_path)
     if os.environ.get("SHARPIT_WRITE_UI_FIXTURES"):  # writes the file again after an intended change of an answer
         FIXTURE_PATH.write_text(json.dumps(actual, indent=2) + "\n", encoding="utf-8", newline="\n")

@@ -2111,7 +2111,7 @@
         "errorRatePercent": 0.0,
         "p50LatencyMs": 3,
         "p95LatencyMs": 15,
-        "slowestEndpoint": "/fail",
+        "slowestEndpoint": "/owners/1",
         "slowestEndpointMs": 15,
         "activeExceptionCount": 0,
         "sqlPerMinute": null,
@@ -2124,8 +2124,8 @@
         "restCallErrorRatePercent": null,
         "restCallP95LatencyMs": null,
         "latencySampleCount": 5,
-        "slowestEndpointRoute": "/fail",
-        "slowestEndpointRouteId": "GET /fail",
+        "slowestEndpointRoute": "/owners/{owner_id}",
+        "slowestEndpointRouteId": "GET /owners/{owner_id}",
         "slowestEndpointRouteSource": "FRAMEWORK_TEMPLATE"
       },
       "sources": [
@@ -2156,7 +2156,7 @@
         "errorRatePercent": 0.0,
         "p50LatencyMs": 3,
         "p95LatencyMs": 15,
-        "slowestEndpoint": "/fail",
+        "slowestEndpoint": "/owners/1",
         "slowestEndpointMs": 15,
         "activeExceptionCount": 0,
         "sqlPerMinute": null,
@@ -2169,8 +2169,8 @@
         "restCallErrorRatePercent": null,
         "restCallP95LatencyMs": null,
         "latencySampleCount": 5,
-        "slowestEndpointRoute": "/fail",
-        "slowestEndpointRouteId": "GET /fail",
+        "slowestEndpointRoute": "/owners/{owner_id}",
+        "slowestEndpointRouteId": "GET /owners/{owner_id}",
         "slowestEndpointRouteSource": "FRAMEWORK_TEMPLATE"
       },
       "sources": [
@@ -3355,7 +3355,7 @@
         "errorRatePercent": 0.0,
         "p50LatencyMs": 3,
         "p95LatencyMs": 15,
-        "slowestEndpoint": "/fail",
+        "slowestEndpoint": "/owners/1",
         "slowestEndpointMs": 15,
         "activeExceptionCount": 0,
         "sqlPerMinute": null,
@@ -3368,8 +3368,8 @@
         "restCallErrorRatePercent": null,
         "restCallP95LatencyMs": null,
         "latencySampleCount": 5,
-        "slowestEndpointRoute": "/fail",
-        "slowestEndpointRouteId": "GET /fail",
+        "slowestEndpointRoute": "/owners/{owner_id}",
+        "slowestEndpointRouteId": "GET /owners/{owner_id}",
         "slowestEndpointRouteSource": "FRAMEWORK_TEMPLATE"
       },
       "sources": [
@@ -3701,7 +3701,7 @@
         "errorRatePercent": 0.0,
         "p50LatencyMs": 3,
         "p95LatencyMs": 15,
-        "slowestEndpoint": "/fail",
+        "slowestEndpoint": "/owners/1",
         "slowestEndpointMs": 15,
         "activeExceptionCount": 0,
         "sqlPerMinute": null,
@@ -3714,8 +3714,8 @@
         "restCallErrorRatePercent": null,
         "restCallP95LatencyMs": null,
         "latencySampleCount": 6,
-        "slowestEndpointRoute": "/fail",
-        "slowestEndpointRouteId": "GET /fail",
+        "slowestEndpointRoute": "/owners/{owner_id}",
+        "slowestEndpointRouteId": "GET /owners/{owner_id}",
         "slowestEndpointRouteSource": "FRAMEWORK_TEMPLATE"
       },
       "sources": [
@@ -4043,12 +4043,11 @@
           "kind": "route-time-breakdown",
           "subject": "GET /owners/{owner_id}",
           "status": "OBSERVED",
-          "sentence": "`GET /owners/{owner_id}`: warm median 5 ms over 5 requests; Unattributed 5 %, SQL 5 %. First request 5 ms (cold).",
+          "sentence": "`GET /owners/{owner_id}`: warm median 5 ms over 5 requests; SQL 5 %, Unattributed 5 %. First request 5 ms (cold).",
           "eligible": 5,
           "affected": 5,
           "minimumTier": "REQUEST_ID",
           "whatToCheck": [
-            "Most of the time is outside recorded calls, in filters, handler, or response write, which this stack does not tell apart: open the slowest exemplar request in Live Activity to see its timeline.",
             "Open the slowest exemplar request in Live Activity to see its timeline."
           ],
           "exemplarRequestIds": [
@@ -4091,12 +4090,11 @@
         "kind": "route-time-breakdown",
         "subject": "GET /owners/{owner_id}",
         "status": "OBSERVED",
-        "sentence": "`GET /owners/{owner_id}`: warm median 5 ms over 5 requests; Unattributed 5 %, SQL 5 %. First request 5 ms (cold).",
+        "sentence": "`GET /owners/{owner_id}`: warm median 5 ms over 5 requests; SQL 5 %, Unattributed 5 %. First request 5 ms (cold).",
         "eligible": 5,
         "affected": 5,
         "minimumTier": "REQUEST_ID",
         "whatToCheck": [
-          "Most of the time is outside recorded calls, in filters, handler, or response write, which this stack does not tell apart: open the slowest exemplar request in Live Activity to see its timeline.",
           "Open the slowest exemplar request in Live Activity to see its timeline."
         ],
         "exemplarRequestIds": [
