@@ -294,9 +294,23 @@ describe('a report', () => {
     expect(tabPanel()).toContain('sharpit probe SID 99');
   });
 
+  test('two sources of one masked name are numbered wherever the name is shown or announced', async () => {
+    await open(answers.twins);
+    for (const [index, name] of ['password=****** (1)', 'password=****** (2)'].entries()) {
+      const at = source(index);
+      expect(squeeze(at.querySelector('h2'))).toBe(name);
+      expect(at.getAttribute('aria-label')).toBe(`${name} datasource`);
+      expect(at.querySelector('[role="tablist"]')?.getAttribute('aria-label')).toBe(`${name} sections`);
+      expect(at.querySelector('[role="region"]')?.getAttribute('aria-label')).toBe(`${name} sessions`);
+      expect(squeeze(at.querySelector('caption'))).toContain(`${name} sessions`);
+      expect(squeeze(at.querySelector('label'))).toContain(`retained ${name} sessions`);
+    }
+    const names = [...h.target.querySelectorAll('[aria-label]')].map((el) => el.getAttribute('aria-label')!);
+    expect(names.filter((n) => n.startsWith('password=****** ') && !/^password=\*{6} \([12]\) /.test(n))).toEqual([]);
+  });
+
   test('two sources and sessions of one masked name are all shown', async () => {
     await open(answers.twins);
-    expect(source(1).getAttribute('aria-label')).toBe('password=****** datasource');
     expect(h.target.querySelectorAll('section.source').length).toBe(2);
     press(source(1).querySelectorAll<HTMLElement>('[role="tab"]')[1]!);
     const selected = (index: number) => squeeze(source(index).querySelector('[role="tab"][aria-selected="true"]'));

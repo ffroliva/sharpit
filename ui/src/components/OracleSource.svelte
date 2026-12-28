@@ -10,8 +10,9 @@
   import type { Column, Row } from '../lib/oracleColumns';
   import ObservationTable from './ObservationTable.svelte';
 
-  // Two data sources can share a (masked) name, so ids and the open section go by `index`, never by the name.
-  let { source, index }: { source: Source; index: number } = $props();
+  // Two data sources can share a (masked) name, so ids and the open section go by `index`, never by the name, and
+  // the name that is shown and announced is `label`.
+  let { source, index, label }: { source: Source; index: number; label: string } = $props();
 
   let chosen = $state('sessions');
   let copied = $state<string | null>(null);
@@ -101,8 +102,8 @@
   </dl>
 {/snippet}
 
-<section class="block source" aria-label={`${source.name} datasource`}>
-  <h2 class="mono">{source.name}</h2>
+<section class="block source" aria-label={`${label} datasource`}>
+  <h2 class="mono">{label}</h2>
   <p>
     <span class={['tag', statusClass(sourceStatus(source))]}>{statusLabel(sourceStatus(source))}</span>
     {#if source.racCluster}<span class="tag warn" title="sharpit queries V$ on the connected instance only, never cross-instance GV$.">RAC · single-instance view</span>{/if}
@@ -129,7 +130,7 @@
   {/if}
 
   {#if open}
-    <div role="tablist" class="tabs" aria-label={`${source.name} sections`}>
+    <div role="tablist" class="tabs" aria-label={`${label} sections`}>
       {#each parts as part, at}
         <button
           role="tab" type="button" id={`oracle-${index}-tab-${part.id}`} aria-controls={`oracle-${index}-panel`}
@@ -161,7 +162,7 @@
           </p>
         {/if}
         {#key open.id}
-          <ObservationTable rows={rows(source)} {columns} label={`${source.name} ${open.title.toLowerCase()}`} {empty} />
+          <ObservationTable rows={rows(source)} {columns} label={`${label} ${open.title.toLowerCase()}`} {empty} />
         {/key}
         {#if open.id === 'sessions'}
           <h2>Contending enqueue locks (TX / TM)</h2>
@@ -169,14 +170,14 @@
             Bounded V$LOCK rows where a session holds a blocking lock or waits on a lock request. No V$LOCK self-joins or
             row payloads are queried.
           </p>
-          <ObservationTable rows={source.lockWaits} columns={oracleColumns.lockWaits} label={`${source.name} contending enqueue locks`} {empty} />
+          <ObservationTable rows={source.lockWaits} columns={oracleColumns.lockWaits} label={`${label} contending enqueue locks`} {empty} />
         {:else if open.id === 'storage'}
           <h2>Recent 10-minute undo intervals (V$UNDOSTAT)</h2>
           <p class="sm muted">
             Independent 10-minute buckets showing undo consumption, longest query length, and ORA-01555 snapshot-too-old
             or space errors without touching AWR history.
           </p>
-          <ObservationTable rows={source.undoIntervals} columns={oracleColumns.undoIntervals} label={`${source.name} undo intervals`} {empty} />
+          <ObservationTable rows={source.undoIntervals} columns={oracleColumns.undoIntervals} label={`${label} undo intervals`} {empty} />
         {/if}
       {/if}
     </div>
@@ -191,7 +192,7 @@
   {#if source.capabilities.length}
     <details>
       <summary>Collection capabilities and provenance ({source.capabilities.length})</summary>
-      <ObservationTable rows={source.capabilities} columns={oracleColumns.capabilities} label={`${source.name} capabilities`} />
+      <ObservationTable rows={source.capabilities} columns={oracleColumns.capabilities} label={`${label} capabilities`} />
     </details>
   {/if}
   {#if source.changes.length}

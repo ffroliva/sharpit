@@ -25,3 +25,11 @@ export function scannedWhen(ms: number, now = Date.now()): string {
     ? `today ${time}`
     : at.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 }
+
+/** The name each source of a report is shown under: one that several sources have takes its number, `name (2)`. */
+export function sourceLabels(sources: readonly { name: string }[]): string[] {
+  return sources.map(({ name }, at) => {
+    const number = sources.slice(0, at + 1).filter((source) => source.name === name).length;
+    return number > 1 || sources.slice(at + 1).some((source) => source.name === name) ? `${name} (${number})` : name;
+  });
+}

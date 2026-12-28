@@ -3,7 +3,7 @@
   import OracleSource from '../components/OracleSource.svelte';
   import PanelShell from '../components/PanelShell.svelte';
   import { ApiError, errorText, field, get, post } from '../lib/api';
-  import { scannedWhen } from '../lib/format';
+  import { scannedWhen, sourceLabels } from '../lib/format';
   import { loader } from '../lib/load.svelte';
   import { incompleteReasons, onlyRowLimits, statusClass, statusLabel } from '../lib/oracle';
   import type { Report } from '../lib/oracle';
@@ -24,6 +24,7 @@
   let announced = $state('');
 
   const report = $derived(latest ?? stored.data);
+  const labels = $derived(sourceLabels(report?.dataSources ?? []));
   const limited = $derived(!!report && onlyRowLimits(report));
   const status = $derived(report ? (limited ? 'Limited results' : statusLabel(report.status)) : '');
   const incomplete = $derived(!limited && (report?.status === 'PARTIAL' || report?.status === 'ERROR'));
@@ -92,7 +93,7 @@
             <ul class="sm">{#each report.limitations as reason}<li>{reason}</li>{/each}</ul>
           </details>
         {/if}
-        {#each report.dataSources as source, index}<OracleSource {source} {index} />{/each}
+        {#each report.dataSources as source, index}<OracleSource {source} {index} label={labels[index]!} />{/each}
         {#if report.diagnostics.length}
           <section class="block" aria-label="Read diagnostics">
             <h2>Read diagnostics ({report.diagnostics.length})</h2>
