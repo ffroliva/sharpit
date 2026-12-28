@@ -26,10 +26,19 @@ export function scannedWhen(ms: number, now = Date.now()): string {
     : at.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 }
 
-/** The name each source of a report is shown under: one that several sources have takes its number, `name (2)`. */
+/** The name each source of a report is shown under: one that several sources have takes the next unused number, `name (2)`. */
 export function sourceLabels(sources: readonly { name: string }[]): string[] {
-  return sources.map(({ name }, at) => {
-    const number = sources.slice(0, at + 1).filter((source) => source.name === name).length;
-    return number > 1 || sources.slice(at + 1).some((source) => source.name === name) ? `${name} (${number})` : name;
+  const counts = new Map<string, number>();
+  for (const { name } of sources) counts.set(name, (counts.get(name) ?? 0) + 1);
+  const used = new Set(counts.keys());
+  const next = new Map<string, number>();
+  return sources.map(({ name }) => {
+    if (counts.get(name) === 1) return name;
+    let number = next.get(name) ?? 1;
+    while (used.has(`${name} (${number})`)) number += 1;
+    const label = `${name} (${number})`;
+    used.add(label);
+    next.set(name, number + 1);
+    return label;
   });
 }
