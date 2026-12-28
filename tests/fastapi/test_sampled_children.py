@@ -976,3 +976,122 @@ def test_sampling_warnings_state_that_counts_cover_the_run_since_startup_after_c
     assert len(sampling) == 1
     assert "since the application started" in sampling[0]
     assert "totals are incomplete" not in sampling[0]
+
+
+def _subdir(root: Path, name: str) -> Path:
+    path = root / name
+    path.mkdir()
+    return path
+
+
+def test_activity_report_emits_sampling_state_null_when_off_and_current_state_when_on(tmp_path: Path) -> None:
+    off = World(_subdir(tmp_path, "off"), None)
+    off.client.get("/owners/1")
+    off_report = off.client.get("/sharpit/api/activity").json()
+    assert "sampling" in off_report
+    assert off_report["sampling"] is None
+
+    now = [1_000_000_000]
+    sampler = RequestSampler(SamplingSettings(5, 2, 1), clock=lambda: now[0])
+    world = World(_subdir(tmp_path, "on"), sampler)
+    world.client.get("/owners/1")
+    now[0] += 300_000_000
+    world.client.get("/owners/2")
+    quiet = world.client.get("/sharpit/api/activity").json()
+    assert quiet["sampling"] == {
+        "aboveThreshold": False,
+        "thresholdPerSecond": 5,
+        "sampledRequests": 2,
+        "unsampledRequests": 0,
+    }
+
+    for i in range(12):
+        now[0] += 1_000_000
+        world.client.get(f"/owners/{i + 3}")
+    under_load = world.client.get("/sharpit/api/activity").json()
+    assert under_load["sampling"]["aboveThreshold"] is True
+    assert under_load["sampling"]["thresholdPerSecond"] == 5
+    assert under_load["sampling"]["unsampledRequests"] > 0
+    assert under_load["sampling"] == world.client.get("/sharpit/api/activity?source=buffers").json()["sampling"]
+
+    now[0] += 2_000_000_000  # idle past the rolling second
+    fell = world.client.get("/sharpit/api/activity").json()
+    assert fell["sampling"]["aboveThreshold"] is False
+    assert fell["sampling"]["unsampledRequests"] == under_load["sampling"]["unsampledRequests"]
+
+
+def test_request_profile_emits_children_sampled_for_sampled_rescued_left_out_and_evicted(tmp_path: Path) -> None:
+    world = World(
+        tmp_path,
+        Fixed(True),
+        http_exchanges_expose_request_id_header=True,
+        http_exchanges_max_exchanges=3,
+    )
+    evicted_id = world.client.get("/vets").headers["x-sharpit-request-id"]
+    sampled_id = world.client.get("/owners/1").headers["x-sharpit-request-id"]
+    world.journal.sampler = Fixed(False)
+    world.client.get("/owners/999")
+    rescued_id = world.events("http")[-1]["requestId"]
+    left_out_id = world.client.get("/vets").headers["x-sharpit-request-id"]
+    world.journal.sampler = Fixed(True)
+    world.client.get("/vets")  # evicts evicted_id from max_exchanges=3 buffer
+
+    sampled = world.client.get(f"/sharpit/api/activity/request/{sampled_id}").json()
+    rescued = world.client.get(f"/sharpit/api/activity/request/{rescued_id}").json()
+    left_out = world.client.get(f"/sharpit/api/activity/request/{left_out_id}").json()
+    evicted = world.client.get(f"/sharpit/api/activity/request/{evicted_id}").json()
+
+    assert "childrenSampled" in sampled
+    assert sampled["childrenSampled"] is True
+    assert rescued["available"] is True
+    assert rescued["childrenSampled"] is False
+    assert left_out["available"] is False
+    assert left_out["childrenSampled"] is False
+    assert evicted["available"] is False
+    assert "childrenSampled" in evicted
+    assert evicted["childrenSampled"] is None
+
+
+def test_side_effects_reports_emit_nullable_requests_not_sampled(
+    tmp_path: Path, recorded_audit_hook: list[Any]
+) -> None:
+    no_agent = World(_subdir(tmp_path, "no-agent"), None)
+    no_agent_summary = no_agent.client.get("/sharpit/api/side-effects").json()
+    no_agent_sensor = no_agent.client.get("/sharpit/api/side-effects/sensor?sensor=security-sinks").json()
+    assert "requestsNotSampled" in no_agent_summary
+    assert no_agent_summary["requestsNotSampled"] is None
+    assert "requestsNotSampled" in no_agent_sensor
+    assert no_agent_sensor["requestsNotSampled"] is None
+
+    off = World(_subdir(tmp_path, "off"), None, **SINKS)
+    off.hooks = recorded_audit_hook
+    off.client.get("/text", params={"q": VALUE})
+    assert off.client.get("/sharpit/api/side-effects").json().get("requestsNotSampled") == 0
+    assert (
+        off.client.get("/sharpit/api/side-effects/sensor?sensor=security-sinks").json().get("requestsNotSampled") == 0
+    )
+
+    loaded = World(_subdir(tmp_path, "loaded"), Fixed(False), **SINKS)
+    loaded.hooks = recorded_audit_hook
+    loaded.client.get("/text", params={"q": VALUE})
+    loaded.client.get("/text", params={"q": VALUE})
+    loaded_sensor = loaded.client.get("/sharpit/api/side-effects/sensor?sensor=security-sinks").json()
+    assert loaded.client.get("/sharpit/api/side-effects").json().get("requestsNotSampled") == 2
+    assert loaded_sensor.get("requestsNotSampled") == 2
+
+    sensors = loaded.handle.context.capture.sensors
+    assert sensors is not None
+    sensors.switch("security-sinks", False)
+    sensors.switch("security-sinks", True)
+    interrupted_summary = loaded.client.get("/sharpit/api/side-effects").json()
+    interrupted_sensor = loaded.client.get("/sharpit/api/side-effects/sensor?sensor=security-sinks").json()
+    assert "requestsNotSampled" in interrupted_summary
+    assert interrupted_summary["requestsNotSampled"] is None
+    assert "requestsNotSampled" in interrupted_sensor
+    assert interrupted_sensor["requestsNotSampled"] is None
+
+    no_matcher = World(_subdir(tmp_path, "no-matcher"), Fixed(False), agent_sensors=("files",))
+    no_matcher.client.get("/owners/1")
+    no_matcher_summary = no_matcher.client.get("/sharpit/api/side-effects").json()
+    assert "requestsNotSampled" in no_matcher_summary
+    assert no_matcher_summary["requestsNotSampled"] is None

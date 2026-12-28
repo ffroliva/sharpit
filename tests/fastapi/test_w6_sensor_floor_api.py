@@ -49,8 +49,12 @@ READS = [
     ("/side-effects", "side-effects/captured.json", SIDE_EFFECTS),
 ]
 
-# keys BootUI 2.8.0 added to these reads (CodePathsReport, CodePathsRouteTreeReport): null when unavailable
-ADDED_2_8_0 = {"code-paths/captured.json": ["baseline"], "code-paths/route.captured.json": ["baseline", "routeDiff"]}
+# keys added past the 2.3.0 goldens (CodePathsReport, CodePathsRouteTreeReport, SideEffectsReport)
+ADDED_2_8_0 = {
+    "code-paths/captured.json": ["baseline"],
+    "code-paths/route.captured.json": ["baseline", "routeDiff"],
+    "side-effects/captured.json": ["requestsNotSampled"],
+}
 
 
 @pytest.fixture(scope="module")
@@ -146,7 +150,16 @@ def test_side_effects_sensor_answers_its_shape(client: TestClient) -> None:
     resp = client.get(f"{API}/side-effects/sensor?sensor=processes")
     assert resp.status_code == 200
     body = resp.json()
-    assert list(body) == ["available", "unavailableReason", "sensor", "rows", "page", "limitations"]
+    assert list(body) == [
+        "available",
+        "unavailableReason",
+        "sensor",
+        "rows",
+        "page",
+        "limitations",
+        "requestsNotSampled",
+    ]
+    assert body["requestsNotSampled"] is None
     assert body["sensor"]["id"] == "processes"
     assert body["sensor"]["state"] == "unavailable"
     assert body["rows"] == []

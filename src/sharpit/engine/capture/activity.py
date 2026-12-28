@@ -47,11 +47,12 @@ REPORT_KEYS = (
     "pageInfo",
     "persistenceOption",
     "origins",
+    "sampling",
 )
 PROFILE_KEYS = (
     "available", "unavailableReason", "request", "sql", "sqlGroups", "sqlCorrelationApproximate", "exceptions",
     "security", "trace", "timing", "notes", "restCalls", "cacheAccesses", "sections", "correlationTiers",
-    "approximate",
+    "approximate", "childrenSampled",
 )  # fmt: skip
 EVICTED = "Request is no longer in the buffer"
 LEFT_OUT_PROFILE = "Request was not recorded because adaptive sampling left it out"
@@ -397,6 +398,19 @@ def activity_report(
     return _buffer_report(ctx, type, severity, since, limit, q, notes)
 
 
+def _sampling_status(journal: RuntimeJournal | None) -> dict[str, int | bool] | None:
+    """Current adaptive sampling state for the Live Activity feed, or ``None`` when sampling is off."""
+    sampler = None if journal is None else journal.sampler
+    if sampler is None:
+        return None
+    return {
+        "aboveThreshold": sampler.currently_above_threshold,
+        "thresholdPerSecond": sampler.settings.threshold_per_second,
+        "sampledRequests": sampler.sampled,
+        "unsampledRequests": sampler.unsampled,
+    }
+
+
 def _journal_report(
     ctx: SharpitContext, journal: RuntimeJournal, query: FeedFilter, limit: int | None, window_warning: bool
 ) -> dict[str, Any] | None:
@@ -420,6 +434,7 @@ def _journal_report(
         "pageInfo": None,
         "persistenceOption": None,
         "origins": [],
+        "sampling": _sampling_status(journal),
     }
 
 
@@ -474,18 +489,24 @@ def _buffer_report(
         "pageInfo": None,
         "persistenceOption": None,
         "origins": [],
+        "sampling": _sampling_status(ctx.capture.journal),
     }
 
 
-def _unavailable_profile(reason: str) -> dict[str, Any]:
+def _unavailable_profile(reason: str, *, children_sampled: bool | None = None) -> dict[str, Any]:
     """``RequestProfileDto.unavailable``."""
     profile: dict[str, Any] = dict.fromkeys(PROFILE_KEYS)
     profile.update(
         available=False, unavailableReason=reason, sql=[], sqlGroups=[], sqlCorrelationApproximate=False,
         exceptions=[], security=[], notes=[], restCalls=[], cacheAccesses=[], sections=[], correlationTiers=[],
-        approximate=False,
+        approximate=False, childrenSampled=children_sampled,
     )  # fmt: skip
     return profile
+
+
+def _children_sampled(row: dict[str, Any]) -> bool | None:
+    raw = row.get("childrenSampled")
+    return raw if isinstance(raw, bool) else None
 
 
 def request_profile(ctx: SharpitContext, request_id: str) -> dict[str, Any]:
@@ -495,8 +516,8 @@ def request_profile(ctx: SharpitContext, request_id: str) -> dict[str, Any]:
     if row is None:
         journal = ctx.capture.journal
         if "requests" in found and journal is not None and journal.was_unsampled(request_id):
-            return _unavailable_profile(LEFT_OUT_PROFILE)
-        return _unavailable_profile(EVICTED)
+            return _unavailable_profile(LEFT_OUT_PROFILE, children_sampled=False)
+        return _unavailable_profile(EVICTED, children_sampled=None)
     request = {k: row[k] for k in EXCHANGE_KEYS}
     if not ctx.settings.panels["http-exchanges"].enabled:  # the headers belong to that panel (spec §7.4)
         request.update(requestHeaders=[], responseHeaders=[])
@@ -504,7 +525,8 @@ def request_profile(ctx: SharpitContext, request_id: str) -> dict[str, Any]:
     approximate = any(s["timestamp"] > row["endNs"] for s in statements)
     sql_ms = sum(s["durationMillis"] for s in statements)
     total = row["durationMs"]
-    sampled = row.get("childrenSampled") is not False
+    children_sampled = _children_sampled(row)
+    sampled = children_sampled is not False
     share = round(10000 * sql_ms / total) / 100 if sampled and total > 0 else None
     notes = [*([] if sampled else [NOT_SAMPLED_NOTE]), *([APPROXIMATE] if approximate else [])]
     return {
@@ -529,6 +551,7 @@ def request_profile(ctx: SharpitContext, request_id: str) -> dict[str, Any]:
         "sections": [],
         "correlationTiers": [],
         "approximate": approximate,
+        "childrenSampled": children_sampled,
     }
 
 

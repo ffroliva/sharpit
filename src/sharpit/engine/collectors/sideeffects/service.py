@@ -153,6 +153,7 @@ class SideEffectsService:
         sensors = [
             self.report_sensor(sensor_id, (sensor_id, group, label)) for sensor_id, group, label in SIDE_EFFECT_SENSORS
         ]
+        holder = self._holder()
         return {
             "available": True,
             "unavailableReason": None,
@@ -161,10 +162,11 @@ class SideEffectsService:
                 folded=store.folded(),
                 cleared=store.clears() > 0,
                 unconfirmed=store.unconfirmed(),
-                holder=self._holder(),
+                holder=holder,
                 checks=self.capture.sensors.check_groups(),
                 routes_hidden=self._routes_hidden(),
             ),
+            "requestsNotSampled": self._requests_not_sampled(holder),
         }
 
     def sensor(self, sensor_id: str | None, offset: int | None, limit: int | None) -> dict[str, Any]:
@@ -191,6 +193,7 @@ class SideEffectsService:
             start = offset or 0
             selected = rows[start : start + size]
             summary = self.report_sensor(sensor[0], sensor)
+            holder = self._holder()
             return {
                 "available": True,
                 "unavailableReason": None,
@@ -208,10 +211,11 @@ class SideEffectsService:
                     folded=store.folded(),
                     cleared=store.clears() > 0,
                     unconfirmed=store.unconfirmed(),
-                    holder=self._holder(),
+                    holder=holder,
                     checks=self.capture.sensors.check_groups(),
                     routes_hidden=self._routes_hidden(),
                 ),
+                "requestsNotSampled": self._requests_not_sampled(holder),
             }
 
     def report_sensor(self, wanted: str, item: tuple[str, str, str]) -> dict[str, Any]:
@@ -271,6 +275,19 @@ class SideEffectsService:
         if status is None or not (lane.is_on("security-sinks") or lane.interrupted or any(status.values())):
             return None
         return {**status, "dropped": lane.rows.dropped("security-sinks")}
+
+    def _requests_not_sampled(self, holder: Mapping[str, int] | None) -> int | None:
+        """Requests skipped in part by adaptive sampling, or ``None`` when not measured or interrupted."""
+        journal = getattr(self.capture, "journal", None)
+        sampler = getattr(journal, "sampler", None)
+        if sampler is None:
+            return 0
+        if holder is None:
+            return 0 if sampler.unsampled == 0 else None
+        if self.capture.sensors.interrupted:
+            return None
+        raw = holder.get("requestsNotSampled")
+        return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0 else None
 
     def limitations(
         self,
