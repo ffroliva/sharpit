@@ -183,7 +183,7 @@ class HttpFacts:
             for (m, r, s, p), c in self.exchanges.items()
         }
         incomplete = {(names.get(m, m), names.get(r, r)) for m, r in self.incomplete}
-        return replace(self, exchanges=exchanges, incomplete=incomplete)
+        return replace(self, exchanges=exchanges, incomplete=incomplete)  # NOSONAR - a listed copy drops new fields
 
     def to_json(self) -> dict[str, Any]:
         return {

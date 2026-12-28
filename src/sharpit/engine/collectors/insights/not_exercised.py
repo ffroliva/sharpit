@@ -25,6 +25,22 @@ CLEARED = (
 )
 
 
+def _read_declared(declared: Callable[[], Sequence[RouteInfo] | None]) -> Sequence[RouteInfo] | None:
+    try:
+        return declared()
+    except Exception:  # noqa: BLE001 - an inventory failure must never crash the host
+        return None
+
+
+def _note_unsupported(routes: Sequence[RouteInfo], limitations: list[str]) -> None:
+    unsupported = sum(application_route(r) and not r.exercise_supported for r in routes)
+    if unsupported:
+        noun = "route is" if unsupported == 1 else "routes are"
+        limitations.append(
+            f"{unsupported} declared HTTP {noun} left out because its captured route template is not available."
+        )
+
+
 def list_for(
     snapshot: Snapshot,
     declared: Callable[[], Sequence[RouteInfo] | None],
@@ -45,19 +61,11 @@ def list_for(
     if reason := _uncounted(snapshot, totals):
         limitations.append(reason)
         return []
-    try:
-        routes = declared()
-    except Exception:  # noqa: BLE001 - an inventory failure must never crash the host
-        routes = None
+    routes = _read_declared(declared)
     if routes is None:
         limitations.append(INVENTORY_UNAVAILABLE)
         return []
-    unsupported = sum(application_route(r) and not r.exercise_supported for r in routes)
-    if unsupported:
-        noun = "route is" if unsupported == 1 else "routes are"
-        limitations.append(
-            f"{unsupported} declared HTTP {noun} left out because its captured route template is not available."
-        )
+    _note_unsupported(routes, limitations)
     if any(_unmatched_declared(r, routes) for r in snapshot.records.get("http", ())):
         limitations.append(
             "Some completed HTTP requests have no captured route template, so declared routes "

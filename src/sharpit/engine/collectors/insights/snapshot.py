@@ -22,7 +22,9 @@ from sharpit.engine.sqla.leases import OpenConnections, Pools
 from sharpit.settings_registry import JOURNAL_SOURCES
 
 if TYPE_CHECKING:
+    from sharpit.engine.collectors.insights.orm_totals import OrmTotals
     from sharpit.engine.collectors.insights.requests import Request, RequestIndex
+    from sharpit.engine.collectors.insights.transaction_windows import TransactionWindows
 
 # W7 A2 (#134), W5a P-http, P-sql, P-exception, W7 E, P-log, P-connection, L3.9 P-transaction, the ORM session events
 PRODUCED_SOURCES: frozenset[str] = frozenset(
@@ -91,6 +93,20 @@ class Snapshot:
         from sharpit.engine.collectors.insights.requests import RequestIndex  # noqa: PLC0415 - requests imports this
 
         return RequestIndex(self.records.get("http", ()), self.loss_horizon)
+
+    @cached_property
+    def orm_totals(self) -> dict[str, OrmTotals]:
+        """Each request's ORM session totals by request id, summed once however many kinds read them."""
+        from sharpit.engine.collectors.insights.orm_totals import totals_by_request  # noqa: PLC0415 - as above
+
+        return totals_by_request(self)
+
+    @cached_property
+    def transaction_windows(self) -> dict[str, TransactionWindows]:
+        """The transactions of each request that has one, by request id, placed once however many kinds read them."""
+        from sharpit.engine.collectors.insights.transaction_windows import windows_by_request  # noqa: PLC0415 - as above
+
+        return windows_by_request(self)
 
     @property
     def requests(self) -> tuple[Request, ...]:

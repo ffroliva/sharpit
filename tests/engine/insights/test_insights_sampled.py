@@ -324,6 +324,37 @@ def _worked_after_its_response(run: Sampled, _: int) -> None:
     run.journal.offer(http_event(info, [], MS, 200, ITEMS))
 
 
+def _orm_work() -> Row:
+    return {
+        "source": "orm", "persistenceUnit": None, "statementsIncomplete": False, "statements": 4,
+        "statementNanos": 20 * MS, "connectionAcquisitions": 3, "maxPoolAcquisitions": 3, "acquisitionNanos": None,
+        "flushes": 1, "commitFlushes": 0, "flushNanos": 150 * MS, "partialFlushes": 3, "partialFlushNanos": 10 * MS,
+        "unknownFlushes": 0, "unknownFlushNanos": 0, "dirtyEntities": 600, "entitiesInContext": 600,
+        "entitiesLowerBound": True, "flushTimeline": [],
+    }  # fmt: skip
+
+
+def _readonly_tx(run: Sampled, _: int) -> None:
+    tx: Row = {
+        "source": "transaction", "rolledBack": False, "nested": False, "savepoint": False, "startNanos": 0,
+        "durationNanos": 20 * MS, "readOnly": False, "rollbackOnly": False, "failureClass": None, "begun": True,
+        "boundaryKnown": True, "ormSession": True, "thread": "t",
+    }  # fmt: skip
+    orm_clean: Row = {
+        "source": "orm", "persistenceUnit": None, "statementsIncomplete": False, "statements": 1,
+        "statementNanos": 5 * MS, "connectionAcquisitions": 1, "maxPoolAcquisitions": 1, "acquisitionNanos": None,
+        "flushes": 0, "commitFlushes": 0, "flushNanos": 0, "partialFlushes": 0, "partialFlushNanos": 0,
+        "unknownFlushes": 0, "unknownFlushNanos": 0, "dirtyEntities": 0, "entitiesInContext": 2,
+        "entitiesLowerBound": True, "wrote": False, "flushTimeline": [],
+    }  # fmt: skip
+    select: Row = {
+        "source": "sql", "sql": "select id from items where owner = ?", "callSite": "app.py:1", "dataSource": "db",
+        "failed": False, "provenance": "EXECUTION", "durationNanos": 5 * MS, "completedNanos": 10 * MS, "thread": "t",
+        "textPartial": False,
+    }  # fmt: skip
+    run.request(f"GET {ITEMS}", tx, select, orm_clean)
+
+
 # one of ten sampled requests of a route, which together make the kind answer
 REQUEST_OF: dict[str, Callable[[Sampled, int], object]] = {
     "route-time-breakdown": lambda run, n: run.request(f"GET {ITEMS}", spent("sql", n * 40, 28)),
@@ -338,6 +369,11 @@ REQUEST_OF: dict[str, Callable[[Sampled, int], object]] = {
         f"POST {ITEMS}", {**_write(1), "dataSource": "one"}, {**_write(3), "dataSource": "two"}
     ),
     "unbatched-write-loop": lambda run, _: run.request(f"POST {ITEMS}", *(_write(at) for at in range(12))),
+    "orm-auto-flush": lambda run, _: run.request(f"POST {ITEMS}", _orm_work()),
+    "large-persistence-context": lambda run, _: run.request(f"POST {ITEMS}", _orm_work()),
+    "slow-flush": lambda run, _: run.request(f"POST {ITEMS}", _orm_work()),
+    "connection-reacquisition": lambda run, _: run.request(f"POST {ITEMS}", _orm_work()),
+    "readonly-candidate-transaction": _readonly_tx,
     "large-result-set": lambda run, _: run.request(f"GET {ITEMS}", _read(1, 900)),
     "event-loop-blocking": lambda run, _: run.request(f"GET {ITEMS}", {**_read(1), "onEventLoop": True}),
     "ai-usage-by-route": lambda run, _: run.request(f"GET {ITEMS}", _model_call()),
@@ -365,7 +401,19 @@ def _answer(kind: str, unsampled: int) -> tuple[Row, list[Row]]:
     """The check and the rows of ``kind`` over ten sampled requests, each followed by its share of ``unsampled``: most
     are only counted, one in three was kept with the work of it that failed or was slow."""
     run = Sampled(QUIET)
-    route = "POST" if kind in {"split-transaction-writes", "unbatched-write-loop"} else "GET"
+    route = (
+        "POST"
+        if kind
+        in {
+            "split-transaction-writes",
+            "unbatched-write-loop",
+            "orm-auto-flush",
+            "large-persistence-context",
+            "slow-flush",
+            "connection-reacquisition",
+        }
+        else "GET"
+    )
     for n in range(10):
         REQUEST_OF[kind](run, n)
         for left_out in range(unsampled // 10):

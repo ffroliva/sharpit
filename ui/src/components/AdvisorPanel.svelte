@@ -3,11 +3,11 @@
 </script>
 
 <script lang="ts">
-  import type { Snippet } from 'svelte';
+  import { tick, type Snippet } from 'svelte';
   import { ApiError, errorText, field } from '../lib/api';
   import { matchesAdvisorRule } from '../lib/advisor';
   import { panelActionReason } from '../lib/panelState';
-  import { advisorAssessment, scoreBandTone } from '../lib/score';
+  import { advisorAssessment, dependencyEvidenceComplete, scoreBandTone } from '../lib/score';
   import { focusRegion, scrollable } from '../lib/scrollable';
   import type { AdvisorReport, AdvisorRule, Panel, ViolationsPage } from '../lib/types';
   import { advisorFindingsMarkdown, type ExportEntry } from '../lib/advisorExport';
@@ -20,7 +20,7 @@
    */
   let {
     title, panel = null, report, loadError = null, onScan, onDismiss, onRestore, onDismissFinding, loadViolations,
-    scanDisabledReason = null, vulnerabilities = false, loadDismissed, scanLabel, status, onretry, children, before, after,
+    scanDisabledReason = null, scanReady = true, vulnerabilities = false, loadDismissed, scanLabel, status, onretry, children, before, after,
   }: {
     title: string;
     panel?: Panel | Partial<Panel> | null;
@@ -38,6 +38,8 @@
     loadDismissed?: () => Promise<string[]>;
     /** Disables Scan only (e.g. scanning switched off by configuration). */
     scanDisabledReason?: string | null;
+    /** False while the page does not yet show what a scan does: Scan stays disabled, without a reason of its own. */
+    scanReady?: boolean;
     onretry?: () => void | Promise<unknown>;
     vulnerabilities?: boolean;
     scanLabel?: (phase: Phase) => string;
@@ -56,6 +58,7 @@
   let retrying = $state(false);
   let search = $state('');
   let severity = $state('');
+  let scanButton = $state<HTMLButtonElement>();
   const uid = $props.id();
 
   async function retry(event: MouseEvent) {
@@ -85,6 +88,13 @@
   );
   const scanBlocked = $derived(why ?? scanDisabledReason);
   const assessment = $derived(report ? advisorAssessment(report, { vulnerabilities }) : null);
+  const incomplete = $derived(
+    vulnerabilities && !!report?.evidence && !dependencyEvidenceComplete(report) && (assessment?.incomplete || assessment?.score != null));
+  // the green of a full score means "scan clean" (DESIGN.md), which an incomplete dependency scan cannot say
+  const scoreTone = $derived.by(() => {
+    const band = scoreBandTone(assessment?.score);
+    return incomplete && band === 'ok' ? 'warn' : band;
+  });
   const allRules = $derived(report?.results ?? []);
   const activeRules = $derived(allRules.filter((r) => !r.dismissed));
   const dismissedRules = $derived(allRules.filter((r) => r.dismissed));
@@ -96,8 +106,10 @@
     scanLabel?.(phase) ?? (phase === 'scanning' ? 'Scanning…' : phase === 'results' || phase === 'failed' ? 'Scan again' : 'Scan'),
   );
 
-  async function scan() {
-    if (scanning || scanBlocked) return;
+  async function scan(event: MouseEvent) {
+    // the second click of a double click must not confirm a text that the first one brought to the page
+    if (event.detail > 1 || scanning || scanBlocked || !scanReady) return;
+    const focused = document.activeElement === scanButton;
     scanning = true;
     closeViolations(); // the open rule's rows belong to the old scan
     preview = null;
@@ -110,6 +122,9 @@
       else scanError = errorText(e);
     } finally {
       scanning = false;
+      await tick();
+      // a browser drops the focus of a button that is disabled; it goes back unless the user moved on
+      if (focused && document.activeElement === document.body) scanButton?.focus();
     }
   }
 
@@ -245,9 +260,10 @@
 <div class="panel" data-phase={phase}>
   <header class="panel-head">
     <h1>{title}</h1>
-    <span class="grow muted" aria-live="polite">{@render status?.(phase)}</span>
+    <!-- the Dependencies page announces its scans itself, once -->
+    <span class="grow muted" aria-live={vulnerabilities ? undefined : 'polite'}>{@render status?.(phase)}</span>
     {#if busy}<span class="warn" role="status">{busy}</span>{/if}
-    <button class="primary" onclick={scan} disabled={scanning || !!scanBlocked} aria-busy={scanning}>{label}</button>
+    <button class="primary" bind:this={scanButton} onclick={scan} disabled={scanning || !!scanBlocked || !scanReady} aria-busy={scanning}>{label}</button>
   </header>
 
   <div class="panel-body" use:scrollable role="region" aria-label={title}>
@@ -266,7 +282,7 @@
         </div>
       {:else if phase === 'results' && report && assessment}
         <section class="block score" aria-label="Score">
-          <svg viewBox="0 0 36 36" aria-hidden="true" class={scoreBandTone(assessment.score)}>
+          <svg viewBox="0 0 36 36" aria-hidden="true" class={scoreTone}>
             <circle cx="18" cy="18" r="15.5" pathLength="100" class="track" />
             {#if assessment.score !== null}
               <circle cx="18" cy="18" r="15.5" pathLength="100" class="arc" stroke-dasharray="{assessment.score} 100" />
@@ -277,7 +293,9 @@
               <strong class="value" data-score={assessment.score ?? ''}>{assessment.score ?? '—'}</strong>
               <span class="muted">{assessment.score === null ? assessment.label : 'of 100'}</span>
             </p>
-            {#if assessment.reason}<p class="sm muted">{assessment.reason}</p>{/if}
+            {#if incomplete || assessment.reason}
+              <p class="sm muted">{incomplete ? 'The evidence of this scan is incomplete; see below.' : assessment.reason}</p>
+            {/if}
             <p class="counts">
               {#each report.severityCounts as c (c.severity)}
                 <span class="tag {c.count ? tone(c.severity) : 'muted'}">{c.severity} {c.count}</span>

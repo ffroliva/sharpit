@@ -68,10 +68,7 @@ def test_a_distribution_that_cannot_be_read_is_counted_and_the_others_are_listed
         def metadata(self) -> dict[str, str]:
             raise error
 
-    try:
-        read = read_inventory(lambda: [Unreadable(), FakeDist("jinja2", "3.1.2", None)])  # type: ignore[list-item]
-    except type(error):
-        pytest.fail("one unreadable distribution ended the inventory")
+    read = read_inventory(lambda: [Unreadable(), FakeDist("jinja2", "3.1.2", None)])  # type: ignore[list-item]
     assert read.unreadable == 1
     assert read.packages == [Package("jinja2", "3.1.2", None)]
 

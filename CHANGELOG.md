@@ -7,6 +7,25 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The `readonly-candidate-transaction` Runtime Insights check, ported from BootUI 2.8.0 and adapted for SQLAlchemy
+  2.0, reports routes whose committed read-write ORM transactions changed no entity and issued no write. Implicit
+  rollbacks from closing a read session without committing are ignored, and so are transactions that no ORM session
+  committed. A statement counts as a read only when each part of its recorded text is known to read: other function
+  calls, `SELECT ... FOR UPDATE`, comments, quoted names, shortened statements, and incomplete ORM sessions cannot be
+  judged and are never candidates. Advice recommends omitting `session.commit()` for reads and using
+  `execution_options(postgresql_readonly=True)` on PostgreSQL only.
+- The `connection-reacquisition` Runtime Insights check, ported from BootUI 2.8.0 and adapted for SQLAlchemy 2.0,
+  reports routes whose ORM session re-acquires a connection from the same engine (excluding multi-engine
+  `Session(binds=...)` transactions via the new `maxPoolAcquisitions` field on `orm` events), exempts two borrows
+  known to be cheap around an outbound call, keeps the two-borrow `commit()` then `refresh(obj)` pattern unlisted by
+  default, and suggests `flush()`, `refresh()`, then `commit()` together with `expire_on_commit=False`, with a warning
+  about stale values.
+- Three ORM Runtime Insights checks (`slow-flush`, `orm-auto-flush`, `large-persistence-context`) and the `ORM
+  flushes` phase of `route-time-breakdown`, ported from BootUI 2.8.0 and adapted for SQLAlchemy 2.0
+  (`session.no_autoflush`, `session.execute(insert(Model), rows)`, `execution_options(yield_per=...)`,
+  `session.expunge_all()`, and column selection). Weak-identity-map entity counts are shown as lower bounds (`at least
+  N`, true for each request counted), incomplete ORM timings and unknown-origin flushes are reported as unknown or
+  uncounted rather than zero, and routes without recorded ORM sessions report `NOT_APPLICABLE`.
 - The runtime journal records the `orm` source: one event for each SQLAlchemy ORM session of a request, with its
   statements, connection acquisitions, flushes (automatic, explicit, and at a commit), flush time without the statements,
   and the largest number of entities seen in its identity map, which is a lower bound. Entities, parameters and
@@ -273,6 +292,21 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The Dependencies page named OSV.dev whatever `SHARPIT_VULNERABILITIES_PROVIDER` was set to. It now names the scanner of
+  the report, shows the server's message and the limitations of every result, and says that a package has no findings only
+  when the evidence of the scan is complete. Before a scan that uploads to Dependency-Track it names the server, the
+  project (by name and version, or by UUID when one is configured), and says that the upload replaces the component list;
+  the server's present text stays on the page for as long as a scan can be started from it. A press of Scan first reads
+  the report again: when the scanner or that text has changed, the page shows the new text and scans only after another
+  press, and without an answer it does not scan. A restart in the moment between that read and the scan is not noticed.
+  After a failed scan the previous result stays with its scanner and its time. A running scan shows the elapsed time;
+  when another page or client started it, its result appears without a reload.
+- After a complete scan whose findings are all dismissed, or triaged as not affected, false positive or accepted risk, the
+  Dependencies page says "No open vulnerabilities", no longer "No known vulnerabilities". Its score is green only when
+  the evidence of the scan is complete.
+- The Scan button of every advisor page gets the keyboard focus back when the scan ends.
+- When an upload to Dependency-Track is refused or the server cannot be reached, the message also names the server and the
+  project and says that an upload replaces the component list.
 - A vulnerability scan is `PARTIAL`, with incomplete coverage, when an installed distribution has no readable name or
   version, for every provider. The message, also before the first scan, says how many there are. Such a distribution was
   left out without a word, or its error ended the scan.

@@ -443,7 +443,8 @@ def _with_unreadable(scan: _Scan) -> _Scan:
         return scan
     missing = f"{_unreadable_text(scan)} and {'is' if scan.unreadable == 1 else 'are'} missing"
     status = "PARTIAL" if scan.status == "SCANNED" else scan.status
-    return replace(scan, status=status, message=f"{scan.message} {missing} from this inventory.")
+    message = f"{scan.message} {missing} from this inventory."
+    return replace(scan, status=status, message=message)  # NOSONAR - a listed copy drops new fields
 
 
 def _render(scan: _Scan, dismissed: set[str], triage: dict[str, VulnerabilityTriage] | None = None) -> dict[str, Any]:

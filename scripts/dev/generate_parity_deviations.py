@@ -140,6 +140,7 @@ FRAGMENTS_0_13_0 = [
     ("not-exercised", "0.13.0-not-exercised.tsv"),
     ("oracle", "0.13.0-oracle.tsv"),
     ("orm-session", "0.13.0-orm-session.tsv"),
+    ("orm-insights", "0.13.0-orm-insights.tsv"),
     ("work-after-response", "0.13.0-work-after-response.tsv"),
     ("secret-output", "0.13.0-secret-output.tsv"),
     ("event-loop-blocking", "0.13.0-event-loop-blocking.tsv"),

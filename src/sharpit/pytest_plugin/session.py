@@ -92,6 +92,15 @@ def _phase_leaks(item: Any, test: Any, report: Any, canaries: Any) -> list[tuple
     return found if call else found or None
 
 
+def _apply_gate_failures(state: Any, test: Any, report_obj: Any, messages: list[str]) -> None:
+    if not messages:
+        return
+    report_obj.longrepr = f"{report_obj.longrepr}\n" if report_obj.failed else ""
+    report_obj.longrepr = f"{report_obj.longrepr}{secret_output.shown(state, '\n'.join(messages))}"
+    report_obj.outcome = "failed"
+    test.outcome = "failed" if report_obj.when == "call" else "error"
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item: Any, call: Any) -> Any:
     from sharpit import pytest_plugin
@@ -146,11 +155,7 @@ def pytest_runtest_makereport(item: Any, call: Any) -> Any:
             and plugin.gates.fails(finding.to_dto())
             and not state.options.report_only
         ]
-        if messages:
-            report_obj.longrepr = f"{report_obj.longrepr}\n" if report_obj.failed else ""
-            report_obj.longrepr = f"{report_obj.longrepr}{secret_output.shown(state, '\n'.join(messages))}"
-            report_obj.outcome = "failed"
-            test.outcome = "failed" if report_obj.when == "call" else "error"
+        _apply_gate_failures(state, test, report_obj, messages)
     except Exception as exc:  # noqa: BLE001
         plugin._record_hook_failure(state.sink, exc)
 

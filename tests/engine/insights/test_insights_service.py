@@ -367,6 +367,25 @@ def test_finding_text_is_masked_in_the_report() -> None:
     assert "hunter2hunter2" not in json.dumps(report)
 
 
+def test_only_the_constant_texts_of_a_kind_are_masked_once_and_host_text_each_time() -> None:
+    class Advising(FakeKind):
+        constant_texts = frozenset({"fixed advice"})
+
+    advice = ["fixed advice", "see host text"]
+    findings = [Finding(key, key, True, "a sentence", 1, 1, advice, [], [], [], []) for key in ("a", "b")]
+    journal = _journal()
+    journal.offer(AI)
+    service = InsightsService(journal, [Advising(evaluate=lambda _s: Evaluation(1, findings))])
+    masked: list[str] = []
+    service._mask = lambda text: masked.append(text) or f"masked {text}"
+
+    rows = service.report()["observations"]
+
+    assert [row["whatToCheck"] for row in rows] == [["masked fixed advice", "masked see host text"]] * 2
+    assert masked.count("fixed advice") == 1
+    assert masked.count("see host text") == 2
+
+
 def test_a_kind_that_raises_logs_only_its_id(caplog: pytest.LogCaptureFixture) -> None:
     def boom(_snapshot: object) -> Evaluation:
         raise RuntimeError("secret detail")

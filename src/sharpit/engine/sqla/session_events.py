@@ -181,7 +181,7 @@ def after_begin(session: Any, transaction: Any, connection: Any) -> None:
         meter = _meter(state)
         # a savepoint uses the connection its parent has, and a session bound to a ``Connection`` acquires none
         if meter is not None and not transaction.nested and _acquired(transaction, connection):
-            meter.acquisitions += 1
+            meter.acquired(connection.engine.pool)
     except Exception as exc:  # noqa: BLE001 - a listener never changes the host's transaction
         dispatch.routing_failed(exc)
 

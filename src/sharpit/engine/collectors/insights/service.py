@@ -6,6 +6,7 @@ journal lock. Insight text is built only from journal fields, which are masked a
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import logging
 from collections import Counter
@@ -153,6 +154,7 @@ def _check(observation: Observation, status: str, eligible: int, findings: int, 
 
 def _partial(observation: Observation, snapshot: Snapshot) -> str | None:
     sources = observation.reads | {s for s in observation.optional_reads if snapshot.available(s)}
+    sources |= getattr(observation, "reads_when_dropped", frozenset())
     dropped = sum(snapshot.dropped(source) for source in sources)
     if not dropped:
         return None
@@ -195,6 +197,14 @@ def _check_status(worked: bool, partial: str | None) -> str:
 def _ids(ids: Sequence[str], mask: Mask) -> list[str]:
     """Ids are metadata: METADATA_ONLY (``None``) keeps them, any other mask answer, even "", replaces them."""
     return [i if (m := mask(i)) is None else m for i in ids]
+
+
+def _mask_constants_once(observation: Observation, mask: Mask) -> Mask:
+    """``mask`` for the findings of one kind in one report: its fixed advice, repeated for each route, is masked once.
+    Any other text may hold something of the host, so none is kept and each is masked."""
+    constant: frozenset[str] = getattr(observation, "constant_texts", frozenset())
+    once = functools.cache(mask)
+    return lambda text: once(text) if text in constant else mask(text)
 
 
 def _row(
@@ -586,7 +596,8 @@ class InsightsService:
         status = _check_status(evaluation.worked, partial)
         reason = " ".join(r for r in reasons if r) or None
         check = _check(observation, status, evaluation.eligible, len(evaluation.findings), reason)
-        return check, [_row(observation, f, partial, unseen, self._mask) for f in evaluation.findings]
+        mask = _mask_constants_once(observation, self._mask)
+        return check, [_row(observation, f, partial, unseen, mask) for f in evaluation.findings]
 
 
 def _has_retained_sql(observation: Observation, snapshot: Snapshot) -> bool:

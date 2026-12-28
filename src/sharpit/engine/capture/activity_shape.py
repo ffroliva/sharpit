@@ -68,11 +68,17 @@ def kpis_from(
     unmeasured = slowest is not None and not exchanges
     slowest = slowest or max(exchanges, key=lambda r: r["durationMs"], default=None)
     errors = sum(r["status"] >= 400 for r in exchanges)
+    if unmeasured:
+        error_rate_percent: float | None = None
+    elif exchanges:
+        error_rate_percent = round(100 * errors / len(exchanges), 2)
+    else:
+        error_rate_percent = 0.0
     return {
         "requestsPerMinute": None
         if unmeasured
         else round(per_minute([r["startNs"] // 1_000_000 for r in exchanges]), 2),
-        "errorRatePercent": None if unmeasured else round(100 * errors / len(exchanges), 2) if exchanges else 0.0,
+        "errorRatePercent": error_rate_percent,
         "p50LatencyMs": percentile(durations, 50),
         "p95LatencyMs": percentile(durations, 95),
         "slowestEndpoint": slowest["path"] if slowest else None,

@@ -226,7 +226,9 @@ class DependencyTrackVulnerabilityProvider:
             outcome = self._read(transport, request, deadline, upload)
         # PARTIAL as for a package that Snyk does not confirm or Nexus IQ does not recognize
         status = "PARTIAL" if outcome.status == "SCANNED" else outcome.status
-        return replace(outcome, status=status, message=outcome.message + sent, limitations=(UNCONFIRMED,))
+        return replace(  # NOSONAR - a listed copy drops new fields
+            outcome, status=status, message=outcome.message + sent, limitations=(UNCONFIRMED,)
+        )
 
     def _read_after_refusal(
         self, transport: ProviderTransport, request: ScanRequest, deadline: ScanDeadline, upload: UploadResult
@@ -241,7 +243,8 @@ class DependencyTrackVulnerabilityProvider:
         if outcome.status != "ERROR":
             return outcome  # the refusal is one of its reasons
         reason = upload.reason or ""
-        return replace(outcome, message=f"{outcome.message} {reason[:1].upper()}{reason[1:]}.")
+        detail = f"{outcome.message} {reason[:1].upper()}{reason[1:]}."
+        return replace(outcome, message=detail)  # NOSONAR - a listed copy drops new fields
 
     def _read(
         self,

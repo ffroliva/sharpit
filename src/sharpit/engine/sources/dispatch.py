@@ -108,11 +108,13 @@ def _raw_sqlite_seen() -> None:
             ctx.capture.raw_sqlite_seen = True
 
 
-def _records(ctx: SharpitContext) -> bool:
+def _records(ctx: SharpitContext, source: str) -> bool:
     """Recording, or paused while the journal records sql (BootUI SqlTraceRecorder.java:730-731)."""
     recorder = ctx.capture.sql_trace
-    return recorder is not None and (
-        recorder.recording or (ctx.capture.journal is not None and ctx.capture.journal.accepts("sql"))
+    return (
+        recorder is not None
+        and source not in ctx.capture.suspended_sources
+        and (recorder.recording or (ctx.capture.journal is not None and ctx.capture.journal.accepts("sql")))
     )
 
 
@@ -161,19 +163,19 @@ def recording(engine: object | None, source: str = "sqlalchemy") -> list[Sharpit
             c.capture.sql_delivered.add(source)
         if c.capture.sql_trace is None:
             continue
-        if (_records(c) and source not in c.capture.suspended_sources) or c.capture.sink_matcher is not None:
+        if _records(c, source) or c.capture.sink_matcher is not None:
             recording_contexts.append(c)
     return recording_contexts
 
 
 _SQL_KEYS = (
     "source", "sql", "traceId", "requestId", "thread", "durationNanos", "startedAt", "dataSource", "failed", "phase",
-    "completedNanos", "codePathStamp", "provenance", "batchSize", "callSite", "rowCount",
+    "completedNanos", "codePathStamp", "provenance", "batchSize", "callSite", "rowCount", "textPartial",
     ON_EVENT_LOOP,
 )  # fmt: skip
-# every key's length, the two constant texts ("sql", "EXECUTION") and the ten scalar fields (``phase`` is always
+# every key's length, the two constant texts ("sql", "EXECUTION") and the eleven scalar fields (``phase`` is always
 # None): what ``_flat`` charges
-_SQL_EVENT_BYTES = sum(map(len, _SQL_KEYS)) + len("sql") + len("EXECUTION") + 10 * SCALAR_BYTES
+_SQL_EVENT_BYTES = sum(map(len, _SQL_KEYS)) + len("sql") + len("EXECUTION") + 11 * SCALAR_BYTES
 
 
 # the drivers that hold a SELECT's whole result when the statement ends, so ``rowcount`` is the rows it returned
@@ -238,10 +240,15 @@ def _journal_event(
     instead of by walking the event: the literal-free text, never a parameter.
 
     ``phase`` is None: BootUI's ``RequestPhase`` (FILTERS/HANDLER/RESPONSE) has no sharpit source, and outside a request
-    it is null, so the lifespan's STARTUP/SHUTDOWN is not carried."""
+    it is null, so the lifespan's STARTUP/SHUTDOWN is not carried.
+
+    ``textPartial`` (no BootUI counterpart): the raw statement has a comment, a ``#`` or a backslash. The text loses the
+    first two without a mark, though MySQL runs what stands in ``/*! */``, and a server setting decides what a backslash
+    does, so such a text does not prove what the statement did."""
     trace_id = otel.current_trace_id()
     request_id = info.id if info is not None and info.context_id == ctx.context_id else None
     site = site if recorder.capture_call_site else None
+    sql = event.sql
     started_at = time.time_ns() // 1_000_000 - event.duration_ns // 1_000_000
     dialect = getattr(event.engine, "dialect", None)  # read once, for the two fields that ask it
     record: dict[str, str | int | bool | None] = {
@@ -262,6 +269,7 @@ def _journal_event(
         "batchSize": _batch(event),
         "callSite": site,
         "rowCount": _row_count(event, dialect),
+        "textPartial": "/*" in sql or "--" in sql or "#" in sql or "\\" in sql,
         ON_EVENT_LOOP: _on_event_loop(ctx, event, dialect),
     }
     size = (
@@ -307,12 +315,7 @@ def _trace_text(
 def _captures_call_site(targets: list[SharpitContext], source: str) -> bool:
     for ctx in targets:
         recorder = ctx.capture.sql_trace
-        if (
-            recorder is not None
-            and recorder.capture_call_site
-            and _records(ctx)
-            and source not in ctx.capture.suspended_sources
-        ):
+        if recorder is not None and recorder.capture_call_site and _records(ctx, source):
             return True
     return False
 
@@ -338,7 +341,9 @@ def _kept(ctx: SharpitContext, event: SqlEvent, info: RequestInfo) -> bool:
     return False
 
 
-def _record(event: SqlEvent, targets: list[SharpitContext]) -> None:
+def _record(  # NOSONAR - per-statement hot path; splitting shifts call_site's fixed frame depth or adds a call
+    event: SqlEvent, targets: list[SharpitContext]
+) -> None:
     info = REQUEST.get()
     if info is not None and not info.sampled:  # inline: a statement of a sampled request takes no extra call
         targets = [ctx for ctx in targets if _kept(ctx, event, info)]
@@ -352,7 +357,7 @@ def _record(event: SqlEvent, targets: list[SharpitContext]) -> None:
             dialect = event_dialect(event, lambda ctx=ctx: application_family(ctx))
             if (matcher := ctx.capture.sink_matcher) is not None and info is not None:
                 _check_sql_sinks(matcher, ctx, event, dialect, info)
-            if not (_records(ctx) and event.source not in ctx.capture.suspended_sources):
+            if not _records(ctx, event.source):
                 continue
             text = _trace_text(recorder, event, dialect, info, thread, site)
         except Exception as exc:  # noqa: BLE001

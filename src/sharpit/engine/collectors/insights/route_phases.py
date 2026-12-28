@@ -5,8 +5,10 @@ time, so a request has two phases: SQL, placed as BootUI places it (``RouteTimeB
 at ``completedNanos`` and began ``durationNanos`` before, both against the request's ``startNanos`` on one
 ``perf_counter_ns`` clock, clipped to the request and unioned so overlapping statements count once), and the
 unattributed rest. A request without ``startNanos`` is unplaced, never guessed from wall clocks.
-Connection waits (the ``connection`` event's ``waitNanos`` is always null), REST client calls, authorization, Hibernate
-flushes and message sends have no producer; AI calls carry no wall-clock start, so their time stays unattributed.
+Connection waits (the ``connection`` event's ``waitNanos`` is always null), REST client calls, authorization and
+message sends have no producer; AI calls carry no wall-clock start, so their time stays unattributed. ORM flushes are
+carved out of the unattributed span from each session's total flush time (BootUI ``Phase.HIBERNATE``), except when the
+request's ORM flush timings are incomplete.
 """
 
 from __future__ import annotations
@@ -14,11 +16,12 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from sharpit.engine.collectors.insights.orm_totals import OrmTotals
 from sharpit.engine.collectors.insights.requests import Request, count
 from sharpit.engine.collectors.insights.text import median, millis
 
-SQL, UNATTRIBUTED = "SQL", "Unattributed"
-PHASES = (SQL, UNATTRIBUTED)  # BootUI's order among the phases sharpit can place
+SQL, ORM_FLUSHES, UNATTRIBUTED = "SQL", "ORM flushes", "Unattributed"
+PHASES = (SQL, ORM_FLUSHES, UNATTRIBUTED)  # BootUI's order among the phases sharpit can place
 COLUMNS = ["Phase", "Total (ms)", "Share", "Median per request (ms)"]
 OVERLAP = "Overlapping calls, counted once above"
 
@@ -29,6 +32,7 @@ class Breakdown:
     duration: int
     phases: dict[str, int]  # only phases with time
     overlap: int
+    orm_incomplete: bool = False
 
 
 def _interval(event: dict[str, object], start_nanos: int, duration: int) -> tuple[int, int] | None:
@@ -50,16 +54,25 @@ def union_nanos(spans: Iterable[tuple[int, int]]) -> int:
     return union
 
 
-def breakdown_of(request: Request) -> Breakdown | None:
+def breakdown_of(request: Request, orm: OrmTotals | None) -> Breakdown | None:
     """``Breakdown.of``: ``None`` when the request has no monotonic start or no duration (counted as unplaced)."""
     if request.start_nanos is None or request.duration_nanos is None:
         return None
     duration = request.duration_nanos
     spans = [s for e in request.children["sql"] if (s := _interval(e, request.start_nanos, duration)) is not None]
     union = union_nanos(spans)
-    phases = {SQL: union, UNATTRIBUTED: duration - union}
+    unattributed = duration - union
+    orm_flushes = 0
+    orm_incomplete = False
+    if orm is not None:
+        if orm.total_flush_nanos is None:
+            orm_incomplete = True
+        else:
+            orm_flushes = min(unattributed, orm.total_flush_nanos)
+            unattributed -= orm_flushes
+    phases = {SQL: union, ORM_FLUSHES: orm_flushes, UNATTRIBUTED: unattributed}
     overlap = sum(high - low for low, high in spans) - union
-    return Breakdown(request, duration, {p: t for p, t in phases.items() if t > 0}, overlap)
+    return Breakdown(request, duration, {p: t for p, t in phases.items() if t > 0}, overlap, orm_incomplete)
 
 
 def percent(part: int, whole: int) -> str:

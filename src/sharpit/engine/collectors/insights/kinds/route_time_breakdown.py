@@ -10,10 +10,10 @@ Deviations (proposed, by field; the phase maths is ``route_phases``):
   clock. The stack never marks phases (BootUI's WebFlux branch): no handler-unmarked split, no ``Other filters``,
   ``Handler`` or ``Response write`` phase, and the WebFlux limitation names sharpit. The sql text is never read.
 - ``rest-client``, ``authorization`` and ``messaging`` have no producer (``connection`` has, but its ``waitNanos`` is
-  always null, so its wait phase is absent; ``orm`` has, but its flush phase is not ported yet, and a limitation says
-  so): their phases, the
-  authorization-share and decision-count prominence triggers and the Kafka limitation are absent. ``ai`` events carry
-  no wall-clock start, so their time stays unattributed and a limitation names the requests that made AI calls.
+  always null, so its wait phase is absent): their phases, the
+  authorization-share and decision-count prominence triggers and the Kafka limitation are absent. ``orm`` flushes are
+  carved out of the unattributed span from each session's total flush time (except when incomplete). ``ai`` events
+  carry no wall-clock start, so their time stays unattributed and a limitation names the requests that made AI calls.
 - ``resources`` (CPU and allocation) and virtual-thread limitations: http carries neither. The code-paths handler
   split (``setCodePaths``) has no sensor: the handler is never split by method.
 - ``clears``: the journal has no clear, so only eviction ends cold knowledge.
@@ -56,6 +56,9 @@ SLOWEST = "Open the slowest exemplar request in Live Activity to see its timelin
 FEW_MORE = "Exercise the route a few more times to read where its time goes."
 CHECKS = {
     phases.SQL: "Most of the time is SQL: compare its statements in SQL Trace, and see Repeated SELECTs.",
+    phases.ORM_FLUSHES: (
+        "Most of the time is ORM flushing and dirty-checking: see ORM auto-flushes and Large ORM sessions."
+    ),
     phases.UNATTRIBUTED: (
         "Most of the time is outside recorded calls, in filters, handler, or response write, which this stack does "
         "not tell apart: open the slowest exemplar request in Live Activity to see its timeline."
@@ -113,9 +116,15 @@ def _ai(snapshot: Snapshot, warm: list[Breakdown]) -> list[str]:
 
 
 def _orm_flushes(warm: list[Breakdown]) -> list[str]:
-    if not any(b.request.children["orm"] for b in warm):
-        return []
-    return ["The time of ORM flushes is recorded, but it is not a phase here, so it stays unattributed."]
+    notes: list[str] = []
+    if any(b.orm_incomplete for b in warm):
+        notes.append("Some requests had incomplete ORM flush timings, so their ORM flush time stays unattributed.")
+    if any(phases.ORM_FLUSHES in b.phases for b in warm):
+        notes.append(
+            "ORM flush times are session totals (not placed on the request's monotonic clock) and may include work "
+            "after the response, such as a dependency commit."
+        )
+    return notes
 
 
 def _pool_wait(warm: list[Breakdown]) -> list[str]:
@@ -182,8 +191,8 @@ def _split(route: str, warm: list[Breakdown], cold: Request | None, limitations:
         )  # fmt: skip
     ranked = totals.ranked()
     top = [f"{phase} {phases.percent(time, totals.whole)}" for phase, time in ranked[:3] if time]
-    # BootUI adds SLOWEST when prominent or the top phase holds half the time; with two phases the top always does
-    checks = [CHECKS[ranked[0][0]], SLOWEST]
+    dominant = ranked[0][1] * 2 >= totals.whole
+    checks = [CHECKS[ranked[0][0]], *([SLOWEST] if prominent or dominant else [])]
     return Finding(
         route, route, True, f"{warm_text}; {', '.join(top)}.{cold_text}", len(warm), len(warm), checks, _slowest(warm),
         phases.COLUMNS, totals.rows(), limitations, unlisted=None if prominent else NOT_PROMINENT,
@@ -192,7 +201,11 @@ def _split(route: str, warm: list[Breakdown], cold: Request | None, limitations:
 
 def _route(snapshot: Snapshot, route: str, requests: list[Request], cold_known: bool) -> tuple[Finding, int]:
     cold = requests[0] if cold_known else None
-    warm = [b for r in requests if r is not cold and (b := phases.breakdown_of(r)) is not None]
+    warm = [
+        b
+        for r in requests
+        if r is not cold and (b := phases.breakdown_of(r, snapshot.orm_totals.get(r.request_id))) is not None
+    ]
     unplaced = len(requests) - len(warm) - (cold is not None)
     limitations = _limitations(snapshot, cold_known, unplaced, warm)
     if len(warm) < MIN_WARM_REQUESTS:
@@ -203,7 +216,7 @@ def _route(snapshot: Snapshot, route: str, requests: list[Request], cold_known: 
 def evaluate(snapshot: Snapshot) -> Evaluation:
     cold_known = int(snapshot.status["evictedEvents"]) == 0  # ``firstRequestIsCold``
     by_route: dict[str, list[Request]] = defaultdict(list)
-    for request in project_requests(snapshot, "sql", "ai", "connection", "orm"):
+    for request in project_requests(snapshot, "sql", "ai", "connection"):
         by_route[request.route].append(request)
     findings: list[Finding] = []
     eligible = 0

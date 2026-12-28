@@ -476,3 +476,77 @@ def test_denied_segment_statistics_are_named_in_both_sections() -> None:
     current = _collect({sql.SEGMENT_STATISTICS: DENIED})
     denied = "Object SYS.V_$SEGMENT_STATISTICS is missing or inaccessible to the connected account."
     assert (_section(current, "indexes")["reason"], _section(current, "tables")["reason"]) == (denied, denied)
+
+
+# ---- names that could not be decoded: null, and never what joins two objects -----------------------------------------
+
+A, B = "IX_A\ufffd", "IX_B\ufffd"  # two objects; the driver put U+FFFD for the bytes it could not decode
+MEASURED = (
+    "unusablePartitions",
+    "supportsForeignKey",
+    "segmentBytes",
+    "totalAccessCount",
+    "totalExecCount",
+    "totalRowsReturned",
+    "lastUsed",
+    "logicalReads",
+    "rowLockWaits",
+)
+
+
+def test_indexes_without_a_readable_name_share_no_number() -> None:
+    current = _collect(
+        {
+            sql.INDEXES_CATALOG: (INDEX, [_index(A, partitioned="YES"), _index(B, partitioned="YES")]),
+            sql.UNUSABLE_INDEX_PARTITIONS: (PARTS, [(A, 1), (B, 2)]),
+            sql.INDEX_LEADING_COLUMNS: (COLUMNS, [("ORDERS", A, "CUSTOMER_ID", 1), ("ORDERS", B, "OTHER", 1)]),
+            sql.DBA_INDEX_USAGE_BY_OWNER: (USAGE, [(A, 1, 2, 3, "2026-12-10"), (B, 4, 5, 6, "2026-12-11")]),
+            sql.DBA_SEGMENT_SIZES: (SIZES, [(A, "INDEX", 100), (B, "INDEX", 200)]),
+            sql.SEGMENT_STATISTICS: (
+                STATISTICS,
+                [(name, "INDEX", kind, 7) for name in (A, B) for kind in ("logical reads", "row lock waits")],
+            ),
+        }
+    )
+    shown = [dict(index) for index in current.indexes]
+    assert [index["indexName"] for index in shown] == [None, None]
+    assert [{key: index[key] for key in MEASURED} for index in shown] == [dict.fromkeys(MEASURED)] * 2
+
+
+def test_tables_without_a_readable_name_share_no_number() -> None:
+    current = _collect(
+        {
+            sql.TABLES_CATALOG: (TABLE, [_table(A), _table(B)]),
+            sql.SCHEMA_LOBS: (LOBS, [(A, "SYS_LOB1", None), (B, "SYS_LOB2", None)]),
+            sql.DBA_SEGMENT_SIZES: (
+                SIZES,
+                [(A, "TABLE", 100), (B, "TABLE", 200), ("SYS_LOB1", "LOBSEGMENT", 1), ("SYS_LOB2", "LOBSEGMENT", 2)],
+            ),
+            sql.SEGMENT_STATISTICS: (
+                STATISTICS,
+                [
+                    (name, "TABLE", kind, 7)
+                    for name in (A, B)
+                    for kind in ("logical reads", "physical reads", "row lock waits")
+                ],
+            ),
+        }
+    )
+    measured = ("segmentBytes", "lobBytes", "logicalReads", "physicalReads", "rowLockWaits")
+    shown = [dict(table) for table in current.tables]
+    assert [{key: table[key] for key in measured} for table in shown] == [dict.fromkeys(measured)] * 2
+
+
+@pytest.mark.parametrize(
+    ("keys", "columns"),
+    [
+        ([("FK", "A"), ("FK", "C\ufffd")], ["A", "D\ufffd"]),  # two columns that are not the same
+        ([("FK", "A"), ("FK", "C\ufffd")], ["A"]),  # the key has a second column
+        ([("FK\ufffd", "A"), ("FL\ufffd", "B")], ["A", "B"]),  # two keys that are not one
+        ([("FK", "A")], ["D\ufffd", "A"]),  # another column comes first
+    ],
+    ids=["two columns", "a column of the key", "two keys", "the first column of the index"],
+)
+def test_a_name_that_is_unknown_makes_no_index_support_a_key(keys: list[tuple[str, str]], columns: list[str]) -> None:
+    last = ("FZ", "Z")  # the last key of an incomplete answer is left out in any case
+    assert _supports([*keys, last], columns) is None

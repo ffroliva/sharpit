@@ -51,7 +51,7 @@ _MAX_PAGES = 10
 _PAGE_SIZE = "1000"
 _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 _ACCEPT = "application/vnd.api+json, application/json"
-_API_VERSION = re.compile(r"[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])(?:~beta)?")
+_API_VERSION = re.compile(r"\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?:~beta)?", re.ASCII)
 _WHAT = f"{SNYK_NAME} package issues query"
 _REFUSALS = {
     401: f"authentication failed; check {_SETTING}TOKEN, and that {_SETTING}BASE_URI is the address of the region of "
@@ -69,6 +69,12 @@ class _Issues:
     known: bool = False
     complete: bool = True
     cut: str | None = None
+
+    def merge(self, page: Page) -> None:
+        for found in page.findings:
+            self.findings.setdefault(found.id, found)
+        self.known = self.known or page.known
+        self.complete = self.complete and page.complete
 
 
 def create_snyk(settings: SharpitSettings) -> VulnerabilityProvider:
@@ -152,9 +158,7 @@ class SnykVulnerabilityProvider:
             if not isinstance(page, Page):
                 result.cut = page or f"{_WHAT} was stopped after a refusal."
                 return result if result.findings else page
-            for found in page.findings:
-                result.findings.setdefault(found.id, found)
-            result.known, result.complete = result.known or page.known, result.complete and page.complete
+            result.merge(page)
             if page.next_link is None:
                 return result
             asked.append(query)

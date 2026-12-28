@@ -20,7 +20,7 @@ for (const scheme of ['light', 'dark'] as const) {
           const { left, right } = item.getBoundingClientRect();
           return { left, right };
         }));
-        for (let i = 1; i < boxes.length; i++) expect(boxes[i].left).toBeGreaterThanOrEqual(boxes[i - 1].right);
+        for (let i = 1; i < boxes.length; i++) expect(boxes[i]!.left).toBeGreaterThanOrEqual(boxes[i - 1]!.right);
       });
     }
 

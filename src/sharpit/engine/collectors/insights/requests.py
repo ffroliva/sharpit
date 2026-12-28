@@ -16,7 +16,7 @@ the caller says so rather than guess a route. The projection and each source's j
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 
 from sharpit.engine.collectors.insights.snapshot import LOSS_HORIZON_SLACK_MILLIS, Snapshot
 from sharpit.engine.collectors.insights.text import counted
@@ -62,6 +62,7 @@ class RequestIndex:
         self._left_out_ids = frozenset(r.request_id for r in projected if r.request_id not in self._by_id)
         self._joined: dict[str, dict[str, list[dict[str, object]]]] = {}
         self._projected: dict[tuple[bool, tuple[str, ...]], tuple[Request, ...]] = {}
+        self._by_route: dict[str, list[Request]] | None = None
         self._by_trace: dict[str, Request] = {}
         for request in projected:  # a trace's owner is found among ALL requests, as BootUI's ``AiCallOwners`` does
             if request.trace_id:
@@ -83,7 +84,15 @@ class RequestIndex:
         owner = self._by_trace.get(text_or_none(event.get("traceId")) or "")
         return owner is not None and owner.request_id in self._left_out_ids
 
-    def _join(self, source: str, events: tuple[dict[str, object], ...]) -> dict[str, list[dict[str, object]]]:
+    def by_route(self) -> dict[str, list[Request]]:
+        """``requests`` by route, in journal order, grouped once."""
+        if self._by_route is None:
+            self._by_route = {}
+            for request in self.requests:
+                self._by_route.setdefault(request.route, []).append(request)
+        return self._by_route
+
+    def join(self, source: str, events: tuple[dict[str, object], ...]) -> dict[str, list[dict[str, object]]]:
         """``source``'s events by owning request id, computed once."""
         if (joined := self._joined.get(source)) is None:
             joined = self._joined[source] = {}
@@ -94,9 +103,10 @@ class RequestIndex:
 
     def project(self, snapshot: Snapshot, sources: tuple[str, ...], failures: bool = False) -> tuple[Request, ...]:
         if (projected := self._projected.get((failures, sources))) is None:
-            joins = {s: self._join(s, _source_events(snapshot, s)) for s in sources}
+            joins = {s: self.join(s, _source_events(snapshot, s)) for s in sources}
             projected = self._projected[failures, sources] = tuple(
-                replace(r, children={s: joins[s].get(r.request_id, []) for s in sources})
+                # not ``replace``, which looks at each field of each request: every kind copies them all here
+                Request(**{**vars(r), "children": {s: joins[s].get(r.request_id, []) for s in sources}})
                 for r in (self.all_requests if failures else self.requests)
             )
         return projected
@@ -121,6 +131,17 @@ def project_requests(snapshot: Snapshot, *sources: str) -> tuple[Request, ...]:
     """The retained http requests, each with its children from ``sources`` (recorded ones only), in journal order: those
     whose work was recorded. Shared per snapshot: read, never mutate."""
     return snapshot.request_index.project(snapshot, sources)
+
+
+def requests_by_route(snapshot: Snapshot) -> dict[str, list[Request]]:
+    """The requests of ``project_requests`` by route, without children: ``events_by_request`` has those, so a kind that
+    reads few sources copies no request."""
+    return snapshot.request_index.by_route()
+
+
+def events_by_request(snapshot: Snapshot, source: str) -> dict[str, list[dict[str, object]]]:
+    """``source``'s events by request id. Shared per snapshot: read, never mutate."""
+    return snapshot.request_index.join(source, _source_events(snapshot, source))
 
 
 def route_total(snapshot: Snapshot, route: str, kept: Sequence[Request]) -> int | None:

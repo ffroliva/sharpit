@@ -163,6 +163,18 @@ def _group_writes(
     return units, split_candidates, boundary_known
 
 
+def _record_detached_target(write: dict[str, object], write_by_table: dict[str, dict[str, object]]) -> bool:
+    """Record a detached DML write's target table and return whether its target name is masked."""
+    sql = write.get("sql")
+    if not isinstance(sql, str) or read_statement(sql).dml_verb not in _DETACHED_VERBS:
+        return False
+    if _MASKED_TARGET.search(sql) is not None:
+        return True
+    if target := write_target(sql):
+        write_by_table.setdefault(target, write)
+    return False
+
+
 def _single_write_boundary(
     writes: list[dict[str, object]],
     windows: TransactionWindows,
@@ -179,14 +191,7 @@ def _single_write_boundary(
             write_boundary = boundary
         elif write_boundary is not boundary:
             return None
-        sql = write.get("sql")
-        if not isinstance(sql, str):
-            continue
-        if read_statement(sql).dml_verb in _DETACHED_VERBS:
-            if _MASKED_TARGET.search(sql) is not None:
-                masked_target = True
-            elif target := write_target(sql):
-                write_by_table.setdefault(target, write)
+        masked_target |= _record_detached_target(write, write_by_table)
     if write_boundary is None or not (write_by_table or masked_target):
         return None
     return write_boundary, write_by_table, masked_target
@@ -342,6 +347,40 @@ def _finding(route: str, rows: list[list[str]], eligible: int, unplaced: int) ->
     )
 
 
+def _outbound_complete(snapshot: Snapshot) -> bool:
+    return (
+        snapshot.available("rest-client")
+        and snapshot.dropped("rest-client") == 0
+        and (not snapshot.journaled("ai") or (snapshot.available("ai") and snapshot.dropped("ai") == 0))
+    )
+
+
+def _read_then_write_limitations(
+    sources_known: bool, outbound_complete: bool, unplaced: int, unit_name: str
+) -> list[str]:
+    limitations = [
+        "Boundaries are matched by monotonic time and thread name. A version column (`version_id_col`) or an update "
+        "computed in the database, such as `SET balance = balance + 1`, can already prevent a lost update; neither "
+        "is detected here."
+    ]
+    if not sources_known:
+        limitations.append(
+            "The data source of these statements is not recorded, so tables with the same name in two databases are "
+            "not told apart."
+        )
+    if not outbound_complete:
+        limitations.append(
+            "Outbound HTTP or AI call capture is disabled or incomplete, so an external call between "
+            "the two transactions could not be ruled out."
+        )
+    if unplaced > 0:
+        limitations.append(
+            f"{counted(unplaced, unit_name)} could not be placed against transaction boundaries and "
+            f"{'is' if unplaced == 1 else 'are'} not counted."
+        )
+    return limitations
+
+
 def _read_then_write_finding(
     route: str,
     display_table: str | None,
@@ -369,31 +408,8 @@ def _read_then_write_finding(
         f"`{route}` read {target_phrase} in one transaction and updated {updated} in a second transaction "
         f"in {len(rows)} of {counted(eligible, unit_name)} that wrote{suffix}"
     )
-    outbound_complete = (
-        snapshot.available("rest-client")
-        and snapshot.dropped("rest-client") == 0
-        and (not snapshot.journaled("ai") or (snapshot.available("ai") and snapshot.dropped("ai") == 0))
-    )
-    limitations = [
-        "Boundaries are matched by monotonic time and thread name. A version column (`version_id_col`) or an update "
-        "computed in the database, such as `SET balance = balance + 1`, can already prevent a lost update; neither "
-        "is detected here."
-    ]
-    if not sources_known:
-        limitations.append(
-            "The data source of these statements is not recorded, so tables with the same name in two databases are "
-            "not told apart."
-        )
-    if not outbound_complete:
-        limitations.append(
-            "Outbound HTTP or AI call capture is disabled or incomplete, so an external call between "
-            "the two transactions could not be ruled out."
-        )
-    if unplaced > 0:
-        limitations.append(
-            f"{counted(unplaced, unit_name)} could not be placed against transaction boundaries and "
-            f"{'is' if unplaced == 1 else 'are'} not counted."
-        )
+    outbound_complete = _outbound_complete(snapshot)
+    limitations = _read_then_write_limitations(sources_known, outbound_complete, unplaced, unit_name)
     checks = [
         "To prevent concurrent lost updates, guard the write with a `version_id_col` version column, a "
         "`SELECT ... FOR UPDATE` (`with_for_update()`) in the transaction that writes, or an atomic conditional "
@@ -422,6 +438,46 @@ def _read_then_write_finding(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _RouteEvaluation:
+    findings: list[Finding]
+    eligible: int
+    unplaced: int
+    masked_tables: int
+
+
+def _evaluate_route(route: str, route_requests: list[Request], snapshot: Snapshot) -> _RouteEvaluation:
+    route_eligible = 0
+    unplaced = 0
+    masked_tables = 0
+    rows: list[list[str]] = []
+    read_then_write_by_table: dict[str, list[list[str]]] = {}
+    visible_table_name: dict[str, bool] = {}
+    sources_known: dict[str, bool] = {}
+    for request in route_requests:
+        judged = _evaluate_request(request)
+        route_eligible += int(judged.eligible)
+        unplaced += int(judged.unplaced)
+        masked_tables += int(judged.masked_tables)
+        if judged.row is not None:
+            rows.append(judged.row)
+        elif (merge := judged.merge) is not None:
+            sources_known[merge.table] = sources_known.get(merge.table, True) and merge.sources_known
+            visible_table_name[merge.table] = visible_table_name.get(merge.table, True) and merge.table_visible_in_shape
+            read_then_write_by_table.setdefault(merge.table, []).append([request.request_id, "2", merge.describe()])
+    findings: list[Finding] = []
+    if rows:
+        findings.append(_finding(route, rows, route_eligible, unplaced))
+    for table, merge_rows in read_then_write_by_table.items():
+        display_table = table if visible_table_name.get(table) else None
+        findings.append(
+            _read_then_write_finding(
+                route, display_table, table, sources_known[table], merge_rows, route_eligible, unplaced, snapshot
+            )
+        )
+    return _RouteEvaluation(findings=findings, eligible=route_eligible, unplaced=unplaced, masked_tables=masked_tables)
+
+
 def evaluate(snapshot: Snapshot) -> Evaluation:
     by_route: dict[str, list[Request]] = {}
     for request in project_requests(snapshot, "sql", "transaction", "rest-client", "ai"):
@@ -431,43 +487,11 @@ def evaluate(snapshot: Snapshot) -> Evaluation:
     uncounted = 0
     masked_tables = 0
     for route, route_requests in by_route.items():
-        route_eligible = 0
-        unplaced = 0
-        rows: list[list[str]] = []
-        read_then_write_by_table: dict[str, list[list[str]]] = {}
-        visible_table_name: dict[str, bool] = {}
-        sources_known: dict[str, bool] = {}
-        for request in route_requests:
-            judged = _evaluate_request(request)
-            route_eligible += int(judged.eligible)
-            unplaced += int(judged.unplaced)
-            masked_tables += int(judged.masked_tables)
-            if judged.row is not None:
-                rows.append(judged.row)
-            elif (merge := judged.merge) is not None:
-                sources_known[merge.table] = sources_known.get(merge.table, True) and merge.sources_known
-                visible_table_name[merge.table] = (
-                    visible_table_name.get(merge.table, True) and merge.table_visible_in_shape
-                )
-                read_then_write_by_table.setdefault(merge.table, []).append([request.request_id, "2", merge.describe()])
-        eligible += route_eligible
-        uncounted += unplaced
-        if rows:
-            findings.append(_finding(route, rows, route_eligible, unplaced))
-        for table, merge_rows in read_then_write_by_table.items():
-            display_table = table if visible_table_name.get(table) else None
-            findings.append(
-                _read_then_write_finding(
-                    route,
-                    display_table,
-                    table,
-                    sources_known[table],
-                    merge_rows,
-                    route_eligible,
-                    unplaced,
-                    snapshot,
-                )
-            )
+        result = _evaluate_route(route, route_requests, snapshot)
+        findings.extend(result.findings)
+        eligible += result.eligible
+        uncounted += result.unplaced
+        masked_tables += result.masked_tables
     reasons: list[str] = []
     if uncounted > 0:
         reasons.append(

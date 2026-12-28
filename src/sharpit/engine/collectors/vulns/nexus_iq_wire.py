@@ -35,6 +35,7 @@ from sharpit.engine.collectors.vulns.provider_support import (
     web_addresses,
 )
 
+_JsonList = list[Any]
 _MATCHED = ("exact", "similar")
 _ANOTHER_PACKAGE = ("", "")  # equals no package
 _REMEDIATION_TYPES = frozenset(
@@ -100,7 +101,7 @@ def read_components(answer: dict[str, Any], asked: Sequence[Coordinate]) -> list
     entries = answer.get("componentDetails")
     if not isinstance(entries, list):
         raise UnexpectedAnswer("Sonatype Nexus IQ response did not contain a componentDetails array.")
-    details = cast("list[Any]", entries)
+    details = cast(_JsonList, entries)
     if len(details) != len(asked):
         raise UnexpectedAnswer(
             f"Sonatype Nexus IQ returned {len(details)} componentDetails entries for {len(asked)} requested components."
@@ -150,7 +151,7 @@ def read_detail(answer: dict[str, Any], reference: str) -> Detail | None:
     not know, and for a request it takes for an anonymous one."""
     own = reference.casefold()
     identifier, listed = text_field(answer, "identifier"), answer.get("vulnIds")
-    ids = [value for value in cast("list[Any]", listed) if isinstance(value, str)] if isinstance(listed, list) else []
+    ids = [value for value in cast(_JsonList, listed) if isinstance(value, str)] if isinstance(listed, list) else []
     names = [name.strip() for name in (*ids, identifier or "") if name.strip()]
     aliases = [name for name in names if name.casefold() != own]
     if identifier is None or len(aliases) == len(names):
@@ -193,7 +194,7 @@ def read_application(answer: dict[str, Any], public_id: str) -> str | None:
     listed = answer.get("applications")
     if not isinstance(listed, list):
         raise UnexpectedAnswer("Sonatype Nexus IQ response did not contain an applications array.")
-    applications = [as_object(entry) for entry in cast("list[Any]", listed)]
+    applications = [as_object(entry) for entry in cast(_JsonList, listed)]
     if not applications:
         return None
     ids = [text_field(entry, "id") or "" for entry in applications if text_field(entry, "publicId") == public_id]
@@ -212,7 +213,7 @@ def read_remediation(answer: dict[str, Any], name: str, installed: str) -> list[
         raise UnexpectedAnswer("Sonatype Nexus IQ response did not contain a versionChanges array.")
     own = coordinate(name, installed)[0]
     versions: list[str] = []
-    for change in map(as_object, cast("list[Any]", listed)):
+    for change in map(as_object, cast(_JsonList, listed)):
         if text_field(change, "type") not in _REMEDIATION_TYPES:
             continue
         named = _returned_package(as_object(as_object(change.get("data")).get("component")))
