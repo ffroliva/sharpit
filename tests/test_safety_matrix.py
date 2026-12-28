@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 import logging
 import re
 from collections.abc import Callable, Iterator
@@ -644,11 +645,14 @@ def test_spoofed_xff_into_a_trusted_proxy_range_needs_the_token(proxy: str, spoo
 # --- duplicate headers (raw ASGI: httpx would merge them) -----------------------------------------------------------
 
 
-def _raw_status(app: Any, headers: list[tuple[bytes, bytes]], path: str) -> int:
+async def _raw(
+    app: Any, headers: list[tuple[bytes, bytes]], path: str, method: str = "GET", peer: tuple[str, int] = LOCAL
+) -> list[dict[str, Any]]:
+    """The messages the app sends for one request, the start of the response first."""
     scope = {
-        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http",
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method, "scheme": "http",
         "path": path, "raw_path": path.encode(), "root_path": "", "query_string": b"", "headers": headers,
-        "client": LOCAL, "server": ("localhost", 80),
+        "client": peer, "server": ("localhost", 80),
     }  # fmt: skip
     sent: list[dict[str, Any]] = []
 
@@ -658,8 +662,12 @@ def _raw_status(app: Any, headers: list[tuple[bytes, bytes]], path: str) -> int:
     async def send(message: dict[str, Any]) -> None:
         sent.append(message)
 
-    asyncio.run(app(scope, receive, send))
-    return sent[0]["status"]
+    await app(scope, receive, send)
+    return sent
+
+
+def _raw_status(app: Any, headers: list[tuple[bytes, bytes]], path: str) -> int:
+    return asyncio.run(_raw(app, headers, path))[0]["status"]
 
 
 DUPLICATES = [
@@ -696,19 +704,23 @@ def test_inactive_is_404_everywhere(options: dict[str, str], profiles: str | Non
     install(app, **options)
     expected = _client(app).get("/not-sharpit").json()
 
-    # 756 requests: one event loop for all of them (TestClient starts a thread per request, 13x slower on Windows)
+    # 1,932 requests, sent to the app itself: a client builds a request and a response object for each
     async def sweep() -> None:
         for peer in (LOCAL, REMOTE):
-            transport = httpx.ASGITransport(app=app, client=peer)
-            async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
-                for path in INACTIVE_PATHS:
-                    for method in ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"):
-                        for headers in ({}, {"Authorization": f"Bearer {TOKEN}"}, {"X-Forwarded-For": "127.0.0.1"}):
-                            resp = await client.request(method, path, headers=headers)
-                            assert resp.status_code == 404, (peer, method, path, headers)
-                            assert "content-security-policy" not in resp.headers
-                            if method != "HEAD":
-                                assert resp.json() == expected == {"detail": "Not Found"}
+            for path in INACTIVE_PATHS:
+                for method in ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"):
+                    for extra in (
+                        [],
+                        [(b"authorization", f"Bearer {TOKEN}".encode())],
+                        [(b"x-forwarded-for", b"127.0.0.1")],
+                    ):
+                        headers = [(b"host", b"localhost"), *extra]
+                        start, *rest = await _raw(app, headers, path, method, peer)
+                        assert start["status"] == 404, (peer, method, path, headers)
+                        assert b"content-security-policy" not in dict(start["headers"])
+                        if method != "HEAD":
+                            body = b"".join(message.get("body", b"") for message in rest)
+                            assert json.loads(body) == expected == {"detail": "Not Found"}
 
     asyncio.run(sweep())
 
