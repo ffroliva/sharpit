@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from sharpit.engine.capture import outbound
 from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import http_event
 from sharpit.engine.capture.journal import RuntimeJournal
@@ -29,10 +30,30 @@ def _sql(on_loop: bool | None = True, *, site: str | None = SITE, sql: str = SQL
     }  # fmt: skip
 
 
+def _call(on_loop: bool | None = True, client: str = "httpx.Client", *, path: str = "/stock/{…}", ms: int = 500) -> Any:
+    return {
+        "source": "rest-client", "method": "GET", "host": "stock.test", "path": path, "status": 200,
+        "clientType": client, "thread": "MainThread", "durationNanos": ms * 1_000_000, "onEventLoop": on_loop,
+    }  # fmt: skip
+
+
+ALL = ("http", "sql", "rest-client")
+
+
 class Run:
-    def __init__(self, exposure: Exposure = Exposure.MASKED, capture: SqlCapture | None = None) -> None:
-        self.journal = RuntimeJournal(sources=("http", "sql"), masker=Masker(exposure, True))
-        self.service = InsightsService(self.journal, sql_capture=lambda: capture or SqlCapture.capturing())
+    def __init__(
+        self,
+        exposure: Exposure = Exposure.MASKED,
+        capture: SqlCapture | None = None,
+        sources: tuple[str, ...] = ALL,
+        hidden: str | None = None,
+    ) -> None:
+        self.journal = RuntimeJournal(sources=sources, masker=Masker(exposure, True))
+        self.service = InsightsService(
+            self.journal,
+            sql_capture=lambda: capture or SqlCapture.capturing(),
+            panel_enabled=lambda panel: panel != hidden,
+        )
         self._requests = 0
 
     def request(self, path: str, *events: dict[str, object]) -> None:
@@ -126,7 +147,14 @@ def test_statements_that_do_not_say_where_they_ran_are_unassessed() -> None:
     run.request("/orders", without_the_key)
     check = run.check()
     assert check["eligibleRequests"] == 0
-    assert "4 SQL statements had no classified issuing thread and could not be assessed." in check["reason"]
+    assert "4 blocking-capable calls had no classified issuing thread and could not be assessed." in check["reason"]
+
+
+def test_http_calls_that_do_not_say_where_they_ran_are_unassessed() -> None:
+    run = Run()
+    run.request("/remote", _call(None))
+    assert run.check()["eligibleRequests"] == 0
+    assert "1 blocking-capable call had no classified issuing thread" in run.check()["reason"]
 
 
 def test_a_statement_that_was_only_prepared_did_not_hold_the_loop() -> None:
@@ -143,7 +171,97 @@ def test_a_check_that_assessed_every_statement_names_none_as_unassessed() -> Non
     assert run.check()["reason"] is None
 
 
+# ported: EventLoopBlockingTests.nativeBlockingClientTypesOnAnIssuingEventLoopAreEvidenceWithoutSql
+@pytest.mark.parametrize("client", ["httpx.Client", "requests", "urllib3", "urllib.request"])
+def test_a_synchronous_http_client_on_the_loop_is_evidence_without_sql(client: str) -> None:
+    run = Run(sources=("http", "rest-client"))
+    run.request("/loop", _call(client=client))
+    found = run.only()
+    assert found["sentence"] == (
+        f"`GET /loop` started 1 {client} call on an event-loop thread, 500 ms in all and up to 500 ms for one, in 1 of "
+        "1 request that captured this client site, at `GET stock.test/stock/{…}`."
+    )
+    assert found["exemplarRequestIds"] == ["r1"]
+    assert run.cells() == [["r1", "MainThread", "GET stock.test/stock/{…}", "500"]]
+    detail: Any = run.service.insight(str(found["id"]))
+    assert detail["columns"] == ["Request", "Thread", "HTTP call", "Time (ms)"]
+    assert run.check()["eligibleRequests"] == 1
+    assert "sql" in run.check()["reason"]
+
+
+# ported: EventLoopBlockingTests.reactiveCompletionNamesAndWorkerOffloadsCannotBecomeBlockingHttpEvidence
+def test_async_clients_and_calls_in_a_worker_thread_are_no_evidence() -> None:
+    run = Run()
+    run.request("/worker", _call(False, "requests"))
+    run.request("/async", _call(True, "httpx.AsyncClient"))
+    run.request("/aiohttp", _call(True, "aiohttp"))
+    run.request("/unknown", _call(True, "unknown"))
+    assert run.observations() == []
+    assert run.check()["eligibleRequests"] == 1
+    assert run.check()["reason"] is None
+
+
+# ported: EventLoopBlockingTests.eitherHiddenChannelLeavesTheOtherChannelsFactsAndEligibilityIntact
+@pytest.mark.parametrize(
+    ("off", "subject", "named"),
+    [
+        ({"hidden": "sql-trace"}, "GET /remote", "sql"),
+        ({"sources": ("http", "sql")}, "GET /sql", "Without the rest-client source"),
+    ],
+    ids=["the SQL Trace panel is off", "the rest-client source is off"],
+)
+def test_a_hidden_source_leaves_the_facts_of_the_other_intact(off: dict[str, Any], subject: str, named: str) -> None:
+    run = Run(**off)
+    run.request("/remote", _call())
+    run.request("/sql", _sql())
+    run.request("/no-calls")
+    assert run.only()["subject"] == subject
+    assert run.check()["eligibleRequests"] == 1
+    assert named in (run.check()["reason"] or "")
+
+
+# ported: EventLoopBlockingTests.absentJdbcCaptureDoesNotMakeRetainedHttpCallsUnavailable
+def test_an_absent_sql_capture_does_not_make_retained_http_calls_unavailable() -> None:
+    run = Run(capture=SqlCapture.not_recorded(NOT_RECORDED))
+    run.request("/remote", _call())
+    assert run.check()["status"] == "EVALUATED"
+    assert NOT_RECORDED in run.check()["reason"]
+    assert "1 httpx.Client call " in run.only()["sentence"]
+
+
+def test_without_either_source_the_check_is_not_applicable() -> None:
+    run = Run(sources=("http",))
+    run.request("/remote")
+    assert run.check()["status"] == "NOT_APPLICABLE"
+    assert run.check()["reason"] == "No supported blocking-call source is recorded and visible."
+
+
+def test_the_advice_for_an_http_call_names_an_async_client_and_a_worker_thread() -> None:
+    run = Run()
+    run.request("/remote", _call())
+    found = run.only()
+    thread, client, wait, static = found["whatToCheck"]
+    assert "`def` instead of `async def`" in thread
+    assert "`run_in_threadpool`" in thread
+    assert "`httpx.AsyncClient`" in client
+    assert "`aiohttp`" in client
+    assert "serves no other request" in wait
+    assert "FASTAPI-ASYNC-002" in static
+    assert outbound.LIMITATION in found["limitations"]
+
+
 # ported: EventLoopBlockingTests.eligibleUnitsAreAUnionButEachFindingUsesOnlyItsCapturedSitePopulation
+def test_eligible_requests_are_a_union_of_both_sources_but_each_finding_uses_its_own_site() -> None:
+    run = Run()
+    run.request("/mixed", _sql(), _call())
+    run.request("/mixed", _sql())
+    run.request("/mixed", _call(False))
+    run.request("/mixed")
+    assert run.check()["eligibleRequests"] == 3
+    rows = {row["sentence"].rsplit("`", 2)[1]: (row["affected"], row["eligible"]) for row in run.observations()}
+    assert rows == {SITE: (2, 2), "GET stock.test/stock/{…}": (1, 2)}
+
+
 def test_eligible_requests_are_a_union_but_each_finding_uses_only_its_captured_site_population() -> None:
     run = Run()
     other = "app.stock:load:7"
@@ -168,7 +286,7 @@ def test_requests_without_statements_are_not_eligible() -> None:
 
 # ported: EventLoopBlockingTests.r2SqlOnlyCaptureGapsAreUnavailableRatherThanInsufficient
 def test_a_capture_gap_is_unavailable_rather_than_insufficient() -> None:
-    run = Run(capture=SqlCapture.not_recorded(NOT_RECORDED))
+    run = Run(capture=SqlCapture.not_recorded(NOT_RECORDED), sources=("http", "sql"))
     run.request("/no-calls")
     check = run.check()
     assert check["status"] == "UNAVAILABLE"
@@ -178,7 +296,7 @@ def test_a_capture_gap_is_unavailable_rather_than_insufficient() -> None:
 
 # ported: EventLoopBlockingTests.r2SqlOnlyCaptureGapsDoNotEraseRetainedJdbcExecutions
 def test_a_capture_gap_does_not_erase_retained_statements() -> None:
-    run = Run(capture=SqlCapture.not_recorded(NOT_RECORDED))
+    run = Run(capture=SqlCapture.not_recorded(NOT_RECORDED), sources=("http", "sql"))
     run.request("/orders", _sql())
     assert run.check()["status"] == "EVALUATED"
     assert "1 SQL statement " in run.only()["sentence"]

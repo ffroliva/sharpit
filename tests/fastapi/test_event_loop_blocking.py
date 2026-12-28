@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from starlette.concurrency import run_in_threadpool
@@ -422,3 +423,35 @@ def test_the_finding_names_the_line_that_ran_the_statement(engine: Any) -> None:
         for _ in range(3):
             assert client.get("/x").status_code == 200
         assert [f"`{__name__}:_query:" in row["sentence"] for row in _found(ctx)] == [True]
+
+
+def _call_out() -> int:
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200))) as client:
+        return client.get("https://stock.example.test/items").status_code
+
+
+async def _call_out_on_the_loop() -> int:
+    return _call_out()
+
+
+async def _call_out_awaited() -> int:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200))) as client:
+        return (await client.get("https://stock.example.test/items")).status_code
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "eligible", "found"),
+    [(_call_out_on_the_loop, 1, 1), (_call_out, 1, 0), (_call_out_awaited, 0, 0)],
+    ids=["httpx.Client in async def", "httpx.Client in def", "httpx.AsyncClient"],
+)
+def test_a_synchronous_http_call_is_reported_only_when_it_held_the_loop(
+    endpoint: Callable[[], Any], eligible: int, found: int
+) -> None:
+    app = FastAPI()
+    app.get("/call")(endpoint)
+    with _client(app) as (client, ctx):
+        assert client.get("/call").json() == 200
+        assert _check(ctx)["eligibleRequests"] == eligible
+        sentences = [row["sentence"] for row in _found(ctx)]
+    assert len(sentences) == found
+    assert all("`GET /call` started 1 httpx.Client call on an event-loop thread" in s for s in sentences)

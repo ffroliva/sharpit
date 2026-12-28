@@ -20,7 +20,7 @@ from sharpit.engine.capture.route_totals import RouteTotalsSnapshot
 from sharpit.engine.collectors.insights import listing, not_exercised
 from sharpit.engine.collectors.insights import pool_sizing as sizing
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
-from sharpit.engine.collectors.insights.kinds import pool_demand
+from sharpit.engine.collectors.insights.kinds import event_loop_blocking, pool_demand
 from sharpit.engine.collectors.insights.registry import KINDS
 from sharpit.engine.collectors.insights.requests import project_requests
 from sharpit.engine.collectors.insights.snapshot import (
@@ -577,8 +577,8 @@ class InsightsService:
         evaluate = observation.evaluate
         if evaluate is None:
             return _check(observation, "NOT_APPLICABLE", 0, 0, NOT_IMPLEMENTED), []
-        reads_sql = bool(observation.reads & SQL_SOURCES)
-        if not capture.recorded and reads_sql and not _has_retained_sql(observation, snapshot):
+        required = _required_sql(observation, snapshot)
+        if not capture.recorded and required and not _has_retained_sql(required, snapshot):
             return _check(observation, "UNAVAILABLE", 0, 0, capture.reason), []
         partial, unseen = _partial(observation, snapshot), _unseen(observation, snapshot)
         caveat = _sql_capture_caveat(observation, snapshot, capture)
@@ -604,11 +604,17 @@ class InsightsService:
         return check, [_row(observation, f, partial, unseen, mask) for f in evaluation.findings]
 
 
-def _has_retained_sql(observation: Observation, snapshot: Snapshot) -> bool:
-    """Whether any retained request has a child of a SQL/connection source this observation reads."""
-    sources = tuple(source for source in ("sql", "connection") if source in observation.reads & SQL_SOURCES)
-    if not sources:
-        return False
+def _required_sql(observation: Observation, snapshot: Snapshot) -> frozenset[str]:
+    """The SQL sources the check cannot do without: ``event-loop-blocking`` has SQL alone to judge while no outbound
+    HTTP call is recorded (``sqlOnlyEventLoop``)."""
+    if observation.kind == event_loop_blocking.KIND and not snapshot.available(outbound.SOURCE):
+        return frozenset({"sql"})
+    return observation.reads & SQL_SOURCES
+
+
+def _has_retained_sql(required: frozenset[str], snapshot: Snapshot) -> bool:
+    """Whether any retained request has a child of one of these SQL/connection sources."""
+    sources = tuple(source for source in ("sql", "connection") if source in required)
     return any(any(request.children[s] for s in sources) for request in project_requests(snapshot, *sources))
 
 
