@@ -114,7 +114,7 @@ def event_packet(
 def incomplete_packet(row: dict[str, Any]) -> tuple[dict[str, str | int | bool | None], int, int]:
     """The event of a recorder's row that has not ended: no duration, and an unknown boundary."""
     return event_packet(
-        epoch_millis=int(row["startTimestamp"]),
+        epoch_millis=int(row["_startedNs"]) // 1_000_000,
         duration_nanos=-1,
         trace_id=row["_otelTraceId"],
         request_id=row["_requestId"],
