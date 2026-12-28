@@ -334,6 +334,26 @@ def _orm_work() -> Row:
     }  # fmt: skip
 
 
+def _readonly_tx(run: Sampled, _: int) -> None:
+    tx: Row = {
+        "source": "transaction", "rolledBack": False, "nested": False, "savepoint": False, "startNanos": 0,
+        "durationNanos": 20 * MS, "readOnly": False, "rollbackOnly": False, "failureClass": None, "begun": True,
+        "boundaryKnown": True, "thread": "t",
+    }  # fmt: skip
+    orm_clean: Row = {
+        "source": "orm", "persistenceUnit": None, "statementsIncomplete": False, "statements": 1,
+        "statementNanos": 5 * MS, "connectionAcquisitions": 1, "maxPoolAcquisitions": 1, "acquisitionNanos": None,
+        "flushes": 0, "commitFlushes": 0, "flushNanos": 0, "partialFlushes": 0, "partialFlushNanos": 0,
+        "unknownFlushes": 0, "unknownFlushNanos": 0, "dirtyEntities": 0, "entitiesInContext": 2,
+        "entitiesLowerBound": True, "wrote": False, "flushTimeline": [],
+    }  # fmt: skip
+    select: Row = {
+        "source": "sql", "sql": "select id from items where owner = ?", "callSite": "app.py:1", "dataSource": "db",
+        "failed": False, "provenance": "EXECUTION", "durationNanos": 5 * MS, "completedNanos": 10 * MS, "thread": "t",
+    }  # fmt: skip
+    run.request(f"GET {ITEMS}", tx, select, orm_clean)
+
+
 # one of ten sampled requests of a route, which together make the kind answer
 REQUEST_OF: dict[str, Callable[[Sampled, int], object]] = {
     "route-time-breakdown": lambda run, n: run.request(f"GET {ITEMS}", spent("sql", n * 40, 28)),
@@ -352,6 +372,7 @@ REQUEST_OF: dict[str, Callable[[Sampled, int], object]] = {
     "large-persistence-context": lambda run, _: run.request(f"POST {ITEMS}", _orm_work()),
     "slow-flush": lambda run, _: run.request(f"POST {ITEMS}", _orm_work()),
     "connection-reacquisition": lambda run, _: run.request(f"POST {ITEMS}", _orm_work()),
+    "readonly-candidate-transaction": _readonly_tx,
     "large-result-set": lambda run, _: run.request(f"GET {ITEMS}", _read(1, 900)),
     "ai-usage-by-route": lambda run, _: run.request(f"GET {ITEMS}", _model_call()),
     "framework-warnings-by-route": lambda run, _: run.request(f"GET {ITEMS}", _warned()),

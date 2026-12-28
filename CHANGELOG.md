@@ -7,6 +7,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The `readonly-candidate-transaction` Runtime Insights check, ported from BootUI 2.8.0 and adapted for SQLAlchemy
+  2.0, reports routes whose committed read-write ORM transactions changed no entity and issued no write. Implicit
+  rollbacks from closing a read session without committing are ignored; function calls, `SELECT ... FOR UPDATE`,
+  `nextval`, unreadable statements, and incomplete ORM sessions cannot be judged and are never candidates. Advice
+  recommends omitting `session.commit()` for reads and using `execution_options(postgresql_readonly=True)` on
+  PostgreSQL only.
 - The `connection-reacquisition` Runtime Insights check, ported from BootUI 2.8.0 and adapted for SQLAlchemy 2.0,
   reports routes whose ORM session re-acquires a connection from the same engine (excluding multi-engine
   `Session(binds=...)` transactions via the new `maxPoolAcquisitions` field on `orm` events), exempts two cheap borrows
