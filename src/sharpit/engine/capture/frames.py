@@ -101,6 +101,7 @@ def first_application_frame(frame: FrameType | None, limit: int = 64) -> FrameTy
     current = frame
     parent: Any = None
     greenlet_checked = False
+    passed = None  # the file of the last frame passed over: the frames of one library call mostly share it
     try:
         for _ in range(limit):
             if current is None:
@@ -112,8 +113,10 @@ def first_application_frame(frame: FrameType | None, limit: int = 64) -> FrameTy
                 current, parent = parent.gr_frame, getattr(parent, "parent", None)
                 if current is None:
                     return None
-            if is_application_frame(current.f_code.co_filename):
+            filename = current.f_code.co_filename
+            if filename is not passed and is_application_frame(filename):
                 return current
+            passed = filename
             current = current.f_back
         return None
     finally:

@@ -101,25 +101,17 @@ def category_of(sql: str) -> str:
 # --- call site ------------------------------------------------------------------------------------------------------
 
 
-def _starting_call_site_frame() -> FrameType | None:
-    try:
-        # The transaction path skips this helper, call_site, _begin, tx_begin/tx_savepoint,
-        # SQLAlchemy's event dispatcher (__call__), and _begin_impl/_savepoint_impl.
-        return sys._getframe(6)  # pyright: ignore[reportPrivateUsage]
-    except ValueError:
-        try:
-            return sys._getframe(2)  # pyright: ignore[reportPrivateUsage]
-        except ValueError:
-            return None
-
-
 def call_site(frame: FrameType | None) -> str | None:
     """The first application frame as ``module:function:line``, walking at most 64 frames; an ``AsyncSession``
     statement runs in a greenlet holding only SQLAlchemy frames, so the walk continues into its parent."""
-    app_frame = first_application_frame(
-        frame if frame is not None else _starting_call_site_frame(),
-        limit=MAX_CALL_SITE_FRAMES,
-    )
+    if frame is None:
+        try:
+            # The transaction path skips call_site, _begin, tx_begin/tx_savepoint, SQLAlchemy's event dispatcher
+            # (__call__), and _begin_impl/_savepoint_impl.
+            frame = sys._getframe(5)  # pyright: ignore[reportPrivateUsage]
+        except ValueError:
+            frame = sys._getframe(0).f_back  # pyright: ignore[reportPrivateUsage]
+    app_frame = first_application_frame(frame, MAX_CALL_SITE_FRAMES)
     if app_frame is None:
         return None
     return f"{app_frame.f_globals.get('__name__', '?')}:{app_frame.f_code.co_name}:{app_frame.f_lineno}"
@@ -275,10 +267,10 @@ class SqlTraceRecorder:
 
         The last ``delta`` rows are exactly those recorded since the checkout while their ids have no gap. A reserve
         can hold older rows in the place of newer ones, which leaves a gap; a clear leaves fewer rows."""
+        if self._total == start_total:  # most transactions of a session that only read: no statement, so no lock
+            return 0 if self.recording else None
         with self._lock:
             delta = self._total - start_total
-            if delta == 0:
-                return 0 if self.recording else None
             if connection_id is None or delta < 0 or delta > min(self._entries.capacity, MAX_COUNTED_ROWS):
                 return None
             recent = self._entries.newest_first(delta)
