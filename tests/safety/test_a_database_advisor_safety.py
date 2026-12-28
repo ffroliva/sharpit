@@ -73,7 +73,7 @@ def test_database_advisor_get_no_side_effects(no_side_effects: SideEffectGuard) 
         no_side_effects.rebaseline()  # install() and the engine's dialect import are not the GET under test
         report = client.get("/sharpit/api/database-advisor")
         page = client.get("/sharpit/api/database-advisor/rules/DB-SCHEMA-001/violations", params={"scanId": "x"})
-        no_side_effects.finish()  # before the shutdown, which is no read
+        no_side_effects.reads_done()
 
     assert report.status_code == 200
     assert page.status_code == 409
