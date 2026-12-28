@@ -36,7 +36,7 @@ KIND = "event-loop-blocking"
 TITLE = "Blocking on event loops"
 MINIMUM_TIER = "REQUEST_ID"
 READS: frozenset[str] = frozenset()
-OPTIONAL_READS: frozenset[str] = frozenset({"sql", "rest-client"})
+OPTIONAL_READS: frozenset[str] = frozenset({"sql", outbound.SOURCE})
 IMPLEMENTED = True
 
 SYNCHRONOUS_CLIENTS = frozenset({"httpx.Client", "requests", "urllib3", "urllib.request"})  # a call blocks its thread
@@ -149,7 +149,7 @@ def _blocking_work(request: Request, sites: dict[str, _Site]) -> Iterator[tuple[
         sql = event.get("sql")
         if event.get("provenance") == "EXECUTION" and isinstance(sql, str):
             yield event, _statement_site(sites, event, sql), _text(sql)
-    for event in request.children["rest-client"]:
+    for event in request.children[outbound.SOURCE]:
         client = event.get("clientType")
         if isinstance(client, str) and client in SYNCHRONOUS_CLIENTS:
             call = rest_label(event)
@@ -200,7 +200,7 @@ def _finding(route: str, key: str, site: _Site) -> Finding:
 def evaluate(snapshot: Snapshot) -> Evaluation:
     routes: dict[str, dict[str, _Site]] = {}
     eligible = unclassified = 0
-    for request in project_requests(snapshot, "sql", "rest-client"):
+    for request in project_requests(snapshot, "sql", outbound.SOURCE):
         judged, unknown = _judge(request, routes.setdefault(request.route, {}))
         eligible += judged
         unclassified += unknown

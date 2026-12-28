@@ -453,5 +453,9 @@ def test_a_synchronous_http_call_is_reported_only_when_it_held_the_loop(
         assert client.get("/call").json() == 200
         assert _check(ctx)["eligibleRequests"] == eligible
         sentences = [row["sentence"] for row in _found(ctx)]
+        details: list[Any] = [insights_service(ctx).insight(row["id"]) for row in _found(ctx)]
+        threads = {event["thread"] for event in ctx.capture.journal.records("rest-client")}
     assert len(sentences) == found
+    assert all(row["cells"][1] in threads - {""} for detail in details for row in detail["rows"])
+    assert all(row["cells"][2] == "GET stock.example.test/items" for detail in details for row in detail["rows"])
     assert all("`GET /call` started 1 httpx.Client call on an event-loop thread" in s for s in sentences)

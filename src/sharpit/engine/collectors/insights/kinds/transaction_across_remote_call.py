@@ -39,7 +39,7 @@ KIND = "transaction-across-remote-call"
 TITLE = "Transactions open across remote calls"
 MINIMUM_TIER = "REQUEST_ID"
 READS: frozenset[str] = frozenset({"transaction"})
-OPTIONAL_READS: frozenset[str] = frozenset({"connection", "rest-client", "ai"})
+OPTIONAL_READS: frozenset[str] = frozenset({"connection", outbound.SOURCE, "ai"})
 IMPLEMENTED = True
 
 MIN_TRANSACTIONS = 3
@@ -167,7 +167,7 @@ class _Method:
 
 
 def not_applicable(snapshot: Snapshot) -> str | None:
-    if not snapshot.available("rest-client") and not snapshot.available("ai"):
+    if not snapshot.available(outbound.SOURCE) and not snapshot.available("ai"):
         return NOT_RECORDED
     return ids_withheld(snapshot, "calls cannot be placed in the transactions of a request")
 
@@ -341,7 +341,7 @@ def _finding(snapshot: Snapshot, route: str, name: str, method: _Method, eligibl
         limitations=[
             *limitations,
             PLACED_BY_TIME,
-            *([outbound.LIMITATION] if snapshot.available("rest-client") else []),
+            *([outbound.LIMITATION] if snapshot.available(outbound.SOURCE) else []),
         ],
     )
 
@@ -371,7 +371,7 @@ class _Sources:
     def __init__(self, snapshot: Snapshot) -> None:
         self.snapshot = snapshot
         self.ai, self.rest, self.connections, self.statements = (
-            events_by_request(snapshot, source) for source in ("ai", "rest-client", "connection", "sql")
+            events_by_request(snapshot, source) for source in ("ai", outbound.SOURCE, "connection", "sql")
         )
 
     def judge(self, request: Request, methods: dict[str, _Method]) -> bool:
