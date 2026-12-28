@@ -545,12 +545,13 @@ class TransactionRecorder:
 
 
 def _enabled(ctx: SharpitContext) -> TransactionRecorder | None:
-    recorder = ctx.capture.transactions
+    capture, settings = ctx.capture, ctx.settings
+    recorder = capture.transactions
     if (
         isinstance(recorder, TransactionRecorder)
-        and ctx.settings.transactions_enabled
-        and ctx.settings.panels["transactions"].enabled
-        and SOURCE not in getattr(ctx.capture, "suspended_sources", ())
+        and settings.transactions_enabled
+        and settings.panels["transactions"].enabled
+        and SOURCE not in getattr(capture, "suspended_sources", ())
         and (recorder.recording or recorder.journal.accepts(transaction_journal.SOURCE))
     ):
         return recorder
@@ -563,14 +564,21 @@ _UNSET = object()
 def _targets(conn: Any, info: Any = _UNSET) -> list[SharpitContext]:
     if INTERNAL.get():
         return []
-    contexts = [ctx for ref in _context_refs if (ctx := ref()) is not None]
     req_info = REQUEST.get() if info is _UNSET else info
     if req_info is not None:
-        return [ctx for ctx in contexts if ctx.context_id == req_info.context_id]
+        wanted = req_info.context_id
+        return [ctx for ref in _context_refs if (ctx := ref()) is not None and ctx.context_id == wanted]
     engine = getattr(conn, "engine", None)
-    held = [ctx for ctx in contexts if (registry := ctx.capture.engine_registry) is not None and registry.holds(engine)]
+    held = [
+        ctx
+        for ref in _context_refs
+        if (ctx := ref()) is not None
+        and (registry := ctx.capture.engine_registry) is not None
+        and registry.holds(engine)
+    ]
     if held:
         return held
+    contexts = [ctx for ref in _context_refs if (ctx := ref()) is not None]
     fallback: list[SharpitContext] = []
     try:
         fallback = dispatch._targets(engine)  # pyright: ignore[reportPrivateUsage]  # SQL Trace fallback for unregistered engines
@@ -607,7 +615,6 @@ def _savepoints(info: dict[str, Any]) -> list[tuple[str | None, list[Tracked]]]:
 def _close(
     items: list[Tracked],
     status: str,
-    *,
     error: BaseException | None = None,
     settle: bool | None = None,
 ) -> None:
@@ -647,46 +654,47 @@ def _begin(  # NOSONAR - per-transaction hot path with a budget; a split adds a 
     conn_info: dict[str, Any] | None = None,
 ) -> None:
     resolved_info = conn.info if conn_info is None else conn_info  # a property chain: one read per listener
-    stack = _stack(resolved_info)
+    stack: list[Tracked] = resolved_info.setdefault("sharpit_tx", [])
     if parent_ids is None:
         if stack:
             _close(stack, "UNKNOWN")
             stack.clear()
-        if savepoints := resolved_info.get(SAVEPOINTS):
-            savepoints.clear()
-        resolved_info.pop(LAST_ERROR, None)
+        if SAVEPOINTS in resolved_info:
+            resolved_info[SAVEPOINTS].clear()
+        if LAST_ERROR in resolved_info:
+            del resolved_info[LAST_ERROR]
     req_info = REQUEST.get()
     targets = [(ctx, recorder) for ctx in _targets(conn, req_info) if (recorder := _enabled(ctx)) is not None]
     if not targets:
         return
     otel_trace_id = otel.current_trace_id()
-    connection_id = _connection_id(conn)
     journal_offer = not _is_autocommit(conn)
     thread_name = threading.current_thread().name
     sampled = req_info is None or req_info.sampled or req_info.call_returned
     for ctx, recorder in targets:
-        if not recorder.recording and not journal_offer:
+        recording = recorder.recording
+        if not recording and not journal_offer:
             continue
         try:
             parent = parent_ids.get(id(recorder)) if parent_ids else None
             method = call_site(None) if ctx.settings.sql_trace_capture_call_site else "unknown"
             request_id = req_info.id if req_info is not None and req_info.context_id == ctx.context_id else None
-            entry_id = recorder.begin(
+            entry_id = recorder.begin(  # by position: cheaper than matching twelve names per begin
                 id(conn),
-                parent=parent,
-                method=method or "unknown",
-                thread=thread_name,
-                trace_id=request_id,
-                connection_id=connection_id,
-                request_id=request_id,
-                otel_trace_id=otel_trace_id,
-                savepoint=savepoint,
-                journal_offer=journal_offer,
-                journal_accepts=None if recorder.recording else True,
-                sampled=sampled,
+                parent,
+                method or "unknown",
+                thread_name,
+                request_id,
+                _connection_id(conn) if recording else None,  # only a panel's row counts its statements
+                request_id,
+                otel_trace_id,
+                savepoint,
+                journal_offer,
+                None if recording else True,
+                sampled,
             )
             if entry_id >= 0:
-                stack.append((weakref.ref(recorder), entry_id))
+                stack.append((recorder.ref, entry_id))
         except Exception as exc:  # noqa: BLE001 - never alter the application's transaction
             dispatch._context_failed(ctx, exc)  # pyright: ignore[reportPrivateUsage]
 
@@ -706,13 +714,19 @@ def _pop_last_error(info: dict[str, Any], min_depth: int = 0) -> BaseException |
 
 def _end(info: dict[str, Any], status: str) -> list[Tracked]:
     """End every open row of the connection; the rows it ended."""
-    stack = _stack(info)
-    closing = stack[:]
-    stack.clear()
-    if savepoints := info.get(SAVEPOINTS):
-        savepoints.clear()
+    closing: list[Tracked] = info.get("sharpit_tx", ())
+    info["sharpit_tx"] = []
+    if SAVEPOINTS in info:
+        info[SAVEPOINTS].clear()
     error = _pop_last_error(info) if LAST_ERROR in info else None
-    _close(closing, status, error=error if status == "ROLLED_BACK" else None)
+    if status != "ROLLED_BACK":
+        error = None
+    for ref, entry_id in closing:  # ``_close`` in place: it is one call per transaction
+        if (recorder := ref()) is not None:
+            try:
+                recorder.end(entry_id, status, error, status == "COMMITTED")
+            except Exception as exc:  # noqa: BLE001 - never alter the application's transaction
+                dispatch.routing_failed(exc)
     return closing
 
 
