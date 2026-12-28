@@ -118,3 +118,11 @@ def test_one_process_runs_each_node_from_the_files_as_they_are(scratch_sharpit: 
     code, output = run_node(scratch_sharpit, node)
     assert code == 0, output[-2000:]
     assert worker_of(scratch_sharpit) is worker
+
+
+def test_a_planted_build_keeps_its_state_out_of_the_checkout(scratch_sharpit: Path) -> None:
+    code, output = run_node(
+        scratch_sharpit, "tests/masking/test_a12_resolver.py::test_the_unseen_database_limit_is_pinned"
+    )
+    assert code == 0, output[-2000:]
+    assert (scratch_sharpit.parent.parent / "state" / "identity.key").is_file()

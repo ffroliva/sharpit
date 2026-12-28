@@ -73,6 +73,7 @@ def worker_of(copy: Path) -> subprocess.Popen[str]:
             (str(copy.parent), str(ROOT), str(ROOT / "tests"), env.get("PYTHONPATH", ""))
         )
         env["PYTHONIOENCODING"] = "utf-8"
+        env["SHARPIT_STATE_DIR"] = str(copy.parent.parent / "state")  # no conftest there keeps it out of the checkout
         _workers[copy] = subprocess.Popen(
             [sys.executable, "-m", "tests.masking.node_worker", str(copy)],
             cwd=ROOT,
