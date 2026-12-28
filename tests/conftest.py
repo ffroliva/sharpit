@@ -457,6 +457,11 @@ class SideEffectGuard:
         self._interpreter = _interpreter_state()
         self.source_reads.clear()
 
+    def installed(self) -> None:
+        """Take the interpreter state from now on: an installation registers its hooks, and only a read may not. The
+        files, the environment, the logger levels and the recorded violations keep their baseline."""
+        self._interpreter = _interpreter_state()
+
     def block_network(self) -> None:
         for owner, attr in ((socket.socket, "connect"), *((socket, n) for n in _BLOCKED[1:])):
             self._originals.append((owner, attr, getattr(owner, attr)))

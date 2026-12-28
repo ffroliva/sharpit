@@ -41,8 +41,10 @@ large object graph can take more than 100 ms. The threshold keeps the second kin
   unraisable, as for every function in `gc.callbacks`.
 - The pauses after the last request reach the journal with the next request.
 
-## Enforcement
+## Enforced by
 
+- `src/sharpit/engine/sensors/gc_pauses.py` holds the function and the ring; `src/sharpit/fastapi/capture.py` registers
+  it with the other hooks and charges each finished request.
 - `tests/engine/test_import_boundary.py` permits the two calls in that one file and nothing else.
 - `tests/engine/sensors/test_gc_pauses.py` covers the threshold, the ring, held locks, tracked objects and errors.
 - `tests/fastapi/test_gc_pauses_capture.py` covers registration, suspension and removal.

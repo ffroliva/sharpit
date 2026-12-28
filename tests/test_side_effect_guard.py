@@ -189,6 +189,27 @@ def test_finish_reports_a_read_that_changed_something_and_leaves_the_fixture_to_
     assert guard.finished is False
 
 
+def test_an_installation_may_register_a_hook_and_a_read_after_it_may_not(tmp_path: Path) -> None:
+    guard = SideEffectGuard(tmp_path / "state")
+    undo = _append_gc_callback(tmp_path)
+    try:
+        guard.installed()
+        guard.verify()
+    finally:
+        undo()
+    with pytest.raises(AssertionError, match=r"interpreter state changed: gc\.callbacks"):
+        guard.verify()
+
+
+def test_an_installation_that_wrote_or_called_out_is_still_reported(tmp_path: Path) -> None:
+    guard = SideEffectGuard(tmp_path)
+    guard.violations.append("socket.connect")
+    (tmp_path / "written").write_text("x", encoding="utf-8")
+    guard.installed()
+    with pytest.raises(AssertionError, match=r"socket\.connect; state dir changed: .*written"):
+        guard.verify()
+
+
 def test_what_a_shutdown_changes_after_finish_does_not_fail_the_reads(no_side_effects: SideEffectGuard) -> None:
     no_side_effects.finish()
     no_side_effects.violations.append("sys.monitoring.free_tool_id")

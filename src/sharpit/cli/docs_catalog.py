@@ -62,6 +62,11 @@ TOPICS = {
         "SQL row-limit facts",
         "Why the row-limit verdict is read before masking and why 0.11.0 does not compute it at capture",
     ),
+    "decision-gc-pause-callback": (
+        "docs/decisions/gc-pause-callback.md",
+        "Garbage-collection pause callback",
+        "Why one function stays in gc.callbacks while requests are recorded and what it may not do",
+    ),
     "decision-connection-pool-evidence": (
         "docs/decisions/connection-pool-evidence.md",
         "Connection pool evidence",
