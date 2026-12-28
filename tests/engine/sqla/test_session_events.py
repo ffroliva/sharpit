@@ -641,12 +641,13 @@ def test_a_transaction_open_before_the_listeners_has_unknown_statements(nested: 
     handle = _install()
     wiring = handle.context.capture.wiring
     with orm.Session(handle.engine) as session:
-        session.execute(sa.text("select 1"))
         wiring.suspend_hook(HOOK_SQLA_LISTENERS)
+        session.execute(sa.text("select 1"))
         wiring.resume_hook(HOOK_SQLA_LISTENERS)
         with _request(handle):
             if nested:
                 session.begin_nested()
+                session.execute(sa.text("select 1"))  # the savepoint begins before any flush
             session.add(Item(name="a"))
             session.flush()
             session.commit()
