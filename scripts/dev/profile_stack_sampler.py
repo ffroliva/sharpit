@@ -35,7 +35,7 @@ import tracemalloc
 import types
 import weakref
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any, cast
 
@@ -620,8 +620,7 @@ def _enqueue_children(obj: object, queue_objs: deque[object]) -> None:
         queue_objs.extend(mapping.keys())
         queue_objs.extend(mapping.values())
     elif isinstance(obj, (list, tuple, set, frozenset, deque)):
-        items = cast("tuple[object, ...]", tuple(obj))
-        queue_objs.extend(items)
+        queue_objs.extend(cast("Iterable[object]", obj))
     elif hasattr(obj, "__dict__"):
         queue_objs.append(obj.__dict__)
 
