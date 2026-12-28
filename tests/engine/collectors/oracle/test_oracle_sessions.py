@@ -498,7 +498,7 @@ def _name(column: str, said: str, exposure: Exposure = Exposure.MASKED, mask_sec
 
 
 @pytest.mark.parametrize("mask_secrets", [True, False])
-@pytest.mark.parametrize("column", ["module", "action", "client_identifier"])
+@pytest.mark.parametrize("column", ["module", "action"])
 @pytest.mark.parametrize(
     ("said", "hidden"),
     [
@@ -516,8 +516,7 @@ def test_a_name_that_the_server_may_have_cut_is_hidden(
     column: str, said: str, hidden: bool, mask_secrets: bool
 ) -> None:
     current = _name(column, said, mask_secrets=mask_secrets)
-    shown = "clientIdentifier" if column == "client_identifier" else column
-    assert _column(current, shown) == [MASK if hidden else said]
+    assert _column(current, column) == [MASK if hidden else said]
     assert _section(current)["reason"] == (CUT_NAMES if hidden else None)
 
 
@@ -539,21 +538,27 @@ def test_a_machine_that_the_server_may_have_cut_is_hidden_unless_it_is_a_host(sa
     assert _column(_name("machine", said), "machine") == [MASK if hidden else said]
 
 
-CUT = {"module": 64, "action": 64, "client_identifier": 64, "program": 84, "machine": 64}
-CUT_SHOWN = ("module", "action", "clientIdentifier", "program", "machine")
+# measured on Oracle Database Free 23.26: the server refuses a longer one with ORA-28264, so none was cut
+def test_a_client_identifier_as_long_as_its_column_is_whole() -> None:
+    current = _name("client_identifier", "a" * 64)
+    assert _column(current, "clientIdentifier") == ["a" * 64]
+    assert _section(current)["reason"] is None
+
+
+CUT = {"module": 64, "action": 64, "program": 84, "machine": 64}
 
 
 def test_a_cut_address_is_hidden_in_full_too() -> None:
     full, said = Exposure.FULL, {column: ADDRESS.ljust(84, "x")[:size] for column, size in CUT.items()}
     current = _collect(said, masker=Masker(full, False), exposure=full)
-    assert _column(current, *CUT_SHOWN) == [(MASK,) * 5]
+    assert _column(current, *CUT) == [(MASK,) * 4]
     assert _section(current)["reason"] == CUT_NAMES
 
 
 def test_another_long_name_is_shown_in_full() -> None:
     full, said = Exposure.FULL, {column: "a/b:" * (size // 4) for column, size in CUT.items()}
     current = _collect(said, masker=Masker(full, True), exposure=full)
-    assert _column(current, *CUT_SHOWN) == [tuple(said.values())]
+    assert _column(current, *CUT) == [tuple(said.values())]
     assert _section(current)["reason"] is None
 
 

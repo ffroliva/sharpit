@@ -12,8 +12,9 @@ _MAX_DIGITS = 200  # an Oracle NUMBER has at most 126 digits before the point
 _EXACT_FLOAT = 2**53  # from here on a float may stand for a neighbour of the number the server sent
 _DIGITS = re.compile(r"\d+")
 # How many bytes V$SESSION keeps of what a client says of itself (Oracle Database Free 23.26; the 48 is documented for
-# older servers). A character that does not fit can leave up to three of them free.
-_KEPT = {"module": (64,), "action": (64,), "client_identifier": (64,), "program": (48, 84), "machine": (64,)}
+# older servers). A character that does not fit can leave up to three of them free. A client identifier is never cut:
+# the server refuses one of more than 64 bytes.
+_KEPT = {"module": (64,), "action": (64,), "program": (48, 84), "machine": (64,)}
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\s]+")
 _SCHEME = re.compile(r"[a-z][\w+.-]*://", re.IGNORECASE | re.ASCII)
 _USER_PARAMETER = re.compile(r"([?&;]user(?:name)?=)[^&;\s]*", re.IGNORECASE)
@@ -143,7 +144,7 @@ def withheld(column: str, value: object, exposure: Exposure) -> bool:
     """Whether a client's name is hidden whole, because the server may have cut it: a secret is known only with its end.
     ``FULL`` hides the password of a URL too, and a ``machine`` is the name of a host unless a sign of an address stands
     in it."""
-    if value is None or exposure is Exposure.METADATA_ONLY:
+    if value is None or column not in _KEPT or exposure is Exposure.METADATA_ONLY:
         return False
     said, kept = str(value), _KEPT[column]
     size = len(said.encode("utf-8", "replace"))
