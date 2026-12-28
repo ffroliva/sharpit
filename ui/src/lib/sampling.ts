@@ -1,94 +1,83 @@
-import type { RequestProfile, RuntimeJournalStatus } from './types';
+import type { ActivitySampling, RequestProfile } from './types';
 
-export const FALLBACK_NOT_SAMPLED_NOTE = 'Kept because it failed or was slow. Its SQL was not recorded.';
+export const NOT_SELECTED_PROFILE_WARNING =
+  'Not selected by request sampling: the total SQL time and its share are unknown.';
 
-const NOT_SAMPLED_PREFIX = 'Request sampling did not select this request';
-const ADAPTIVE_WARNING_PREFIX = 'Adaptive sampling kept ';
-const LEFT_OUT_MARKER = 'adaptive sampling left it out';
-const NOT_CHECKED_RE = /\b(\d[\d,]*)\s+requests?\s+that the request sampling did not select were not checked in full\./;
+export const UNKNOWN_SAMPLED_PROFILE_WARNING =
+  'Whether request sampling selected this request is unknown: SQL can be missing here, so its total time and share are unknown.';
+
+export const UNKNOWN_NOT_CHECKED_WARNING =
+  'How many requests that request sampling did not select were not checked in full is unknown.';
+
+const REQUEST_ID_RE = /^[0-9a-f]{16}$/i;
 
 const validCount = (value: number | null | undefined): number | null =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 
-/** Whether the runtime journal status indicates adaptive sampling is enabled. */
-export function isSamplingEnabled(status: RuntimeJournalStatus | null | undefined): boolean {
-  if (!status || !status.enabled) return false;
-  const threshold = validCount(status.samplingThresholdPerSecond);
-  const unsampled = validCount(status.unsampledRequests);
-  return (
-    status.adaptiveSamplingActive === true ||
-    (threshold !== null && threshold > 0) ||
-    (unsampled !== null && unsampled > 0)
-  );
-}
+const shown = (value: number | null): string => value?.toLocaleString() ?? 'unknown';
 
-/** Whether adaptive sampling has left out requests (or the left-out count is unknown while sampling is on). */
-export function hasLeftOutRequests(
-  status: RuntimeJournalStatus | null | undefined,
-  warnings: readonly string[] | null | undefined = [],
-): boolean {
-  if ((warnings ?? []).some((w) => w.startsWith(ADAPTIVE_WARNING_PREFIX))) return true;
-  if (!isSamplingEnabled(status)) return false;
-  const unsampled = validCount(status?.unsampledRequests);
-  return unsampled === null || unsampled > 0;
+/** Whether some requests were not selected, or it is not known. `null` is the server's "sampling is off". */
+export function hasNotSelectedRequests(sampling: ActivitySampling | null | undefined): boolean {
+  return sampling !== null && validCount(sampling?.unsampledRequests) !== 0;
 }
 
 export interface SamplingBanner {
-  active: boolean;
-  label: 'active' | 'quiet';
+  state: 'active' | 'quiet' | 'unknown';
   summary: string;
 }
 
+/** The Live Activity sampling line, or `null` when sampling is off. What is missing reads "unknown", never `0`. */
+export function samplingBanner(sampling: ActivitySampling | null | undefined): SamplingBanner | null {
+  if (sampling === null) return null;
+  const above = sampling?.aboveThreshold;
+  const state = above === true ? 'active' : above === false ? 'quiet' : 'unknown';
+  const selected = validCount(sampling?.sampledRequests);
+  const notSelected = validCount(sampling?.unsampledRequests);
+  const threshold = validCount(sampling?.thresholdPerSecond);
+  const total = selected !== null && notSelected !== null ? selected + notSelected : null;
+
+  const parts = [`Sampling: ${shown(selected)} of ${shown(total)} requests selected`];
+  if (notSelected === null) parts.push('not-selected count unknown');
+  else if (notSelected > 0) parts.push(`${shown(notSelected)} not selected`);
+  if (threshold !== null) {
+    const now = { active: 'now above', quiet: 'now at or below', unknown: 'threshold' }[state];
+    parts.push(`${now} ${shown(threshold)} requests/s`);
+  }
+  return { state, summary: parts.join(' · ') };
+}
+
+export type RequestSamplingState = 'sampled' | 'not-selected' | 'unknown';
+
+/** Reads `childrenSampled` from the request profile; missing or null reads as unknown, never as sampled. */
+export function requestSamplingState(profile: RequestProfile | null | undefined): RequestSamplingState {
+  if (profile?.childrenSampled === true) return 'sampled';
+  if (profile?.childrenSampled === false) return 'not-selected';
+  return 'unknown';
+}
+
+/** Whether filter text looks like a sharpit 16-hex request identifier. */
+export function isRequestIdCandidate(text: string): boolean {
+  return REQUEST_ID_RE.test(text.trim());
+}
+
 /**
- * Formats the Live Activity sampling status line from `/activity/journal`, covering the whole run since the
- * application started. Returns `null` when sampling is off. Missing counts render as "unknown", never as `0`.
+ * Encodes a request id for a single path segment under `api/activity/request/`.
+ * Dot segments (`.` and `..`) are double-encoded because WHATWG URL normalization collapses both `.` and `%2E`.
  */
-export function samplingBanner(status: RuntimeJournalStatus | null | undefined): SamplingBanner | null {
-  if (!status || !isSamplingEnabled(status)) return null;
-  const active = status.adaptiveSamplingActive === true;
-  const sampled = validCount(status.sampledRequests);
-  const unsampled = validCount(status.unsampledRequests);
-  const total = sampled !== null && unsampled !== null ? sampled + unsampled : null;
-  const threshold = validCount(status.samplingThresholdPerSecond);
-
-  const keptText = sampled !== null ? sampled.toLocaleString() : 'unknown';
-  const totalText = total !== null ? total.toLocaleString() : 'unknown';
-  const parts = [`Sampling: ${keptText} of ${totalText} requests recorded since the application started`];
-
-  if (unsampled === null) {
-    parts.push('left-out count unknown');
-  } else if (unsampled > 0) {
-    parts.push(`${unsampled.toLocaleString()} left out`);
-  }
-
-  if (threshold !== null && threshold > 0) {
-    parts.push(`${active ? 'above' : 'threshold'} ${threshold.toLocaleString()} requests/s`);
-  }
-
-  return { active, label: active ? 'active' : 'quiet', summary: parts.join(' · ') };
+export function encodeRequestIdPath(id: string): string {
+  const encoded = encodeURIComponent(id);
+  return encoded === '.' || encoded === '..' ? encoded.replaceAll('.', '%252E') : encoded;
 }
 
-/** Returns the server's unsampled-request note from a request profile, or `null` when the request was sampled. */
-export function profileNotSampledNote(profile: RequestProfile | null | undefined): string | null {
-  if (!profile) return null;
-  const serverNote = (profile.notes ?? []).find((n) => n.startsWith(NOT_SAMPLED_PREFIX));
-  if (serverNote) return serverNote;
-  if (profile.request?.childrenSampled === false) return FALLBACK_NOT_SAMPLED_NOTE;
-  return null;
-}
-
-/** Whether an unavailable profile reason explains that adaptive sampling left the request out. */
-export function isLeftOutProfileReason(reason: string | null | undefined): boolean {
-  return typeof reason === 'string' && reason.toLowerCase().includes(LEFT_OUT_MARKER);
-}
-
-/** Extracts the server's "N requests ... were not checked in full." sentence when N > 0, else `null` (hidden at 0). */
-export function requestsNotCheckedSentence(limitations: readonly string[] | null | undefined): string | null {
-  for (const line of limitations ?? []) {
-    const match = NOT_CHECKED_RE.exec(line);
-    if (!match) continue;
-    const count = Number(match[1]!.replaceAll(',', ''));
-    if (Number.isFinite(count) && count > 0) return match[0];
-  }
-  return null;
+/**
+ * Formats the Side Effects not-checked warning from structured `requestsNotSampled`.
+ * Known `0` hides the warning; positive counts name the count; null or missing reads as unknown and warns.
+ */
+export function requestsNotCheckedNotice(count: number | null | undefined): string | null {
+  const valid = validCount(count);
+  if (valid === null) return UNKNOWN_NOT_CHECKED_WARNING;
+  if (valid === 0) return null;
+  return valid === 1
+    ? '1 request that request sampling did not select was not checked in full.'
+    : `${valid.toLocaleString()} requests that request sampling did not select were not checked in full.`;
 }

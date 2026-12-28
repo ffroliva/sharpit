@@ -243,34 +243,31 @@ export interface ActivityEntry {
   profileable: boolean;
   sqlNPlusOneSuspected: boolean;
 }
+export interface ActivitySampling {
+  aboveThreshold: boolean | null;
+  thresholdPerSecond: number | null;
+  sampledRequests: number | null;
+  unsampledRequests: number | null;
+}
 export interface ActivityReport {
   available: boolean;
   entries: ActivityEntry[];
   kpis: Record<string, number | string | null>;
   sources: string[];
   warnings: string[];
-}
-export interface RuntimeJournalStatus {
-  enabled: boolean;
-  runId: string | null;
-  retainedEvents: number;
-  evictedEvents: number;
-  droppedEvents: number;
-  adaptiveSamplingActive?: boolean | null;
-  samplingThresholdPerSecond?: number | null;
-  sampledRequests?: number | null;
-  unsampledRequests?: number | null;
+  sampling?: ActivitySampling | null; // null: sampling is off; missing: not known
 }
 export interface SqlGroup { sql: string; category: string; executions: number; totalDurationMillis: number; maxDurationMillis: number; potentialNPlusOne: boolean; callSites: string[] }
 export interface RequestProfile {
   available: boolean;
   unavailableReason: string | null;
-  request: (Partial<ActivityEntry> & { method?: string | null; path?: string | null; summary?: string | null; childrenSampled?: boolean | null }) | null;
+  request: (Partial<ActivityEntry> & { method?: string | null; path?: string | null; summary?: string | null }) | null;
   sqlGroups: SqlGroup[];
   sqlCorrelationApproximate: boolean;
   exceptions: { exceptionClassName?: string; message?: string | null }[];
   timing: { totalMs: number | null; sqlMs: number | null; sqlCount: number | null; sqlPercent: number | null } | null;
   notes: string[];
+  childrenSampled?: boolean | null;
 }
 
 export interface LogLine { timestamp: number; level: string; logger: string; message: string; thread: string | null }
@@ -552,6 +549,7 @@ export interface SideEffectsReport {
   unavailableReason: string | null;
   sensors: SideEffectsSensor[];
   limitations: string[];
+  requestsNotSampled?: number | null;
 }
 
 export interface SideEffectsRow {
@@ -590,4 +588,5 @@ export interface SideEffectsSensorReport {
   rows: SideEffectsRow[];
   page: { total: number; matched: number; offset: number; limit: number; returned: number; hasMore: boolean };
   limitations: string[];
+  requestsNotSampled?: number | null;
 }

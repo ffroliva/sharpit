@@ -46,6 +46,7 @@ function summary(overrides: Record<string, unknown> = {}) {
     unavailableReason: null,
     sensors: sensors(sensorOverrides),
     limitations: ['Only operations that pass through installed hooks are visible.'],
+    requestsNotSampled: 0,
     ...rest,
   };
 }
@@ -66,6 +67,7 @@ function sensorReport(id: string, rows: unknown[] = [], overrides: Record<string
     rows,
     page: { total: rows.length, matched: rows.length, offset: 0, limit: 50, returned: rows.length, hasMore: false },
     limitations: [],
+    requestsNotSampled: 0,
     ...overrides,
   };
 }

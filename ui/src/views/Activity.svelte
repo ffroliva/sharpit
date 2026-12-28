@@ -6,16 +6,18 @@
   import { trapTab } from '../lib/focusTrap';
   import { loader } from '../lib/load.svelte';
   import {
-    hasLeftOutRequests,
-    isLeftOutProfileReason,
-    isSamplingEnabled,
-    profileNotSampledNote,
+    NOT_SELECTED_PROFILE_WARNING,
+    UNKNOWN_SAMPLED_PROFILE_WARNING,
+    encodeRequestIdPath,
+    hasNotSelectedRequests,
+    isRequestIdCandidate,
+    requestSamplingState,
     samplingBanner,
   } from '../lib/sampling';
   import { scrollable } from '../lib/scrollable';
   import { openStream } from '../lib/sse';
   import { clock } from '../lib/status';
-  import type { ActivityEntry, ActivityReport, RequestProfile, RuntimeJournalStatus } from '../lib/types';
+  import type { ActivityEntry, ActivityReport, RequestProfile } from '../lib/types';
 
   let { q = '', request = '' }: { q?: string; request?: string } = $props();
 
@@ -23,7 +25,6 @@
   let query = $state(q);
   let type = $state('');
   let severity = $state('');
-  let journalStatus = $state<RuntimeJournalStatus | null>(null);
   let profile = $state<RequestProfile | null>(null);
   let profileError = $state<string | null>(null);
   let profileId = $state<string | null>(null);
@@ -32,38 +33,17 @@
   let opener: HTMLElement | null = null;
   let pointerStartedOnBackdrop = false;
   let profileSeq = 0;
-  let journalSeq = 0;
-
-  async function loadJournalStatus() {
-    const seq = ++journalSeq;
-    try {
-      const next = await get<RuntimeJournalStatus>('activity/journal');
-      if (seq === journalSeq && typeof next?.enabled === 'boolean') {
-        journalStatus = next;
-      }
-    } catch {
-      // Live Activity still functions when the journal status endpoint is absent or unavailable.
-    }
-  }
 
   const report = loader(() => get<ActivityReport>('activity', { type, severity, q: query }));
   $effect(() => {
     void report.reload();
   });
   $effect(() => {
-    untrack(() => void loadJournalStatus());
+    const stream = openStream('api/activity/stream', { onUpdate: () => void report.reload() });
     return () => {
-      journalSeq++;
+      stream.close();
+      profileSeq++;
     };
-  });
-  $effect(() => {
-    const stream = openStream('api/activity/stream', {
-      onUpdate: () => {
-        void report.reload();
-        if (isSamplingEnabled(journalStatus)) void loadJournalStatus();
-      },
-    });
-    return () => stream.close();
   });
   $effect(() => {
     const id = request.trim();
@@ -92,7 +72,7 @@
       drawer.focus();
     }
     try {
-      const next = await get<RequestProfile>(`activity/request/${encodeURIComponent(id)}`);
+      const next = await get<RequestProfile>(`activity/request/${encodeRequestIdPath(id)}`);
       if (seq !== profileSeq || profileId === null) return;
       profile = next;
     } catch (e) {
@@ -127,11 +107,6 @@
     target?.focus?.(); // BootUI's closeProfile(): no fallback when the opener is gone
   }
 
-  function retry() {
-    void report.reload();
-    void loadJournalStatus();
-  }
-
   const profileableEntries = $derived(report.data?.entries.filter((entry) => entry.type === 'REQUEST' && entry.profileable) ?? []);
   const profileIndex = $derived(profileId ? profileableEntries.findIndex((entry) => entry.id === profileId) : -1);
   function stepProfile(direction: -1 | 1) {
@@ -141,21 +116,21 @@
   const kpi = (v: number | string | null | undefined, unit = '') => (v === null || v === undefined ? '—' : `${v}${unit}`);
   const sevClass = { ERROR: 'danger', WARN: 'warn', SLOW: 'warn', OK: 'muted' } as const;
   const groups = $derived([...(profile?.sqlGroups ?? [])].sort((a, b) => Number(b.potentialNPlusOne) - Number(a.potentialNPlusOne)));
-  const banner = $derived(samplingBanner(journalStatus));
-  const samplingOn = $derived(banner !== null);
-  const leftOut = $derived(hasLeftOutRequests(journalStatus, report.data?.warnings));
-  const notSampledNote = $derived(profileNotSampledNote(profile));
-  const extraNotes = $derived(
-    profile ? (notSampledNote ? profile.notes.filter((n) => n !== notSampledNote) : profile.notes) : [],
-  );
-  const profileTitle = $derived(
-    profile?.request?.summary ??
-      (profile?.request?.method && profile?.request?.path ? `${profile.request.method} ${profile.request.path}` : null) ??
-      'Request profile',
-  );
+  const banner = $derived(report.data && samplingBanner(report.data.sampling));
+  // The live region is outside the shell, which drops its content on an error, and stays empty until the state changes.
+  let announcement = $state('');
+  let lastState: string | undefined;
+  $effect(() => {
+    if (!banner) return;
+    if (lastState && lastState !== banner.state) announcement = `Adaptive sampling ${banner.state}`;
+    lastState = banner.state;
+  });
+  const notSelected = $derived(report.data !== null && hasNotSelectedRequests(report.data.sampling));
+  const lookupId = $derived(isRequestIdCandidate(query) ? query.trim() : null);
+  const sampleState = $derived(requestSamplingState(profile));
 </script>
 
-<PanelShell title="Live Activity" loading={report.loading} error={report.error} onretry={retry} count={report.data ? `${report.data.entries.length} entries` : null}>
+<PanelShell title="Live Activity" loading={report.loading} error={report.error} onretry={report.reload} count={report.data ? `${report.data.entries.length} entries` : null}>
   {#snippet controls()}
     <div class="grow">
       <label class="visually-hidden" for="activity-q">Filter activity</label>
@@ -171,13 +146,13 @@
   {#if report.data}
     {@const r = report.data}
     {#if banner}
-      <p class="sampling-status sm muted" role="status">
-        <span class="tag" class:warn={banner.active}>{banner.label}</span>
+      <p class="sampling-status sm muted">
+        <span class="tag" class:warn={banner.state !== 'quiet'}>{banner.state}</span>
         <span>{banner.summary}</span>
       </p>
     {/if}
     <p class="kpis sm muted">
-      {#if leftOut}
+      {#if notSelected}
         {r.kpis.requestsPerMinute == null ? 'unknown' : r.kpis.requestsPerMinute} requests/min ·
         {r.kpis.errorRatePercent == null ? 'unknown errors' : `${r.kpis.errorRatePercent}% errors (sampled)`} ·
         p50 {r.kpis.p50LatencyMs == null ? 'unknown' : `${r.kpis.p50LatencyMs} ms`} · p95
@@ -191,20 +166,20 @@
     </p>
     {#each r.warnings as w}<p class="notice warn">{w}</p>{/each}
     {#if r.entries.length === 0}
-      {#if samplingOn || leftOut}
+      {#if notSelected}
         <div class="empty">
           <p class="lead">No recorded entries in this feed</p>
           <p>
-            Adaptive sampling is enabled; routine requests may have been left out, or no recorded entry matches the
+            Adaptive sampling does not record every request. None was recorded yet, or no recorded entry matches the
             current filter.
           </p>
-          {#if query.trim()}
+          {#if lookupId}
             <p>
               <button
                 type="button"
-                onclick={(event) => void loadProfileById(query.trim(), event.currentTarget as HTMLElement)}
+                onclick={(event) => void loadProfileById(lookupId, event.currentTarget as HTMLElement)}
               >
-                Look up request {query.trim()}
+                Look up request {lookupId}
               </button>
             </p>
           {/if}
@@ -233,6 +208,7 @@
     {/if}
   {/if}
 </PanelShell>
+{#if banner}<p class="visually-hidden" role="status">{announcement}</p>{/if}
 
 <dialog
   bind:this={drawer}
@@ -253,7 +229,7 @@
   {#if profileId !== null}
     <div class="drawer-body">
     <header class="panel-head">
-      <h2>{profileTitle}</h2>
+      <h2>{profile?.request?.summary ?? 'Request profile'}</h2>
       {#if profileIndex >= 0 && profileableEntries.length > 1}
         <span class="profile-nav" role="group" aria-label="Step between profileable entries">
           <button class="link" aria-label="Previous profileable entry" disabled={profileIndex <= 0} onclick={() => stepProfile(-1)}>Previous</button>
@@ -265,19 +241,24 @@
     {#if profileError}<p class="danger" role="alert">{profileError}</p>
     {:else if profileLoading || !profile}<p class="muted" role="status">Loading…</p>
     {:else if !profile.available}
-      {#if isLeftOutProfileReason(profile.unavailableReason)}
-        <p class="notice warn" role="status">{profile.unavailableReason}</p>
+      {#if profile.childrenSampled === false}
+        <p class="notice warn" role="status">{profile.unavailableReason ?? 'Request was not recorded because adaptive sampling left it out'}</p>
       {:else}
         <p class="muted">{profile.unavailableReason ?? 'No profile available'}</p>
       {/if}
     {:else}
-      {#if notSampledNote}<p class="notice warn sm" role="status">{notSampledNote}</p>{/if}
+      {#if sampleState !== 'sampled'}
+        <p class="notice warn sm" role="status">
+          {sampleState === 'not-selected' ? NOT_SELECTED_PROFILE_WARNING : UNKNOWN_SAMPLED_PROFILE_WARNING}
+        </p>
+      {/if}
       {#if profile.timing}
         {@const t = profile.timing}
-        {#if notSampledNote}
+        {#if sampleState !== 'sampled'}
           {#if (t.sqlCount ?? 0) > 0}
             <p class="sm">
-              Recorded failed or slow SQL: {t.sqlMs == null ? 'unknown' : `${t.sqlMs} ms`} of
+              {sampleState === 'not-selected' ? 'Recorded failed or slow SQL' : 'Recorded SQL'}:
+              {t.sqlMs == null ? 'unknown' : `${t.sqlMs} ms`} of
               {t.totalMs == null ? 'unknown' : `${t.totalMs} ms`} ({t.sqlCount}
               {t.sqlCount === 1 ? 'statement' : 'statements'}, share unknown)
             </p>
@@ -304,7 +285,7 @@
         </div>
       {/if}
       {#each profile.exceptions as x}<p class="danger sm">{x.exceptionClassName}: {x.message}</p>{/each}
-      {#each extraNotes as n}<p class="sm muted">{n}</p>{/each}
+      {#each profile.notes as n}<p class="sm muted">{n}</p>{/each}
     {/if}
     </div>
   {/if}

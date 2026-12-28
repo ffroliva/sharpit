@@ -1,7 +1,7 @@
 <script lang="ts">
   import PanelShell from '../components/PanelShell.svelte';
   import { errorText, get } from '../lib/api';
-  import { requestsNotCheckedSentence } from '../lib/sampling';
+  import { requestsNotCheckedNotice } from '../lib/sampling';
   import type {
     Panel,
     SideEffectsReport,
@@ -194,10 +194,13 @@
     (summary?.sensors ?? []).filter((s) => s.state === 'recording').length,
   );
 
-  const summaryNotChecked = $derived(requestsNotCheckedSentence(summary?.limitations));
+  const summaryNotChecked = $derived(
+    summary?.available ? requestsNotCheckedNotice(summary.requestsNotSampled) : null,
+  );
 
   function sensorNotChecked(report: SideEffectsSensorReport | null | undefined): string | null {
-    return requestsNotCheckedSentence(report?.limitations) ?? summaryNotChecked;
+    if (!report?.available) return summaryNotChecked;
+    return requestsNotCheckedNotice(report.requestsNotSampled) ?? summaryNotChecked;
   }
 
   function canLoadSensor(sensor: SideEffectsSensor): boolean {
@@ -615,11 +618,11 @@
               <div class="empty" role="status"><p class="muted">Loading…</p></div>
             {:else if sensorReports[sensor.id]}
               {#if !sensorRows(sensorReports[sensor.id]).length && sensor.state === 'recording'}
+                {@const emptyNotice = sensor.id === 'security-sinks' ? sensorNotChecked(sensorReports[sensor.id]) : null}
                 <div class="side-effects-empty">
-                  <p class="muted">{emptyText(sensor)}</p>
-                  {#if sensor.id === 'security-sinks' && sensorNotChecked(sensorReports[sensor.id])}
-                    <p class="notice warn sm side-effects-empty-not-checked" role="status">
-                      {sensorNotChecked(sensorReports[sensor.id])}
+                  <p class="muted">{emptyText(sensor)}</p>{#if emptyNotice}
+                    <p class="notice warn sm side-effects-empty-not-checked" role={summaryNotChecked ? undefined : 'status'}>
+                      {emptyNotice}
                     </p>
                   {/if}
                 </div>

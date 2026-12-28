@@ -9,21 +9,19 @@ export function isDefaultObservation(item: RuntimeInsightObservation): boolean {
 }
 
 /**
- * Whether the capture window was affected by adaptive request sampling: either some requests were unsampled, or
- * `unsampledRequests` is explicitly `null` (unknown while sampling is enabled). When sampling is off the server emits
- * `0` (and older fixtures omit the key), so this returns `false`.
+ * Whether the capture window was affected by adaptive request sampling (or the count is missing/null).
+ * Only a known `0` hides the sampled-window summary; null or missing reads as unknown and shows the warning.
  */
 export function isWindowSampled(window: RuntimeInsightWindow | null | undefined): boolean {
   if (!window) return false;
-  if (window.unsampledRequests === null) return true;
-  return typeof window.unsampledRequests === 'number' && window.unsampledRequests > 0;
+  return window.unsampledRequests !== 0;
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
 /**
- * Window summary line for a sampled Runtime Insights capture window; returns `null` when sampling is off. Missing
- * numeric fields read as "unknown", never as `0`.
+ * Window summary line for a sampled Runtime Insights capture window; returns `null` when `unsampledRequests === 0`.
+ * Missing or null numeric fields read as "unknown", never as `0`.
  */
 export function windowSummaryLine(window: RuntimeInsightWindow | null | undefined): string | null {
   if (!window || !isWindowSampled(window)) return null;
@@ -43,10 +41,14 @@ export function windowSummaryLine(window: RuntimeInsightWindow | null | undefine
   } else if (evicted > 0) {
     parts.push(`${evicted.toLocaleString()} evicted`);
   }
-  if (window.unsampledRequests === null) {
-    parts.push('unsampled count unknown');
-  } else if (typeof window.unsampledRequests === 'number' && Number.isFinite(window.unsampledRequests)) {
-    parts.push(`${window.unsampledRequests.toLocaleString()} unsampled`);
+  const notSelected =
+    typeof window.unsampledRequests === 'number' && Number.isFinite(window.unsampledRequests) && window.unsampledRequests >= 0
+      ? window.unsampledRequests
+      : null;
+  if (notSelected === null) {
+    parts.push('not-selected count unknown');
+  } else {
+    parts.push(`${notSelected.toLocaleString()} not selected`);
   }
   return `${prefix}: ${parts.join(' · ')}`;
 }
