@@ -17,6 +17,7 @@ from sharpit.engine.sqltext.dialect import (
     read_chain,
     resolve,
 )
+from sharpit.engine.sqltext.effect import Effect, statement_effect
 from sharpit.engine.sqltext.identity import fingerprint, load_key
 from sharpit.engine.sqltext.lexer import (
     SPACE_CHARS,
@@ -223,6 +224,7 @@ __all__ = [
     "Dialect",
     "DialectContext",
     "DialectSource",
+    "Effect",
     "ErrorSource",
     "HandLexer",
     "Kind",
@@ -246,6 +248,7 @@ __all__ = [
     "resolve",
     "secret_spans",
     "secrets",
+    "statement_effect",
     "statement_shape",
     "statement_text",
     "shape",

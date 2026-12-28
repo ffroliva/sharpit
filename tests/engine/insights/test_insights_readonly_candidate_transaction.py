@@ -18,8 +18,7 @@ from sharpit.engine.collectors.insights.kinds import readonly_candidate_transact
 from sharpit.engine.collectors.insights.service import InsightsService, insights_service
 from sharpit.engine.collectors.insights.snapshot import project
 from sharpit.engine.masking import Exposure, Masker
-from sharpit.engine.sqltext import Dialect
-from sharpit.engine.sqltext.effect import statement_effect
+from sharpit.engine.sqltext import Dialect, statement_effect
 from sharpit.settings_registry import JOURNAL_SOURCES
 
 MS = 1_000_000

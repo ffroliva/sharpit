@@ -26,8 +26,7 @@ from sharpit.engine.capture.sqlscan import Normalized, normalize, normalize_sql
 from sharpit.engine.capture.streams import ChangeStream
 from sharpit.engine.capture.tiered import TieredBuffer
 from sharpit.engine.masking import MASK, Masker
-from sharpit.engine.sqltext import Dialect, Shape
-from sharpit.engine.sqltext.effect import Effect, statement_effect
+from sharpit.engine.sqltext import Dialect, Effect, Shape, statement_effect
 
 __all__ = ["Normalized", "mask_error", "normalize", "normalize_sql"]
 

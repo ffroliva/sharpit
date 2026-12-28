@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from sharpit.engine.capture.sqltrace import SqlTraceRecorder
     from sharpit.engine.context import SharpitContext
     from sharpit.engine.sensors.sinks.matcher import SinkMatcher
-    from sharpit.engine.sqltext.effect import Effect
+    from sharpit.engine.sqltext import Effect
 
 
 class SqlEvent(NamedTuple):
