@@ -120,7 +120,8 @@ _FUNCTIONS = "COUNT DECODE GREATEST LEAST MAX MIN NVL ROUND SUM SYS_CONTEXT TO_C
 _BEFORE_A_PARENTHESIS = frozenset(f"{_FUNCTIONS} AND EXISTS FROM IN JOIN NOT ON OR WHERE".split())
 _LITERAL = re.compile(r"(?<![\w$#])'[^']*+'")  # after a letter it is another kind, such as q'a ... a': its quote stays
 _WORD = re.compile(r"[\w$#]++(?:\s*\.\s*[\w$#]++)*+|\S")  # a name with its dots is one word
-_GLUED_NUMBER = re.compile(r"(?:(?:^\d[\d.]*)|\.\d+)[^\d.]")  # Oracle reads 1FROM as 1 FROM
+_GLUED_LEADING = re.compile(r"\d[\d.]*[^\d.]")  # Oracle reads 1FROM as 1 FROM
+_GLUED_DECIMAL = re.compile(r"\.\d+[^\d.]")  # and d.1FROM as d .1 FROM
 _FOREIGN_SIGN = re.compile(r"""[^\w\s$#.:,()=<>!+*/|-]|--|/\*""", re.ASCII)  # quotes, ";", "@", comments and hints
 _OWN_CONTAINER = re.compile(
     r"\b(?:WHERE|AND)\s+(?:\w+\.)?con_id = TO_NUMBER\(SYS_CONTEXT\('USERENV', 'CON_ID'\)\)", re.IGNORECASE
@@ -157,6 +158,10 @@ def _unknown_names(words: list[str]) -> bool:
     return any(word not in ALLOWED_OBJECTS and word.rpartition(".")[0] not in aliases for word in dotted)
 
 
+def _has_glued_number(word: str) -> bool:
+    return _GLUED_LEADING.match(word) is not None or _GLUED_DECIMAL.search(word) is not None
+
+
 def _reads_other_containers(sql: str, words: list[str]) -> bool:
     """Whether a ``V_$CON_*`` view lacks its own condition on ``con_id``, or the statement has a word that can undo one.
     An ``AND`` in the ``ON`` of an outer join passes, although it filters nothing."""
@@ -175,7 +180,7 @@ def violations(sql: str) -> tuple[str, ...]:
         "row cap": not sql.endswith(_CAP),
         "licence or privacy": _FORBIDDEN.search(sql) is not None,
         "sign": _FOREIGN_SIGN.search(body) is not None,
-        "number": any(_GLUED_NUMBER.search(word) for word in words),
+        "number": any(_has_glued_number(word) for word in words),
         "source": any(word in _BEFORE_A_SOURCE and not _known_source(*after) for word, *after in sources),
         "comma join": _joins_by_comma(words),
         "name": _unknown_names(words),
