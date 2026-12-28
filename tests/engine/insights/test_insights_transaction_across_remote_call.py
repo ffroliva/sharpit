@@ -5,7 +5,7 @@ The production path is tests/fastapi/test_transaction_across_remote_call.py.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 import pytest
@@ -14,7 +14,9 @@ from sharpit.engine.capture import outbound
 from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import http_event
 from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.collectors.insights.kinds import transaction_across_remote_call as kind
 from sharpit.engine.collectors.insights.service import InsightsService, PoolLookups
+from sharpit.engine.collectors.insights.snapshot import Snapshot
 from sharpit.engine.collectors.insights.sqlcapture import SqlCapture
 from sharpit.engine.masking import Exposure, Masker
 
@@ -460,3 +462,105 @@ def test_what_the_time_of_an_http_call_covers_is_said_where_such_calls_are_recor
     for _ in range(3):
         run.request("POST /api/generate", transaction(GENERATE, 0, 150), ai(130, 100))
     assert (outbound.LIMITATION in run.only()["limitations"]) is said
+
+
+class _Steps(int):
+    """A time that counts each comparison, sum and difference it takes part in, so growth is measured in work."""
+
+    taken = 0
+
+    def _step(self, result: Any) -> Any:
+        _Steps.taken += 1
+        return _Steps(result) if type(result) is int else result
+
+    def __lt__(self, other: Any) -> Any:
+        return self._step(int.__lt__(self, other))
+
+    def __le__(self, other: Any) -> Any:
+        return self._step(int.__le__(self, other))
+
+    def __gt__(self, other: Any) -> Any:
+        return self._step(int.__gt__(self, other))
+
+    def __ge__(self, other: Any) -> Any:
+        return self._step(int.__ge__(self, other))
+
+    def __eq__(self, other: Any) -> Any:
+        return self._step(int.__eq__(self, other))
+
+    __hash__ = int.__hash__
+
+    def __add__(self, other: Any) -> Any:
+        return self._step(int.__add__(self, other))
+
+    __radd__ = __add__
+
+    def __sub__(self, other: Any) -> Any:
+        return self._step(int.__sub__(self, other))
+
+
+def _steps_to_judge(events: Iterable[Row]) -> int:
+    """The steps of the check over one request with ``events``, whose calls are all placed."""
+    records: dict[str, list[Row]] = {}
+    for event in events:
+        timed = {key: _Steps(value) for key, value in event.items() if key.endswith("Nanos") and value is not None}
+        records.setdefault(str(event["source"]), []).append({**event, **timed, "requestId": "r1"})
+    http = {"requestId": "r1", "route": "GET /a", "epochMillis": 1}
+    snapshot = Snapshot(
+        {"dropped": {}}, {"http": (http,), "sql": (), **{source: tuple(rows) for source, rows in records.items()}}
+    )
+    _Steps.taken = 0
+    (finding,) = kind.evaluate(snapshot).findings
+    assert len(finding.rows) == len(records["rest-client"]) + len(records.get("ai", ()))
+    return _Steps.taken
+
+
+def _many_connections(n: int) -> list[Row]:
+    held = [connection(35, at_ms=40 * i) for i in range(n)]
+    return [transaction(PLACE, 0, 40 * n), *held, *(call("/s", 40 * i + 30, 25) for i in range(n))]
+
+
+def _many_transactions(n: int) -> list[Row]:
+    opened = [transaction(PLACE, 40 * i, 40 * i + 35) for i in range(n)]
+    return [*opened, *(call("/s", 40 * i + 30, 25) for i in range(n))]
+
+
+def _many_statements(n: int) -> list[Row]:
+    return [*_many_transactions(n), *(sql("read", 40 * i + 4) for i in range(n))]
+
+
+def _many_ai_calls(n: int) -> list[Row]:
+    models = [ai(80 * i + 70, 30) for i in range(n)]
+    return [transaction(PLACE, 0, 80 * n), *models, *(call("/s", 80 * i + 30, 25) for i in range(n))]
+
+
+@pytest.mark.parametrize("events", [_many_connections, _many_transactions, _many_statements, _many_ai_calls])
+def test_the_work_for_one_request_grows_with_its_events_and_not_with_their_square(
+    events: Callable[[int], list[Row]],
+) -> None:
+    # 4 times the events: 4 to 5 times the steps when they are sorted once, 16 times when each is held against all
+    assert _steps_to_judge(events(400)) < 8 * _steps_to_judge(events(100))
+
+
+def test_a_call_holds_the_first_recorded_of_the_connections_that_were_out_when_it_started() -> None:
+    run = Run()
+    for _ in range(3):
+        run.request(
+            "POST /api/orders",
+            transaction(PLACE, 0, 200),
+            connection(40, at_ms=20), connection(90, at_ms=10, name="other"), connection(30, at_ms=100),
+            call("/before", 40, 25), call("/at", 50, 30), call("/ended", 85, 25), call("/other", 120, 21),
+            call("/last", 160, 30),
+        )  # fmt: skip
+    held = {row[1].rpartition("/")[2]: row[4] for row in run.cells()}
+    # a connection is out from its checkout on and no longer at its release
+    assert held == {"before": "90", "at": "40", "ended": "90", "other": "90", "last": "unknown"}
+
+
+def test_of_two_transactions_as_long_the_first_recorded_one_has_the_call() -> None:
+    run = Run()
+    for _ in range(3):
+        run.request(
+            "POST /api/orders", transaction(UPDATE, 20, 120), transaction(PLACE, 0, 100), call("/items", 80, 50)
+        )
+    assert "`app.stock:update:9` kept its transaction open" in run.only()["sentence"]
