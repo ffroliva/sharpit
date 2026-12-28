@@ -4,8 +4,9 @@ Minimisation: a row is ``{source, kind, target, origin, location, requestId, at,
 a stack walk per event exceeds the sensor overhead budget). The target is a pattern: relative to the working directory
 (``./``), the temporary directory (``$TMPDIR``) or the home (``~``), with a secret-looking segment masked and each uuid,
 long hex run and number collapsed (``report-{n}.csv``). File content and file descriptors are never read. The origin is
-``unknown``: sharpit does not walk the stack on a file event (BootUI's frame summary has no cheap port). Imports (the
-interpreter's own prefixes) and sharpit's own state are left out and counted in ``ignored``.
+``unknown``: sharpit does not walk the stack on a file event (BootUI's frame summary has no cheap port). A path under
+the interpreter's own prefixes or sharpit's own state is left out and counted in ``ignored``, unless it holds a value of
+its request; a module the interpreter imports is not compared.
 """
 
 from __future__ import annotations
@@ -58,6 +59,7 @@ _WRITE_DISJOINT = _WRITE_MODE.isdisjoint
 _REQUEST_GET = REQUEST.get
 _MISS: Any = ()  # a cache miss; no path resolves to it
 _PENDING = 64  # announced copy paths remembered, cleared when full (a copy that failed before opening leaves two)
+_OWN = __file__.removesuffix(os.path.join("engine", "sensors", os.path.basename(__file__)))  # sharpit/
 _COPYFILE = shutil.copyfile.__code__
 _COPY_DEPTH = 12  # frames from the sensor up to the copyfile that opened the file: dispatcher, sensor, a few more
 _DRIVE = re.compile(r"[A-Za-z]:/")
@@ -175,6 +177,16 @@ def _file_row(kind: str, target: str, location: str, context_id: str | None, req
     }
 
 
+def _is_import(path: str) -> bool:
+    """Whether the interpreter reads ``path`` to import a module: the first frame above sharpit's own is its loader."""
+    if not path.endswith((".py", ".pyc")):
+        return False  # without a look at the stack, which costs more than the comparison
+    frame = inspect.currentframe()
+    while frame is not None and frame.f_code.co_filename.startswith(_OWN):
+        frame = frame.f_back
+    return frame is not None and frame.f_code.co_filename.startswith("<frozen importlib")
+
+
 class FilesSensor:
     name = SOURCE
     events = ("open", "os.remove", _RENAME, "shutil.copyfile")
@@ -290,16 +302,9 @@ class FilesSensor:
             self._offer_rows(self._row_miss(kind, text, found), offer_flat)
             return
         req = _REQUEST_GET()
-        matcher = self._matcher
-        if matcher is not None and matcher.enabled and req is not None:
-            try:
-                match = matcher.check(text, "file", req)
-            except Exception:
-                self._offer_rows((self._unmatched_row(kind, NOT_CHECKED, "elsewhere", req),), offer_flat)
-                return
-            if match is not _EMPTY and match is not _REPEATED and match is not None:
-                self._offer_rows(self._row_matched(kind, text, match, req), offer_flat)
-                return
+        if (rows := self._compared(kind, text, req)) is not None:
+            self._offer_rows(rows, offer_flat)
+            return
         row = self._unmatched_row(kind, found[0], found[1], req)
         suffix = row["requestId"] if row["requestId"] is not None else row["threadName"]
         offer_flat(row, found[2] + len(kind) + len(suffix), row_started(row))
@@ -323,33 +328,44 @@ class FilesSensor:
         if not found:
             return self._row_miss(kind, text, found)
         req = _REQUEST_GET()
+        rows = self._compared(kind, text, req)
+        return rows if rows is not None else [self._unmatched_row(kind, found[0], found[1], req)]
+
+    def _compared(self, kind: str, text: str, req: RequestInfo | None) -> Sequence[Mapping[str, object]] | None:
+        """The rows of a path that held a value of its request, or that was not checked; None for any other path."""
         matcher = self._matcher
-        if matcher is not None and matcher.enabled and req is not None:
-            try:
-                match = matcher.check(text, "file", req)
-            except Exception:
-                return [self._unmatched_row(kind, NOT_CHECKED, "elsewhere", req)]
-            if match is not _EMPTY and match is not _REPEATED and match is not None:
-                return self._row_matched(kind, text, match, req)
-        return [self._unmatched_row(kind, found[0], found[1], req)]
+        if matcher is None or req is None or not matcher.enabled:
+            return None
+        try:
+            match = matcher.check(text, "file", req)
+        except Exception:
+            matcher.failed()
+            return [self._unmatched_row(kind, NOT_CHECKED, "elsewhere", req)]
+        return (
+            None
+            if match is _EMPTY or match is _REPEATED or match is None
+            else self._row_matched(kind, text, match, req)
+        )
 
     def _row_miss(self, kind: str, text: str, found: tuple[str, str, int] | None) -> Sequence[Mapping[str, object]]:
-        if found is None:
+        req, matcher = _REQUEST_GET(), self._matcher
+        skipped = found is None or self._is_skipped(_slashes(text))
+        imported = skipped and req is not None and matcher is not None and matcher.enabled and _is_import(text)
+        if not imported and (rows := self._compared(kind, text, req)) is not None:
+            return rows
+        if skipped:
+            if not imported:  # what was not compared is not remembered: it can hold a value
+                self._remember(text, None)
             self.ignored += 1
             return ()
-        req = _REQUEST_GET()
-        matcher = self._matcher
-        if matcher is not None and matcher.enabled and req is not None:
-            if self._is_skipped(_slashes(text)):
-                self.ignored += 1
-                return ()
-            try:
-                match = matcher.check(text, "file", req)
-            except Exception:
-                return [self._unmatched_row(kind, NOT_CHECKED, "elsewhere", req)]
-            if match is not _EMPTY and match is not _REPEATED and match is not None:
-                return self._row_matched(kind, text, match, req)
-        return self._row_unmatched(kind, text, req)
+        target, location = self._resolve(_slashes(text))
+        self._remember(text, (target, location, FILE_BASE + len(target) + len(location) + SCALAR_BYTES))
+        return [self._unmatched_row(kind, target, location, req)]
+
+    def _remember(self, text: str, found: tuple[str, str, int] | None) -> None:
+        if len(self._seen) >= _SEEN:
+            self._seen.clear()
+        self._seen[text] = found
 
     def _row_matched(
         self, kind: str, text: str, match: Match, req: RequestInfo | None
@@ -359,30 +375,10 @@ class FilesSensor:
         elif match.redacted is None:
             target, location = FROM_REQUEST_INPUT, "elsewhere"
         else:
-            resolved = self._resolve(_slashes(match.redacted))
-            target, location = (
-                resolved if resolved is not None else (self._finish(_slashes(match.redacted)), "elsewhere")
-            )
+            target, location = self._resolve(_slashes(match.redacted))
         file_row = _file_row(kind, target, location, self._context_id, req)
         sink_rows = self._matcher.rows("file", match, text, target, req) if self._matcher and match.names else ()
         return (file_row, *sink_rows)
-
-    def _row_unmatched(self, kind: str, text: str, req: RequestInfo | None) -> Sequence[Mapping[str, object]]:
-        seen = self._seen
-        found = seen.get(text, _MISS)  # one lookup: another thread may clear the cache between two
-        if found is _MISS:
-            if len(seen) >= _SEEN:
-                seen.clear()
-            resolved = self._resolve(_slashes(text))
-            found = seen[text] = (
-                None
-                if resolved is None
-                else (resolved[0], resolved[1], FILE_BASE + len(resolved[0]) + len(resolved[1]) + SCALAR_BYTES)
-            )
-        if found is None:
-            self.ignored += 1
-            return ()
-        return [self._unmatched_row(kind, found[0], found[1], req)]
 
     def _full_path(self, text: str) -> str:
         full = text if _is_absolute(text) else f"{self._cwd.rstrip('/')}/{text}"
@@ -393,16 +389,15 @@ class FilesSensor:
         return full
 
     def _is_skipped(self, text: str) -> bool:
+        """Under a prefix of the interpreter or sharpit's own state: no row, unless it holds a value of its request."""
         full = self._full_path(text)
         probe = _fold(full) + "/"  # a trailing slash, so the directory itself is under itself
         return probe.startswith(self._skip)
 
-    def _resolve(self, text: str) -> tuple[str, str] | None:
-        """The pattern and place of ``text``, or None for an import or sharpit's own state."""
+    def _resolve(self, text: str) -> tuple[str, str]:
+        """The pattern and place of ``text``."""
         full = self._full_path(text)
-        probe = _fold(full) + "/"  # a trailing slash, so the directory itself is under itself
-        if probe.startswith(self._skip):
-            return None
+        probe = _fold(full) + "/"
         for base, lead, location in self._places:
             if probe.startswith(base):
                 return self._finish(lead + full[len(base) :]), location

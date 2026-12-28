@@ -199,11 +199,31 @@ def test_a_file_row_for_the_129th_request_is_recorded_without_a_match() -> None:
     assert rows[0]["target"] == "./reports/needle.csv"
 
 
-def test_an_import_path_holding_a_value_is_left_out_and_spends_no_check() -> None:
+def test_a_module_the_interpreter_imports_is_left_out_and_spends_no_check() -> None:
     sensor = files("q=python")
-    assert run(sensor, "open", os.path.join(sys.prefix, "python", "x.py"), "r", 0) == []
+    body = "def get_data(record, *event): return record(*event)"
+    loader: dict[str, Any] = {}
+    exec(compile(body, "<frozen importlib._bootstrap_external>", "exec"), loader)
+    token = REQUEST.set(_SENSOR_REQUESTS[id(sensor)])
+    try:
+        path = os.path.join(sys.prefix, "python", "x.py")
+        assert list(loader["get_data"](sensor.record, "open", (path, "rb", 0))) == []
+    finally:
+        REQUEST.reset(token)
     assert sensor_values(sensor).held() == 0
     assert len(run(sensor, "open", "/work/app/python/x.py", "r", 0)) > 1
+
+
+@pytest.mark.parametrize("name", ["etc/python.conf", "python/x.py"])
+def test_a_path_under_the_prefix_of_the_interpreter_is_compared(name: str) -> None:
+    """``/usr/local`` in a container image: the application's own open there can hold a request value."""
+    sensor = files("q=python")
+    path = os.path.join(sys.prefix, name)
+    assert run(sensor, "open", path.replace("python", "other"), "r", 0) == []
+    rows = run(sensor, "open", path, "r", 0)
+    assert [row["source"] for row in rows] == ["files", "security-sinks"]
+    assert rows[0]["target"].endswith("/" + name.replace("python", "{q}"))
+    assert [row["source"] for row in run(sensor, "open", path, "r", 0)] == ["files"]  # nor is it remembered
 
 
 def test_no_cache_keeps_a_value_after_the_request() -> None:
