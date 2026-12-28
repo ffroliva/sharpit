@@ -6,12 +6,16 @@ import logging
 import threading
 import time
 import weakref
+
+# listed in ``asyncio.events.__all__``; the public function raises in a thread without a loop, which costs more
+from asyncio import _get_running_loop  # pyright: ignore[reportPrivateUsage]
 from collections.abc import Sized
-from typing import TYPE_CHECKING, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
 from sharpit.engine import otel
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST, TEST, RequestInfo, children_wanted
 from sharpit.engine.capture.journal import SCALAR_BYTES
+from sharpit.engine.capture.journal_events import ON_EVENT_LOOP
 from sharpit.engine.capture.sqltrace import call_site, category_of, known_rowcount
 from sharpit.engine.context import application_family
 from sharpit.engine.sqla.dialect_source import event_dialect
@@ -167,19 +171,20 @@ def recording(engine: object | None, source: str = "sqlalchemy") -> list[Sharpit
 _SQL_KEYS = (
     "source", "sql", "traceId", "requestId", "thread", "durationNanos", "startedAt", "dataSource", "failed", "phase",
     "completedNanos", "codePathStamp", "provenance", "batchSize", "callSite", "rowCount", "textPartial",
+    ON_EVENT_LOOP,
 )  # fmt: skip
-# every key's length, the two constant texts ("sql", "EXECUTION") and the ten scalar fields (``phase`` is always
+# every key's length, the two constant texts ("sql", "EXECUTION") and the eleven scalar fields (``phase`` is always
 # None): what ``_flat`` charges
-_SQL_EVENT_BYTES = sum(map(len, _SQL_KEYS)) + len("sql") + len("EXECUTION") + 10 * SCALAR_BYTES
+_SQL_EVENT_BYTES = sum(map(len, _SQL_KEYS)) + len("sql") + len("EXECUTION") + 11 * SCALAR_BYTES
 
 
 # the drivers that hold a SELECT's whole result when the statement ends, so ``rowcount`` is the rows it returned
 _BUFFERING_DRIVERS = frozenset({"asyncpg", "psycopg", "pymysql"})
 
 
-def _row_count(event: SqlEvent) -> int | None:
+def _row_count(event: SqlEvent, dialect: object) -> int | None:
     """``SqlPayload.rowCount`` for a SELECT; None when unknown, never 0 (another driver may say 0 before a fetch)."""
-    if getattr(getattr(event.engine, "dialect", None), "driver", None) not in _BUFFERING_DRIVERS:
+    if getattr(dialect, "driver", None) not in _BUFFERING_DRIVERS:
         return None
     if event.error is not None or event.executemany or category_of(event.sql) != "SELECT":
         return None
@@ -194,6 +199,31 @@ def _batch(event: SqlEvent) -> int:
     if event.batch_size is not None:
         return max(event.batch_size, 1)
     return max(len(event.parameters), 1) if isinstance(event.parameters, Sized) else 0
+
+
+def _on_event_loop(ctx: SharpitContext, event: SqlEvent, dialect: Any) -> bool | None:
+    """Whether the statement held the event loop that serves ``ctx``'s application, asked on the statement's thread.
+
+    None when not known: the asyncio loop that serves the application is not known yet (a trio host has none) or is
+    one that an earlier server ended, the dialect does not say whether it is asynchronous, or the thread runs another
+    loop, which may serve nobody (``asyncio.run`` in a worker thread)."""
+    serving = ctx.capture.loop
+    if serving is None:
+        return None
+    running = _get_running_loop()
+    if running is None:
+        return False if serving.is_running() else None
+    if dialect is None:
+        is_async = False if event.source == "sqlite3" else None
+    else:
+        try:  # a plain attribute costs less than ``getattr`` with a default or a cache by engine
+            is_async = dialect.is_async
+        except AttributeError:
+            is_async = None
+    # an asynchronous driver raises its events on the loop's thread too (greenlet), but waits without holding it
+    if is_async is True:
+        return False
+    return True if is_async is False and running is serving else None
 
 
 def _journal_event(
@@ -220,6 +250,7 @@ def _journal_event(
     site = site if recorder.capture_call_site else None
     sql = event.sql
     started_at = time.time_ns() // 1_000_000 - event.duration_ns // 1_000_000
+    dialect = getattr(event.engine, "dialect", None)  # read once, for the two fields that ask it
     record: dict[str, str | int | bool | None] = {
         "source": "sql",
         "sql": text,
@@ -237,8 +268,9 @@ def _journal_event(
         "provenance": "EXECUTION",
         "batchSize": _batch(event),
         "callSite": site,
-        "rowCount": _row_count(event),
+        "rowCount": _row_count(event, dialect),
         "textPartial": "/*" in sql or "--" in sql or "#" in sql or "\\" in sql,
+        ON_EVENT_LOOP: _on_event_loop(ctx, event, dialect),
     }
     size = (
         _SQL_EVENT_BYTES

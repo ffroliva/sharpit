@@ -79,6 +79,7 @@ def test_sql_journal_event_offered_once_per_statement_with_bootui_fields():
         "batchSize",
         "callSite",
         "rowCount",
+        "onEventLoop",
         "textPartial",
     }
     assert record["source"] == "sql"
@@ -184,6 +185,7 @@ def test_sql_journal_event_content_is_this_exact_dict(monkeypatch: pytest.Monkey
             "batchSize": 1,
             "callSite": None,
             "rowCount": None,  # no driver known to buffer the whole result
+            "onEventLoop": None,  # no loop is known to serve the app
             "textPartial": False,
         },
     )

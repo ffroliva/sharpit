@@ -375,6 +375,7 @@ REQUEST_OF: dict[str, Callable[[Sampled, int], object]] = {
     "connection-reacquisition": lambda run, _: run.request(f"POST {ITEMS}", _orm_work()),
     "readonly-candidate-transaction": _readonly_tx,
     "large-result-set": lambda run, _: run.request(f"GET {ITEMS}", _read(1, 900)),
+    "event-loop-blocking": lambda run, _: run.request(f"GET {ITEMS}", {**_read(1), "onEventLoop": True}),
     "ai-usage-by-route": lambda run, _: run.request(f"GET {ITEMS}", _model_call()),
     "framework-warnings-by-route": lambda run, _: run.request(f"GET {ITEMS}", _warned()),
     "work-after-response": _worked_after_its_response,
@@ -389,7 +390,7 @@ ELIGIBLE = {
 
 def _kept_work() -> list[Row]:
     """What a request that was left out can have: its statements, connections and calls that failed or were slow."""
-    slow = {"failedOrSlow": True}
+    slow = {"failedOrSlow": True, "onEventLoop": True}
     writes = [{**_write(at), **slow, "dataSource": name} for at in range(12) for name in ("one", "two")]
     reads = [{**_read(at, 900), **slow} for at in range(0, 100, 10)]
     held = [{**connection(at, 800), **slow, "statements": None} for at in (0, 5)]
