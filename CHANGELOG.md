@@ -19,8 +19,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
   versions such as `v1`; every other segment reads `{…}`, because the address of a webhook is its credential. The query,
   the user information, headers, bodies and exception texts are never kept. A call ends with the head of its response, so
   the time to read a body is not counted. `errors-behind-2xx`, `route-latency-outliers`, `split-transaction-writes`,
-  `work-after-response` and `route-time-breakdown` read the events. A client that another tool has replaced is named in a
-  log warning as not observed. `SHARPIT_RUNTIME_JOURNAL_SOURCES` without `rest-client` wraps no client.
+  `work-after-response`, `route-time-breakdown`, `pool-demand` and the pool sizing report read the events. A client that
+  another tool has replaced is named in a log warning as not observed. `SHARPIT_RUNTIME_JOURNAL_SOURCES` without
+  `rest-client` wraps no client.
 - The `gc-inflated-latency` Runtime Insights check, ported from BootUI, compares a route's slowest requests with its
   others: it reports a route when garbage-collection pauses of 1 ms or more completed during at least two of the slowest
   requests, and at least twice as often as during the others. It says that a pause completed during a request, never that

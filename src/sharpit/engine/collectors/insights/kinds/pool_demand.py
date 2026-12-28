@@ -22,8 +22,7 @@ KIND = "pool-demand"
 TITLE = "Connection pool demand"
 MINIMUM_TIER = "REQUEST_ID"
 READS: frozenset[str] = frozenset({"connection"})
-# without BootUI's "rest-client", which is not read here: it only names a part of the hold time (``_limitations``)
-OPTIONAL_READS: frozenset[str] = frozenset({"sql", "transaction", "ai", "exception"})
+OPTIONAL_READS: frozenset[str] = frozenset({"sql", "transaction", "rest-client", "ai", "exception"})
 USES_REQUESTS = False  # a pool's demand is the process's: without requests its rows are only unattributed
 IMPLEMENTED = True
 
@@ -114,8 +113,9 @@ def _advice(m: Measurement) -> list[str]:
         outbound = "including outbound remote/AI calls; " if hold.outbound_ns else ""
         advice.append(
             f"Connections of `{m.data_source}` spent {round(100 * hold.non_sql_ns / hold.total_ns)}% of their "
-            f"SQL-qualified hold time outside SQL execution ({led_by}{outbound}check the Transactions panel to shorten "
-            "lease time before growing the pool)."
+            f"SQL-qualified hold time outside SQL execution ({led_by}{outbound}check "
+            "`transaction-across-remote-call` and the Transactions panel to shorten lease time before growing the "
+            "pool)."
         )
     if m.most_per_request >= 2:
         advice.append(
@@ -136,10 +136,6 @@ def _limitations(snapshot: Snapshot, measurements: list[Measurement], held: list
     if any(m.hold.non_sql_ns > m.hold.sql_ns for m in measurements):
         limitations.append(
             "The advice on hold time is about the connections of the named data source and does not explain a timeout."
-        )
-        limitations.append(
-            "This check does not read the recorded outbound HTTP calls, so the hold time outside SQL does not say how "
-            "much of it they took."
         )
     if errors := sum(m.connect_errors for m in measurements):
         limitations.append(f"Excluded {counted(errors, 'failed connect')} from the timeouts.")
