@@ -463,6 +463,36 @@ def test_preexisting_count_walks_the_heap_a_fixed_number_of_times(monkeypatch: p
     assert _referrer_walks(monkeypatch, 50) <= 2
 
 
+def _calls(function: Callable[[], object]) -> int:
+    """How many calls, of Python and of C functions, ``function`` makes."""
+    made = 0
+
+    def count(_frame: object, event: str, _arg: object) -> None:
+        nonlocal made
+        made += event in ("call", "c_call")
+
+    sys.setprofile(count)
+    try:
+        function()
+    finally:
+        sys.setprofile(None)
+    return made
+
+
+def test_an_attach_makes_no_call_for_each_object_or_global(monkeypatch: pytest.MonkeyPatch):
+    """Two class checks for each heap object and a loop for each module global were a third of an installation."""
+    held = [[number] for number in range(20_000)]
+    many = types.ModuleType("many_globals")
+    vars(many).update({f"name_{number}": number for number in range(20_000)})
+    before = _calls(sqlite.early_aliases)
+    monkeypatch.setitem(sys.modules, "many_globals", many)
+    assert _calls(sqlite.early_aliases) - before < 25_000  # one ``id`` for each global
+    with_list = _calls(sqlite._count_preexisting)
+    del held
+    gc.collect()
+    assert with_list - _calls(sqlite._count_preexisting) < 45_000  # ``type`` and ``id`` for each object
+
+
 def test_early_alias_detected(monkeypatch: pytest.MonkeyPatch):
     early = types.ModuleType("early_alias_module")
     early.connect = REAL_CONNECT  # type: ignore[attr-defined]  # what `from sqlite3 import connect` binds
