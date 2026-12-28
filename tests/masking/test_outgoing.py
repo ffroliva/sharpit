@@ -25,6 +25,7 @@ from sharpit.engine import masking
 from sharpit.engine.capture import journal
 from sharpit.engine.capture.mailview import render_eml
 from sharpit.engine.collectors.oracle import values as oracle
+from sharpit.engine.collectors.pentesting.service import PentestingService
 from sharpit.engine.collectors.sideeffects import pending
 from sharpit.engine.masking import MASK, Exposure, Masker, more
 from sharpit.engine.outgoing import outgoing, outgoing_json
@@ -155,6 +156,22 @@ def test_a_response_hides_a_joined_key_and_says_its_own_length(client: TestClien
     assert "a1B2a1B2" not in response.text
     assert f"migrations-pool_{MASK}" in response.text
     assert int(response.headers["content-length"]) == len(response.content)
+
+
+def test_every_json_answer_is_built_where_the_last_step_is() -> None:
+    builders = [
+        path.relative_to(SRC).as_posix()
+        for path in sorted((SRC / "fastapi").rglob("*.py"))
+        if "JSONResponse" in path.read_text(encoding="utf-8")
+    ]
+    assert builders == ["fastapi/http.py"]
+
+
+def test_the_pentesting_report_hides_a_joined_key(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(PentestingService, "report", lambda *_: {"note": GLUED})
+    response = client.get(f"{API}/pentesting")
+    assert response.headers["cache-control"] == "no-store, must-revalidate"
+    assert response.json() == {"note": f"pool_{MASK}"}
 
 
 @pytest.mark.parametrize("rows", [1, 3000])
