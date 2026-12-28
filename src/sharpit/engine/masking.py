@@ -673,9 +673,11 @@ def scrub_binding_literals(text: str | None) -> str | None:
 # ---- the last step of an output ------------------------------------------------------------------------------------
 # No rule may read a result of ``more``: a rule that hides a value whole would miss the sign it looks for
 # (tests/masking/test_outgoing.py). A key can hold the mark already: a rule that hides numbers leaves its letters.
-_GLUED_KEY = re.compile(
-    rf"(?:(?:AKIA|ASIA)[A-Z0-9*]{{16,}}|(?:{'|'.join(map(re.escape, _VENDOR_PREFIXES))})[A-Za-z0-9_*-]{{16,}})+"
-)
+_AWS_KEY = r"(?:AKIA|ASIA)[A-Z0-9*]{16,}"
+_VENDOR_KEY = rf"(?:{'|'.join(map(re.escape, _VENDOR_PREFIXES))})[A-Za-z0-9_*-]{{16,}}"
+_GLUED_KEY = re.compile(f"(?:{_AWS_KEY}|{_VENDOR_KEY})+")
+# in a match that is shown: a vendor key directly after a letter or a digit would have hidden the match
+_KEY_INSIDE = re.compile(f"(?<=.){_AWS_KEY}|(?<=[_*-]){_VENDOR_KEY}")
 KEY_SIGNS = ("PRIVATE", "AKIA", "ASIA", *_VENDOR_PREFIXES)  # ``more`` changes no text without one of them
 _LONE_SMALL_LETTER = re.compile(r"[A-Z0-9*][a-z][A-Z0-9*]")
 _PEM_KEY = re.compile(r"PRIVATE[ \t\r\n]+KEY")
@@ -683,18 +685,21 @@ _PEM_JOINT = _PEM_LABEL + "\t\r\n"
 _PEM_BODY = f"{_PEM_JOINT}abcdefghijklmnopqrstuvwxyz+/=-"
 
 
-def _mask_glued_key(m: re.Match[str]) -> str:
+def _is_key(m: re.Match[str]) -> bool:
     """Directly after a letter or a digit a prefix can be the end of a word (``task_test_suite_for_payments``). There a
     vendor key needs a part between ``_`` and ``-`` with a capital and a small letter that stands alone between
     capitals or digits, and an AWS key after a capital needs a digit."""
     before = m.string[m.start() - 1 : m.start()]
     if not before.isalnum():
-        return MASK
-    if m[0].startswith(("AKIA", "ASIA")):
-        glued = not before.isupper() or re.search("[0-9*]", m[0])
-    else:
-        glued = any(_LONE_SMALL_LETTER.search(part) and re.search("[A-Z]", part) for part in re.split("[_-]", m[0]))
-    return MASK if glued else m[0]
+        return True
+    if m[0].startswith(("AKIA", "ASIA")) and (not before.isupper() or re.search("[0-9*]", m[0])):
+        return True
+    return any(_LONE_SMALL_LETTER.search(part) and re.search("[A-Z]", part) for part in re.split("[_-]", m[0]))
+
+
+def _mask_glued_key(m: re.Match[str]) -> str:
+    """The mark, or the word that only ends like a prefix, with a key behind it hidden (``task_test_upload_<key>``)."""
+    return MASK if _is_key(m) else _KEY_INSIDE.sub(lambda key: MASK if _is_key(key) else key[0], m[0])
 
 
 def _private_key_start(text: str) -> int:

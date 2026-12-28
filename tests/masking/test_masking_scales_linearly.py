@@ -65,6 +65,10 @@ GENERATORS: dict[str, Callable[[int], str]] = {
     "pem-open-ends": _repeat("END PRIVATE" + " KEY a"),
     "key-prefixes": _repeat("ask_test_"),
     "aws-prefixes": _repeat("xAKIA"),
+    # a word that ends like a prefix, then what the search for a key inside it meets
+    "key-prefixes-aws": _repeat("ask_test_XAKIA"),
+    "key-prefix-aws-run": lambda size: "ask_test_X" + "AKIA" * (size // 4),
+    "key-prefix-aws-words": lambda size: "ask_test_" + "XAKIAQRSTQRSTQRSTQRST_" * (size // 22),
     "mixed": _repeat('"k":[ \\" [SQL: eyJ BEGIN token "1 '),
     # a quoted name is the one place the scan's output keeps a run of spaces
     "quoted-name-spaces": lambda size: "SELECT 1, `" + " " * size + "`",

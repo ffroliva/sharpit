@@ -60,6 +60,23 @@ def test_two_keys_in_one_word_are_hidden() -> None:
     assert more(f"job7{KEYS['aws']}{KEYS['ghp_']} pool_{KEYS['glpat-']}") == f"job7{MASK} pool_{MASK}"
 
 
+LOWER = "abcdefgh" * 3
+INSIDE = {
+    "aws after a word": (f"task_test_upload_{KEYS['aws']}", f"task_test_upload_{MASK}"),
+    "aws glued to a word": (f"task_test_upload{KEYS['aws-session']}_0", f"task_test_upload{MASK}_0"),
+    "aws without a digit": (f"task_test_upload_{'AK'}IA{'QRST' * 4}", f"task_test_upload_{MASK}"),
+    "aws after two words": (f"task_test_task_test_{KEYS['aws']}", f"task_test_task_test_{MASK}"),
+    "vendor after a word": (f"task_test_upload_{'gh'}p_{LOWER}", f"task_test_upload_{MASK}"),
+    "vendor after an aws word": (f"X{'AK'}IA{'QRST' * 4}sk_{'live'}_{'aBcD' * 6}", f"X{MASK}"),
+    "both": (f"task_test_a_{KEYS['aws']}_b_{'gh'}p_{LOWER}", f"task_test_a_{MASK}_b_{MASK}"),
+}
+
+
+@pytest.mark.parametrize(("text", "shown"), INSIDE.values(), ids=list(INSIDE))
+def test_a_key_behind_a_word_that_ends_like_a_prefix_is_hidden(text: str, shown: str) -> None:
+    assert more(text) == shown
+
+
 @pytest.mark.parametrize("prefix", _VENDOR_PREFIXES)
 def test_a_shorter_run_than_a_key_is_shown(prefix: str) -> None:
     assert more(f"n_{prefix}{SECRET[:16]}") == f"n_{MASK}"
@@ -81,6 +98,9 @@ ORDINARY = (
     "worker-ghp_short",
     "gra" + "ghp" + "-" + SECRET,
     "CZECHOSLOV" + "AK" + "IAREPUBLICOFCENTRALEUROPE",
+    "task_test_CZECHOSLOV" + "AK" + "IAREPUBLICOFCENTRALEUROPE",
+    "task_test_upload_" + "AK" + "IA" + UPPER[:15],
+    "task_test_task_test_suite_for_payments",
     "3f2b8c1e-7d4a-4c55-9b1e-0a6f5d2c9e11",
     "MainThread",
     "ThreadPoolExecutor-0_1",
@@ -135,6 +155,7 @@ def test_a_marker_after_words_that_are_none_is_found() -> None:
 _PIECES = (
     *KEYS.values(),
     *_VENDOR_PREFIXES,
+    *("task_test_upload_", "task_test_", "XAKIA" + "QRST" * 4, LOWER),
     *("AK" + "IA", "AS" + "IA", UPPER, SECRET, "suite_for_payments", "by_region_celsius", "x7Qp" * 4),
     *("BEGIN", "END", "RSA", "PRIVATE", "KEY", LABEL, "BEGIN " + LABEL, f"-----END {LABEL}-----", BODY, "-----"),
     *("Bearer", "token", "password", "Cookie", "worker", "Task", "a", "Z", "7", "{n}", "?", MASK, "*", "é"),
