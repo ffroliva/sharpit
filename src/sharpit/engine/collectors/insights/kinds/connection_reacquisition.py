@@ -174,7 +174,7 @@ def _limitations(
     elif unplaced > 0:
         notes.append(
             f"Call sites are omitted for {counted(unplaced, noun)} whose statements could not be placed against a "
-            "transaction: none was recorded, or a transaction or statement had no monotonic time."
+            "transaction: none was recorded, one is missing, or a transaction or statement had no monotonic time."
         )
     if sites:
         notes.append(

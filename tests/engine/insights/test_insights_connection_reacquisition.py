@@ -329,6 +329,21 @@ def test_a_transaction_without_a_monotonic_time_leaves_no_call_sites_and_is_coun
     assert any("Call sites are omitted for 3 requests" in lim for lim in obs["limitations"])
 
 
+def test_a_write_on_a_thread_without_a_recorded_transaction_leaves_no_call_sites() -> None:
+    run = Run()
+    for _ in range(3):
+        run.request(
+            _orm(2, MS, 2),
+            _tx("orders.list", 100, 200),
+            _sql("select 1", "same.py:1", 300),
+            _sql("update orders set total = ?", "other.py:2", 320, thread="worker-9"),
+        )
+
+    (row,) = run.observations()
+    assert len(run.detail(str(row["id"]))["columns"]) == 4
+    assert any("Call sites are omitted for 3 requests" in lim for lim in row["limitations"])
+
+
 # ported: ConnectionReacquisitionTests.aSequentialWorkerHandoffAfterTheFirstTransactionIsNamedToo
 def test_a_sequential_worker_handoff_after_the_first_transaction_is_named_too() -> None:
     run = Run()
