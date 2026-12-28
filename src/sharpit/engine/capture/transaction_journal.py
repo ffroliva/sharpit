@@ -30,11 +30,12 @@ _KEYS = (
     "begun",
     "boundaryKnown",
     "propagation",
+    "ormSession",
 )
-# Key lengths + constant "transaction" + 13 non-string scalar fields (ints, bools, Nones);
+# Key lengths + constant "transaction" + 14 non-string scalar fields (ints, bools, Nones);
 # the 7 string-or-None fields (traceId, requestId, thread, endThread, method, failureClass, propagation)
 # are added per event.
-_FIXED_BYTES = sum(map(len, _KEYS)) + len(SOURCE) + 13 * SCALAR_BYTES
+_FIXED_BYTES = sum(map(len, _KEYS)) + len(SOURCE) + 14 * SCALAR_BYTES
 # Every key in event order, the constant fields set. Copying it and storing the rest is cheaper than a display of
 # more than 15 keys, which CPython builds pair by pair.
 _TEMPLATE: dict[str, str | int | bool | None] = dict.fromkeys(_KEYS) | {
@@ -68,9 +69,11 @@ def event_packet(
     fail_cls: str | None,
     begun: bool,
     boundary_known: bool,
+    orm_session: bool | None = None,
 ) -> tuple[dict[str, str | int | bool | None], int, int]:
     """A flat scalar ``transaction`` journal event, its charged size and its loss start; ``fail_cls`` is
-    ``failure_class(error)``. Callers off the hot path pass every field by keyword."""
+    ``failure_class(error)``. ``orm_session`` (no BootUI counterpart): whether an ORM session used the connection at the
+    commit or rollback; None when that was not observed. Callers off the hot path pass every field by keyword."""
     # BootUI TransactionBoundary.observed(known, nested, savepoint).journalPropagation()
     if not (begun and boundary_known):
         propagation = "UNKNOWN"
@@ -97,6 +100,7 @@ def event_packet(
     event["begun"] = begun
     event["boundaryKnown"] = boundary_known
     event["propagation"] = propagation
+    event["ormSession"] = orm_session
     size = (
         _FIXED_BYTES
         + (SCALAR_BYTES if trace_id is None else len(trace_id))

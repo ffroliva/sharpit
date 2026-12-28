@@ -79,8 +79,10 @@ def test_sql_journal_event_offered_once_per_statement_with_bootui_fields():
         "batchSize",
         "callSite",
         "rowCount",
+        "textPartial",
     }
     assert record["source"] == "sql"
+    assert record["textPartial"] is False
     assert record["sql"] == "select * from (select ? as n) where ? = ? or n = ?"
     assert record["failed"] is False
     assert record["provenance"] == "EXECUTION"
@@ -182,8 +184,32 @@ def test_sql_journal_event_content_is_this_exact_dict(monkeypatch: pytest.Monkey
             "batchSize": 1,
             "callSite": None,
             "rowCount": None,  # no driver known to buffer the whole result
+            "textPartial": False,
         },
     )
+
+
+@pytest.mark.parametrize(
+    ("statement", "partial"),
+    [
+        ("select a from t", False),
+        ("select a from t where b - 1 = 2 / 3", False),
+        ("select a from t /*! FOR UPDATE */", True),
+        ("select a from t -- c", True),
+        ("select a from t # c", True),
+        ("select '\\' from t", True),
+    ],
+)
+def test_the_event_says_whether_the_statement_held_what_the_stored_text_drops(statement: str, partial: bool) -> None:
+    from sharpit.engine.sources import dispatch  # noqa: PLC0415
+    from sharpit.engine.sqltext import Dialect  # noqa: PLC0415
+
+    handle, _ = _install()
+    event = dispatch.SqlEvent(
+        "sqlalchemy", statement, None, False, None, 0, 1, 1, None, "c1", None, Dialect.MYSQL_FAMILY
+    )
+    dispatch.deliver(event, [handle.context])
+    assert _records(handle)[0]["textPartial"] is partial
 
 
 @pytest.mark.parametrize(

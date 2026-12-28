@@ -166,11 +166,11 @@ def recording(engine: object | None, source: str = "sqlalchemy") -> list[Sharpit
 
 _SQL_KEYS = (
     "source", "sql", "traceId", "requestId", "thread", "durationNanos", "startedAt", "dataSource", "failed", "phase",
-    "completedNanos", "codePathStamp", "provenance", "batchSize", "callSite", "rowCount",
+    "completedNanos", "codePathStamp", "provenance", "batchSize", "callSite", "rowCount", "textPartial",
 )  # fmt: skip
-# every key's length, the two constant texts ("sql", "EXECUTION") and the nine scalar fields (``phase`` is always
+# every key's length, the two constant texts ("sql", "EXECUTION") and the ten scalar fields (``phase`` is always
 # None): what ``_flat`` charges
-_SQL_EVENT_BYTES = sum(map(len, _SQL_KEYS)) + len("sql") + len("EXECUTION") + 9 * SCALAR_BYTES
+_SQL_EVENT_BYTES = sum(map(len, _SQL_KEYS)) + len("sql") + len("EXECUTION") + 10 * SCALAR_BYTES
 
 
 # the drivers that hold a SELECT's whole result when the statement ends, so ``rowcount`` is the rows it returned
@@ -210,10 +210,15 @@ def _journal_event(
     instead of by walking the event: the literal-free text, never a parameter.
 
     ``phase`` is None: BootUI's ``RequestPhase`` (FILTERS/HANDLER/RESPONSE) has no sharpit source, and outside a request
-    it is null, so the lifespan's STARTUP/SHUTDOWN is not carried."""
+    it is null, so the lifespan's STARTUP/SHUTDOWN is not carried.
+
+    ``textPartial`` (no BootUI counterpart): the raw statement has a comment, a ``#`` or a backslash. The text loses the
+    first two without a mark, though MySQL runs what stands in ``/*! */``, and a server setting decides what a backslash
+    does, so such a text does not prove what the statement did."""
     trace_id = otel.current_trace_id()
     request_id = info.id if info is not None and info.context_id == ctx.context_id else None
     site = site if recorder.capture_call_site else None
+    sql = event.sql
     started_at = time.time_ns() // 1_000_000 - event.duration_ns // 1_000_000
     record: dict[str, str | int | bool | None] = {
         "source": "sql",
@@ -233,6 +238,7 @@ def _journal_event(
         "batchSize": _batch(event),
         "callSite": site,
         "rowCount": _row_count(event),
+        "textPartial": "/*" in sql or "--" in sql or "#" in sql or "\\" in sql,
     }
     size = (
         _SQL_EVENT_BYTES

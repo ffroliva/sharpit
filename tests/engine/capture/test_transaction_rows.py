@@ -107,7 +107,7 @@ def test_an_event_shows_every_field_of_the_transaction(clock: _Clock, recording:
     clock.move(7)
     (still_open,) = recorder.open_journal_events()
     clock.move(250)
-    recorder.end(entry_id, "ROLLED_BACK", RuntimeError("no table"))
+    recorder.end(entry_id, "ROLLED_BACK", RuntimeError("no table"), orm_session=True)
     (ended,) = journal.records("transaction")
     open_event = {
         "source": "transaction",
@@ -131,6 +131,7 @@ def test_an_event_shows_every_field_of_the_transaction(clock: _Clock, recording:
         "begun": True,
         "boundaryKnown": False,
         "propagation": "UNKNOWN",
+        "ormSession": None,
     }
     assert still_open == open_event
     assert ended == open_event | {
@@ -141,6 +142,7 @@ def test_an_event_shows_every_field_of_the_transaction(clock: _Clock, recording:
         "failureClass": "RuntimeError",
         "boundaryKnown": True,
         "propagation": "REQUIRED",
+        "ormSession": True,
     }
 
 

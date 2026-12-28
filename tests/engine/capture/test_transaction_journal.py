@@ -43,6 +43,7 @@ FIELDS = {
     "begun",
     "boundaryKnown",
     "propagation",
+    "ormSession",
 }
 
 
