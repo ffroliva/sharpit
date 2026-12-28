@@ -46,6 +46,7 @@ continue to use `SHARPIT_*` environment variables.
 | `--sharpit-report-only` | `sharpit_report_only = true` | off | Report findings without letting them change pytest's exit status (unknown still fails) |
 | `--sharpit-baseline=PATH` | `sharpit_baseline` | none | Compare findings with a baseline: existing findings do not fail, new ones do |
 | `--sharpit-write-baseline=PATH` | none | none | Write a baseline after a complete run; refused for a partial or `unknown` run |
+| none | `sharpit_canaries` | none | `label=value` lines declaring made-up secrets that no test output may hold; enables `sharpit.secret-output` |
 
 ### Which application the REST API advisor assesses
 
@@ -57,7 +58,7 @@ Pass `--sharpit-http-security` and build each test client from `sharpit_http_obs
 
 ## Count gates and the marker
 
-The `test-runtime` advisor evaluates five gates during the test's `call` phase.
+The `test-runtime` advisor evaluates six gates during the test's `call` phase. `sharpit.secret-output` also reads the output of the setup and the teardown.
 
 | Rule ID | Fails when | Severity |
 |---|---|---|
@@ -66,6 +67,7 @@ The `test-runtime` advisor evaluates five gates during the test's `call` phase.
 | `sharpit.exception` | Exceptions observed through log records with `exc_info` or registered framework exception handlers exceed `max_exceptions` (default 0) | `HIGH` |
 | `sharpit.swallowed-exception` | With capture attached, a broad handler silently swallows a programming or database error | `HIGH` for those errors, `INFO` for other swallowed exceptions |
 | `sharpit.unbounded-read` | An ORM query without a limit materializes at least the configured multiple of the requested page size (default 2) | `HIGH` |
+| `sharpit.secret-output` | A made-up secret declared in `sharpit_canaries` appears in the log records, stdout or stderr that pytest captured during a test's setup, call and teardown; off until one is declared | `HIGH` |
 
 A query is counted as one `execute`, one `executemany` batch, or one `executescript`.
 N+1 detection groups queries by normalized fingerprint (folding literals, collapsing `IN` lists, and ignoring case).

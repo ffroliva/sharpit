@@ -20,7 +20,8 @@ N_PLUS_ONE = "sharpit.n-plus-one"
 EXCEPTION = "sharpit.exception"
 SWALLOWED = "sharpit.swallowed-exception"
 UNBOUNDED_READ = "sharpit.unbounded-read"
-GATE_IDS = (MAX_QUERIES, N_PLUS_ONE, EXCEPTION, SWALLOWED, UNBOUNDED_READ)
+SECRET_OUTPUT = "sharpit.secret-output"  # noqa: S105
+GATE_IDS = (MAX_QUERIES, N_PLUS_ONE, EXCEPTION, SWALLOWED, UNBOUNDED_READ, SECRET_OUTPUT)
 # said by a swallowed-exception finding whose exception a test double raised (issue 68); the severity is unchanged
 TEST_DOUBLE_NOTE = "a test double raised this, so this code path did not run"
 # a relationship site that starts with this names the declaration, not the load: no application frame was on the stack
@@ -304,6 +305,30 @@ def _annotate_baseline(found: list[Finding], baseline: Mapping[str, int | None])
     return annotated
 
 
+DECLARED_PREFIX = "the declared secret '"
+
+
+def secret_label(message: str) -> str | None:
+    """The label named by a ``sharpit.secret-output`` message, or None if the text is not of that shape."""
+    return message.split("'")[1] if message.startswith(DECLARED_PREFIX) else None
+
+
+def _secret_output_findings(
+    phases: Mapping[str, PhaseFacts],
+    node: str,
+    dismissed: Collection[str],
+    dismissed_pairs: Collection[tuple[str, str]],
+) -> list[Finding]:
+    """The phase is in the text, not in the identity: a leak that moves to the teardown is the same finding."""
+    call, teardown = (phases[name].secret_outputs if name in phases else [] for name in ("call", "teardown"))
+    found: list[Finding] = []
+    for label, sink in (*call, *(leak for leak in teardown if leak not in call)):
+        where = "" if (label, sink) in call else " in its teardown"
+        text = f"{DECLARED_PREFIX}{label}' reached the test's {sink} output{where}; mask it where it is written"
+        found.append(_finding(SECRET_OUTPUT, sink, text, node, dismissed, f"{label}:{sink}", dismissed_pairs))
+    return found
+
+
 def evaluate_test(
     facts: TestFacts,
     budget: Budget,
@@ -312,7 +337,9 @@ def evaluate_test(
     dismissed_pairs: Collection[tuple[str, str]] = (),
     baseline: Mapping[str, int | None] | None = None,
 ) -> list[Finding]:
-    """The gate findings of one test attempt (call phase only); a dismissed fingerprint stays listed, not failing."""
+    """The gate findings of one test attempt; a dismissed fingerprint stays listed, not failing.
+
+    Only the call phase counts, but for a declared secret, which counts in the teardown's output too."""
     call = facts.phases.get("call")
     if call is None:
         return []
@@ -322,4 +349,5 @@ def evaluate_test(
     found.extend(_exception_findings(call, node, budget, dismissed, dismissed_pairs))
     found.extend(_swallowed_findings(call, budget, node, dismissed, dismissed_pairs))
     found.extend(_unbounded_read_findings(call, budget, node, dismissed, dismissed_pairs))
+    found.extend(_secret_output_findings(facts.phases, node, dismissed, dismissed_pairs))
     return found if baseline is None else _annotate_baseline(found, baseline)

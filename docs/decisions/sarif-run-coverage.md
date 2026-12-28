@@ -14,9 +14,10 @@ yet, so each of the four is `null` in the log of every run.
 A SARIF log carries what the run did not check, without adding a result or changing the gate:
 
 - `runs[0].properties.advisorsNotChecked`: one `{advisor, status, reason}` entry per advisor the run did not check, in
-  registry order. It is the list the terminal prints after "sharpit did not check". `status` and `reason` come from
-  the advisor's entry in the report's `advisors`; an advisor with no entry there (for example `vulnerabilities`,
-  `pentesting`, or an `http-security` that was not opted in) has `null` for both.
+  registry order. It is the advisor list that the terminal prints first after "sharpit did not check", before
+  `sharpit.secret-output` when that gate is off. The SARIF file does not say whether `sharpit.secret-output` ran.
+  `status` and `reason` come from the advisor's entry in the report's `advisors`; an advisor with no entry there (for
+  example `vulnerabilities`, `pentesting`, or an `http-security` that was not opted in) has `null` for both.
 - `runs[0].properties.advisorsAssessedInPart`: the advisors, in report order, that assessed an application only in
   part (`PARTIAL`, or `FAILED` with an incomplete coverage and no unknown reason).
 - `runs[0].properties.warnings`: the report's `warnings`, in report order.

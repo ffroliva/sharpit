@@ -37,6 +37,8 @@ The reasons are checked in this order; the first that applies is the entry's rea
    off. For this check a `sharpit.max-queries` entry compares the queries of all phases of the attempt, summed, with
    its observed count, although the gate itself counts only the call phase, so queries moved into or split across
    fixtures do not read as fixed. The other rules are checked phase by phase.
+7. `the same declared secret still reaches that stream in another test`: for a `sharpit.secret-output` entry, any attempt
+   of the run wrote the secret of the entry's label to the entry's stream, whether or not the baseline holds that finding.
 
 The report's `baseline` object gains `inconclusive`, a count, and `inconclusiveFindings`, a list of `fingerprint` and
 `reason` sorted by fingerprint. Both are `null` on a partial run; they are listed, and the rewrite keeps the entries,

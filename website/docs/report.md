@@ -18,8 +18,8 @@ The report emits all contract keys (including nulls) in `camelCase`, with epoch 
 - `status`: Overall session outcome: `"pass"`, `"fail"`, or `"unknown"`.
 - `statusReasons`: Array of human-readable strings explaining why the session failed or was unknown.
 - `warnings`: Array of masked warning messages (such as settings fallbacks or source limitations).
-- `gates`: The configured thresholds for count gates and advisor severity.
-- `sources`: List of capture sources (`sqlalchemy`, `sqlite3`, `exceptions`) with attachment status and limitations.
+- `gates`: The configured thresholds for count gates and advisor severity, and whether `sharpit.secret-output` ran (`secretOutput`).
+- `sources`: List of capture sources (`sqlalchemy`, `sqlite3`, `exceptions`, and `secret-output` once a made-up secret is declared) with attachment status and limitations.
 - `workers`: Worker status list for parallel execution (e.g. `gw0`, `gw1`).
 - `severityCounts`: Finding counts grouped by severity in standard order (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`, `INFO`).
 - `totals`: Aggregated counts of tests, queries, filtered queries, unattributed queries, unattributed share percentage, and exceptions.
@@ -46,7 +46,8 @@ Here is an example `sharpit-report.json` produced by a session:
     "nPlusOneThreshold": 5,
     "failOnSeverity": "HIGH",
     "allowUnknown": false,
-    "maxUnattributedPercent": 10
+    "maxUnattributedPercent": 10,
+    "secretOutput": false
   },
   "sources": [
     {"name": "sqlalchemy", "attached": true, "reason": null, "limitations": []},

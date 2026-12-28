@@ -137,18 +137,19 @@ def test_a_spent_budget_stops_the_fallback_after_a_denied_version_view() -> None
 @pytest.mark.parametrize("rows", [(), (("APP",), ("OTHER",))], ids=["empty", "multiple"])
 def test_a_session_that_does_not_return_one_row_is_an_error(rows: tuple[tuple[str], ...]) -> None:
     expected = "Required Oracle metadata was not reported; no safety or identity value was inferred."
-    with pytest.raises(LookupError, match=expected):
+    with pytest.raises(identity.IdentityError, match=expected) as caught:
         _identify(_banner(BANNER) | {queries.SESSION_CONTEXT: (("CURRENT_SCHEMA",), rows)})
+    assert (caught.value.reason, str(caught.value)) == (expected, expected)
 
 
 @pytest.mark.parametrize("statement", [queries.VERSION_V_DOLLAR, queries.SESSION_CONTEXT])
 def test_a_version_or_session_that_cannot_be_decoded_is_an_error_without_its_text(statement: str) -> None:
-    with pytest.raises((LookupError, UnicodeError)) as caught:
+    with pytest.raises(identity.IdentityError) as caught:
         _identify(_banner(BANNER) | {statement: undecodable("hunter2")})
     error = caught.value
     assert "hunter2" not in repr(error)
     assert (error.__cause__, error.__context__) == (None, None)
-    assert "could not decode a text" in str(error)
+    assert (error.reason, str(error)) == (queries.UNDECODED, queries.UNDECODED)
 
 
 def test_a_password_in_a_banner_is_hidden() -> None:
