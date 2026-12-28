@@ -21,6 +21,7 @@ import pytest
 sa = pytest.importorskip("sqlalchemy")
 orm = pytest.importorskip("sqlalchemy.orm")
 prometheus = pytest.importorskip("prometheus_client")
+pydantic_settings = pytest.importorskip("pydantic_settings")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -39,6 +40,10 @@ GLUED = f"pool_{KEY}_0"
 HIDDEN = f"pool_{MASK}"
 AWS = "AK" + "IA" + "Q7" * 8
 SETTING = f"APP_{AWS}"
+CONFIG_FIELD = "app_sharpit_handle_probe"
+CONFIG_SETTING = CONFIG_FIELD.upper()
+TAG_KEY = f"queue_{KEY}"
+EVENT_TYPE = f"LOGIN_{KEY}"
 PACKAGE = "acme-" + "glpat" + "-exporter-for-gitlab"
 API = "/sharpit/api"
 RULE = "DB-HIB-002"
@@ -50,6 +55,12 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
     real = panels.panel_is_implemented
     monkeypatch.setattr(panels, "panel_is_implemented", lambda panel: panel == "cache" or real(panel))
     monkeypatch.setenv(SETTING, "on")
+    monkeypatch.delenv(CONFIG_SETTING, raising=False)
+    app_settings = type(
+        f"App_{KEY}",
+        (pydantic_settings.BaseSettings,),
+        {"__annotations__": {CONFIG_FIELD: str}, CONFIG_FIELD: "on"},
+    )()
     dist = tmp_path / "site" / "acme-1.0.dist-info"
     dist.mkdir(parents=True)
     (dist / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {PACKAGE}\nVersion: 1.0\n", "utf-8")
@@ -59,15 +70,16 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
     mapped = type(f"Row_{KEY}", (base,), {"__tablename__": "row", "id": sa.Column(sa.Integer, primary_key=True)})
     ini = tmp_path / f"alembic-{GLUED}.ini"
     ini.write_text("[alembic]\nscript_location = m\n", "utf-8")
-    counter = prometheus.Counter(f"jobs_{KEY}", "help", ["queue"])
-    counter.labels(queue=GLUED).inc()
+    counter = prometheus.Counter(f"jobs_{KEY}", "help", [TAG_KEY])
+    counter.labels(GLUED).inc()
     app = FastAPI()
     handle = install(app, enabled="ON", show_banner=False, config_scan=False, mcp_enabled="ON", models=base,
-                     state_dir=str(tmp_path / "state"), alembic_config=str(ini), cache_clear_enabled=True)  # fmt: skip
+                     settings=[app_settings], state_dir=str(tmp_path / "state"), alembic_config=str(ini),
+                     cache_clear_enabled=True)  # fmt: skip
     context = cast(Any, handle.context)
     engine = sa.create_engine(f"sqlite:///{(tmp_path / GLUED).as_posix()}", poolclass=sa.pool.QueuePool)
     context.capture.engine_registry.add(engine)
-    context.capture.security_logs.add("LOGIN", f"svc-{GLUED}", {"note": GLUED}, None)
+    context.capture.security_logs.add(EVENT_TYPE, f"svc-{GLUED}", {"note": GLUED}, None)
     context.cache_provider = InProcessCacheProvider()
     context.cache_provider.register(f"m-{GLUED}", f"c-{GLUED}", functools.lru_cache(lambda: 1))
 
@@ -175,6 +187,17 @@ def _setting(client: TestClient) -> bool:
     return changed and seen and removed and os.environ[SETTING] == "on"
 
 
+def _config_source(client: TestClient) -> bool:
+    report = _get(client, "/config", q=CONFIG_SETTING)
+    source = report["properties"][0]["source"]
+    listed = next(s for s in report["sources"] if s.startswith("default (App_"))
+    return (
+        source == listed
+        and len(_get(client, "/config", source=source)["properties"]) == 1
+        and len(_get(client, "/config", source=listed)["properties"]) == 1
+    )
+
+
 def _metric(client: TestClient) -> bool:
     name = next(
         m["name"] for m in _get(client, "/metrics", q="jobs_", limit=500)["meters"] if "created" not in m["name"]
@@ -182,8 +205,16 @@ def _metric(client: TestClient) -> bool:
     tags = _get(client, "/metrics/detail", name=name)["availableTags"]
     return (
         bool(tags)
-        and _get(client, "/metrics/detail", name=name, tag=f"queue:{tags[0]['values'][0]}")["totalSamples"] == 1
+        and _get(client, "/metrics/detail", name=name, tag=f"{TAG_KEY}:{tags[0]['values'][0]}")["totalSamples"] == 1
     )
+
+
+def _metric_tag_key(client: TestClient) -> bool:
+    meter = next(m for m in _get(client, "/metrics", q="jobs_", limit=500)["meters"] if "created" not in m["name"])
+    listed = meter["availableTags"][0]["key"]
+    tag = _get(client, "/metrics/detail", name=meter["name"])["availableTags"][0]
+    chosen = f"{tag['key']}:{tag['values'][0]}"
+    return listed == tag["key"] and _get(client, "/metrics/detail", name=meter["name"], tag=chosen)["totalSamples"] == 1
 
 
 def _listed_tag(client: TestClient) -> bool:
@@ -218,6 +249,13 @@ def _principal(client: TestClient) -> bool:
     return len(_get(client, "/security-logs", principal=name)["events"]) == 1
 
 
+def _security_event_type(client: TestClient) -> bool:
+    report = _get(client, "/security-logs")
+    summary_type = report["typeSummaries"][0]["type"]
+    event_type = report["events"][0]["type"]
+    return summary_type == event_type and len(_get(client, "/security-logs", type=summary_type)["events"]) == 1
+
+
 def _cache(client: TestClient) -> bool:
     manager, _, name = (
         client.post(f"{API}/cache/clear", json={"all": True, "confirm": True}).json()["caches"][0].partition("/")
@@ -245,12 +283,15 @@ ROUND_TRIPS: dict[str, Any] = {
     "repository, name": functools.partial(_repository, "beanName"),
     "repository, class": functools.partial(_repository, "repositoryInterface"),
     "setting": _setting,
+    "config source": _config_source,
     "metric and tag": _metric,
+    "metric tag key": _metric_tag_key,
     "tag of the metric list": _listed_tag,
     "mapping": _mapping,
     "path of an exchange": _exchange,
     "route": _route,
     "principal": _principal,
+    "security log type": _security_event_type,
     "cache": _cache,
     "package": _package,
     "dismissed rule": _rule,
@@ -268,15 +309,15 @@ def test_no_other_field_is_kept() -> None:
     assert {listing: sorted(kept) for listing, kept in HANDLES.items()} == {
         "get_loggers": ["name"],
         "get_log_tail": ["logger"],
-        "get_config": ["name"],
+        "get_config": ["name", "source", "sources"],
         "get_mappings": ["pattern"],
         "get_http_exchanges": ["path"],
         "get_http_routes": ["id", "route"],
-        "get_metrics": ["name", "values"],
+        "get_metrics": ["key", "name", "values"],
         "get_data_repositories": ["beanName", "repositoryInterface"],
         "get_database_connection_pools": ["beanName", "poolName"],
         "get_alembic_migrations": ["name"],
-        "get_security_logs": ["principal"],
+        "get_security_logs": ["principal", "type"],
         "get_vulnerabilities_report": ["packageName"],
         "vulnerabilities_scan": ["packageName"],
         "get_database_advisor_report": ["identity"],
