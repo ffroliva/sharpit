@@ -1100,7 +1100,9 @@ def test_metadata_only_hides_the_message_of_a_scan_that_uploads_nothing(
     options: dict[str, Any] = {"vulnerabilities_dependency_track_upload_bom": False, "expose_values": "METADATA_ONLY"}
     with _console(tmp_state_dir, monkeypatch, api_key, server, **options) as client:
         report = client.post(f"{API}/cli/tools/get_vulnerabilities_report", json={}).json()
+        page = client.get(f"{API}/vulnerabilities").json()
     assert report["scan"]["message"] is None
+    assert page["scan"]["message"].startswith("Dependency inventory loaded.")  # the page offers no scan without it
 
 
 # new: an agent reads the tool list before it runs the scan
