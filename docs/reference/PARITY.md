@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (456 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (457 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -1168,3 +1168,4 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (456 entries):
 | transaction-across-remote-call | kind:transaction-across-remote-call.unknown | adapted | A held connection or a checkout wait that was not measured is shown as unknown, where BootUI shows an empty cell or 0. SQLAlchemy reports no wait for a checkout, so the sentence never gives one. |
 | transaction-across-remote-call | kind:transaction-across-remote-call.hidden | adapted | sharpit has no panel for outbound HTTP calls, so only SHARPIT_RUNTIME_JOURNAL_SOURCES hides them; hiddenRemotePanelsCannotSupplyOrSuppressEvidenceFromAVisibleSource is ported with the AI panel off and with the rest-client source off. |
 | transaction-across-remote-call | kind:transaction-across-remote-call.advice | adapted | The advice says that SQLAlchemy begins a transaction at the first statement and keeps it, with its connection, until commit, rollback or close, so a session from a dependency stays in it while the handler awaits a call, and proposes session.commit() before the call with the effect of expire_on_commit. BootUI names @Transactional on the outer method instead. |
+| transaction-across-remote-call | kind:transaction-across-remote-call.parallel | adapted | When a transaction had more than one call, the sentence also gives the time its calls took of it together, with calls at the same time counted once, because asyncio.gather runs calls in parallel. BootUI gives only the times of single calls. |

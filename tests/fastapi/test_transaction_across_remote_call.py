@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
@@ -103,3 +104,13 @@ def test_the_advice_says_when_sqlalchemy_ends_a_transaction_and_to_commit_before
 def test_a_commit_before_the_call_is_no_finding(report: Any) -> None:
     assert report["check"]["eligibleRequests"] == 9
     assert "GET /committed" not in report["rows"]
+
+
+def test_two_parallel_calls_count_their_union_and_not_their_sum(report: Any) -> None:
+    sentence = report["rows"]["GET /parallel"]["sentence"]
+    together = re.search(r"Together the calls of one transaction took a median ([\d.]+) ms of it", sentence)
+    assert together is not None
+    times: dict[str, float] = {}
+    for request, _call, milliseconds, *_rest in report["cells"]["GET /parallel"]:
+        times[request] = times.get(request, 0) + float(milliseconds)
+    assert float(together[1]) < max(times.values())

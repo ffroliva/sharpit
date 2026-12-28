@@ -411,3 +411,34 @@ def test_metadata_only_exposure_withholds_the_check() -> None:
     check = run.check()
     assert check["status"] == "NOT_APPLICABLE"
     assert "Request ids are withheld at METADATA_ONLY exposure" in check["reason"]
+
+
+def test_calls_of_one_transaction_that_ran_at_the_same_time_count_once_in_their_time_together() -> None:
+    run = Run()
+    for _ in range(3):
+        run.request("POST /api/orders", transaction(PLACE, 0, 200), call("/items", 60, 50), call("/prices", 90, 60))
+    sentence = run.only()["sentence"]
+    assert (
+        " Together the calls of one transaction took a median 80 ms of it, with calls at the same time counted once."
+    ) in sentence
+    assert "110 ms" not in sentence
+
+
+def test_the_time_of_the_calls_together_ends_with_their_transaction() -> None:
+    run = Run()
+    for _ in range(3):
+        run.request("POST /api/orders", transaction(PLACE, 0, 100), call("/items", 40, 30), ai(180, 100))
+    assert "Together the calls of one transaction took a median 50 ms of it" in run.only()["sentence"]
+
+
+def test_a_transaction_with_one_call_gives_no_time_of_its_calls_together() -> None:
+    run = Run()
+    for _ in range(3):
+        run.request(
+            "POST /api/orders",
+            transaction(PLACE, 0, 50), call("/items", 40, 30),
+            transaction(PLACE, 60, 110), call("/items", 100, 30),
+        )  # fmt: skip
+    sentence = run.only()["sentence"]
+    assert "kept its transaction open" in sentence
+    assert "Together" not in sentence

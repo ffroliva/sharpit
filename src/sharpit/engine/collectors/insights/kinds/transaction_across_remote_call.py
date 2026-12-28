@@ -7,6 +7,7 @@ it is insufficient below 3 transactions. A line whose calls were all faster is c
 
 Deviations (see ``docs/reference/matrix-updates/0.13.0-transaction-across-remote-call.tsv``):
 - ``sqlEffect``, judged on the statement as it was sent, says whether a transaction wrote; BootUI reads the text;
+- the time that the calls of one transaction took together is their union: ``asyncio.gather`` runs them in parallel;
 - the advice says when SQLAlchemy begins and ends a transaction, where BootUI names ``@Transactional``;
 - a time that was not measured is unknown, not empty or zero. SQLAlchemy reports no wait for a checkout.
 """
@@ -28,6 +29,7 @@ from sharpit.engine.collectors.insights.requests import (
     requests_by_route,
     text_or_none,
 )
+from sharpit.engine.collectors.insights.route_phases import union_nanos
 from sharpit.engine.collectors.insights.snapshot import Snapshot
 from sharpit.engine.collectors.insights.text import counted, median, millis, stable_hash, unit
 from sharpit.engine.collectors.insights.transaction_windows import NO_TRANSACTIONS, Window
@@ -105,10 +107,15 @@ class _Held:
 class _Call:
     request_id: str
     label: str
-    nanos: int
+    start: int
+    end: int
     window: Window
     held: _Held | None
     write: _Write
+
+    @property
+    def nanos(self) -> int:
+        return self.end - self.start
 
 
 @dataclass
@@ -141,6 +148,15 @@ class _Method:
     @property
     def concurrent(self) -> int:
         return max((call.held.concurrent for call in self.calls if call.held is not None), default=1)
+
+    def nanos_together(self) -> int | None:
+        """The median time the calls of one transaction took of it, those at the same time counted once: ``None`` when
+        no transaction had two."""
+        spans: dict[Window, list[tuple[int, int]]] = {}
+        for call in self.calls:
+            opened, closed = call.window.start_nanos, call.window.end_nanos
+            spans.setdefault(call.window, []).append((call.start - opened, min(call.end, closed) - opened))
+        return median([union_nanos(of_one) for of_one in spans.values()]) if len(spans) < len(self.calls) else None
 
     def checks(self) -> list[str]:
         states = {call.write for call in self.calls}
@@ -273,6 +289,15 @@ def _call_text(method: _Method) -> str:
     return text
 
 
+def _together_text(method: _Method) -> str:
+    if (together := method.nanos_together()) is None:
+        return ""
+    return (
+        f" Together the calls of one transaction took a median {millis(together)} ms of it, with calls at the same "
+        "time counted once."
+    )
+
+
 def _capacity(snapshot: Snapshot, method: _Method) -> tuple[str, list[str]]:
     """The capacity note, or why there is none."""
     mean = method.mean_hold_nanos
@@ -299,7 +324,7 @@ def _finding(snapshot: Snapshot, route: str, name: str, method: _Method, eligibl
     sentence = (
         f"`{route}`: `{name}` kept its transaction open across a call to `{method.calls[0].label}` in {transactions} "
         f"of {counted(eligible, unit(route))} that both called out and opened a transaction; "
-        f"{_call_text(method)}{_hold_text(method)}.{capacity}"
+        f"{_call_text(method)}{_hold_text(method)}.{_together_text(method)}{capacity}"
     )
     return Finding(
         key=f"{route}:{stable_hash(name)}",
@@ -354,7 +379,7 @@ class _Sources:
             return False
         work = _RequestWork(self.snapshot, self.connections.get(request_id, []), self.statements.get(request_id, []))
         for label, start, end, window in _calls_in_transactions(windows, ai, rest):
-            call = _Call(request_id, label, end - start, window, work.held_at(start), work.write_state(window))
+            call = _Call(request_id, label, start, end, window, work.held_at(start), work.write_state(window))
             methods.setdefault(_name(window), _Method()).add(call)
         return True
 
