@@ -266,8 +266,7 @@ def test_a_held_connection_never_shows_an_unmeasured_value_as_a_number(
 
 # ported: RequestJournalProfilesTests.aRequestsWorkIsPlacedAtItsStartOnOneTimelineWithItsResourcesPausesAndTouchedResources  # noqa: E501
 def test_requests_work_on_timeline_with_resources_pauses_and_touched_resources() -> None:
-    # MASKED masks ``authority`` by key; FULL matches BootUI's unmasked rest-client labels
-    journal = _journal(masker=Masker(Exposure.FULL, True))
+    journal = _journal()
     journal.offer(_gc("G1 Young Generation", 8, 1_010, 3))
     journal.offer(_child("r1", "connection", 1_002, 20_000_000, dataSource="orders", waitNanos=500_000, statements=2))
     journal.offer(
@@ -288,7 +287,7 @@ def test_requests_work_on_timeline_with_resources_pauses_and_touched_resources()
             1_025,
             5_000_000,
             method="GET",
-            authority="pricing:8443",
+            host="pricing:8443",
             path="/p",
             status=200,
             clientType="RestClient",

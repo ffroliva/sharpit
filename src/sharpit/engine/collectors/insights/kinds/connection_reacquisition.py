@@ -141,7 +141,8 @@ def _worst_session(request: Request, events: _Events) -> tuple[_Reacquired, str 
 
 
 def _lead_check(any_external_call: bool) -> str:
-    """BootUI's third check, for a run whose outbound calls are all recorded, cannot apply: no HTTP call is recorded."""
+    """BootUI's third check, for a run whose outbound calls are all recorded, is not made: this kind reads the ``ai``
+    events only, not the ``rest-client`` ones."""
     if any_external_call:
         return (
             "Group adjacent database work before or after outbound HTTP or AI calls; do not wrap external calls "

@@ -3,13 +3,12 @@
 2xx requests whose own request rolled back its root transaction, recorded an exception, wrote an ``ERROR`` log or
 received a 5xx or failed downstream call, strongest evidence first. The evidence events join their request by
 ``requestId`` and carry BootUI's payload field names (``rolledBack``, ``nested``, ``method``; ``exceptionClass``;
-``level``, ``logger``; ``status``, ``failed``, ``authority``, ``method``); no sharpit producer writes those sources
-yet, so today the check answers not applicable.
+``level``, ``logger``; ``status``, ``failed``, ``host``, ``method``).
 
 Deviations (proposed): no recovered group, no task-failure evidence and no downstream path, because the
-``fault-tolerance``, ``agent.executors`` sources and a path-masking exposure on the rest-client path have no producer;
-the finding says so in its limitations. A recorded http source whose ids the exposure withheld is not applicable, as in
-``ai-usage-by-route``, not "no eligible work".
+``fault-tolerance``, ``agent.executors`` sources have no producer and the path of a ``rest-client`` event is only its
+shape; the finding says so in its limitations. A recorded http source whose ids the exposure withheld is not applicable,
+as in ``ai-usage-by-route``, not "no eligible work".
 """
 
 from __future__ import annotations
@@ -85,7 +84,7 @@ def _downstream(event: _Event) -> str | None:
         return None
     parts = [
         str(status) if status is not None else "failed",
-        *(_text(event.get(k), "") for k in ("method", "authority")),
+        *(_text(event.get(k), "") for k in ("method", "host")),
     ]
     return " ".join(p for p in parts if p)
 

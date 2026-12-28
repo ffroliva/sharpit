@@ -221,6 +221,19 @@ other sinks. A URL compared with 32 values and not matched has a budget of its o
 - **Consequences.** The rows fail when the path costs about twice its measured median. For scale, `httpx.Client.get`
   over a mock transport, without a network, took 160 µs on the same machine.
 
+### Outbound HTTP calls, 75 µs a recorded call and 1.0 µs without a recorder (new rows, 2026-12-28)
+
+`tests/engine/capture/test_outbound_overhead.py` times what the wrap of an HTTP client adds to one call, on a function
+that returns at once, so the figure holds no network and no client.
+
+- **Measured.** Three times 101 paired rounds of 100 calls in one process (Windows 11, CPython 3.13.7): a recorded call
+  added 28.5, 29.3 and 29.0 µs. With no recorder left, as after an uninstallation that finds the wrapper covered by
+  another tool, it added 0.15 µs each time.
+- **What the recorded call pays for.** The shape of the URL, the masking of its host and path, and one event in the
+  runtime journal.
+- **Consequences.** The first row fails at about two and a half times its measured cost, which leaves room for a slower
+  runner. For scale, `httpx.Client.get` over a mock transport, without a network, took 160 µs on the same machine.
+
 ## Removed budgets
 
 ### security-logs hook per request (removed 2026-11-04, owner's decision)

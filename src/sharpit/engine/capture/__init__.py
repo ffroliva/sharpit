@@ -12,6 +12,7 @@ if TYPE_CHECKING:  # later tasks add these modules; the adapter owns the wiring
     from sharpit.engine.capture.exchanges import HttpExchangeBuffer
     from sharpit.engine.capture.journal import RuntimeJournal
     from sharpit.engine.capture.logtail import LogTailBuffer
+    from sharpit.engine.capture.outbound import OutboundRecorder
     from sharpit.engine.capture.sqltrace import SqlTraceRecorder  # pyright: ignore[reportMissingImports, reportUnknownVariableType]
     from sharpit.engine.capture.streams import ChangeStream, StreamSlots
     from sharpit.engine.sensors.gc_pauses import GcPauses
@@ -99,6 +100,7 @@ class CaptureState:
     suspended_sources: set[str] = field(default_factory=set[str])  # SQL sources a suspended hook stops routing here
     activity_changes: ChangeStream | None = None
     mail: Any | None = None  # W7 E: the outgoing-mail recorder (engine/capture/mail.py), whatever the panel says
+    outbound: OutboundRecorder | None = None  # None while the journal takes no ``rest-client`` event
     # 0.4.0 slots (lane F), inert until their lanes fill them
     security_logs: Any | None = None  # B-security-logs' bounded audit buffer
     transactions: object | None = None  # A-transactions' recorder

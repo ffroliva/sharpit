@@ -985,6 +985,7 @@ def test_every_capture_hook_is_registered():
             "gc-pauses",
             "log-handler",
             "mail",
+            "outbound-http",
             "runtime-journal",
             "security-log",
             "sqla-listeners",
@@ -1224,6 +1225,7 @@ def _mail_records(capture: Any) -> bool:
 def _recording(handle: SharpitHandle, client: TestClient) -> dict[str, bool]:
     """Hook name -> whether that hook still records, each probed by what it captures (lanes: armed)."""
     from sharpit.engine import tools
+    from sharpit.engine.capture.outbound import observing
     from sharpit.engine.capture.securitylogs import SecurityEventBuffer
 
     ctx = handle.context
@@ -1256,6 +1258,7 @@ def _recording(handle: SharpitHandle, client: TestClient) -> dict[str, bool]:
         "gc-pauses": capture.gc_pauses is not None and capture.gc_pauses.measuring(),
         "runtime-journal": capture.journal is not None and capture.journal.offer({"source": "http", "probe": True}),
         "mail": _mail_records(capture),
+        "outbound-http": capture.outbound is not None and observing(ctx) and not capture.outbound.paused,
     }
 
 

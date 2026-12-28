@@ -135,7 +135,14 @@ to loosen. Change a rule only in that test and here, in the same PR, with the re
    `ssl.create_default_context()` (requests with a credential verify TLS even when the host switched off Python's
    default checks), `subprocess` only in
    `engine/collectors/alembic_cli.py` (`python -m alembic`), APScheduler, Celery and arq only in their own module under
-   `engine/collectors/scheduled/` (observed through `sys.modules`, never imported), `smtplib` and `aiosmtplib` only in `engine/capture/mail.py`, and `pytest`/`_pytest` may be imported only by modules under `sharpit/pytest_plugin/`. `alembic`, `jinja2`, `cryptography`, `Crypto`, `Cryptodome`, `socket`, `_socket` and `_ssl` are imported nowhere.
+   `engine/collectors/scheduled/` (observed through `sys.modules`, never imported), `smtplib` and `aiosmtplib` only in `engine/capture/mail.py`, and `pytest`/`_pytest` may be imported only by modules under `sharpit/pytest_plugin/`. `alembic`, `jinja2`, `cryptography`, `Crypto`, `Cryptodome`, `httpx`, `requests`, `urllib3`, `aiohttp`, `socket`, `_socket` and `_ssl` are imported nowhere.
+   Only `engine/capture/outbound.py` replaces methods of an HTTP client, once the host has loaded it, and exactly these:
+   `httpx.Client._send_handling_auth`, `httpx.AsyncClient._send_handling_auth`, `requests.Session.send`,
+   `urllib3.PoolManager.urlopen`, `urllib3.HTTPConnectionPool.urlopen`, `aiohttp.ClientSession._request`,
+   `urllib.request.OpenerDirector.open` and `http.client.HTTPConnection.getresponse`. To meet a client that loads later it
+   puts one finder on `sys.meta_path`, which wraps the loader of `httpx`, `requests`, `urllib3` and `aiohttp` only
+   (`docs/decisions/outbound-http-capture.md`). `engine/sensors/sinks/clients.py` names the functions it watches and
+   replaces none.
    The AST gate covers `sys.addaudithook`, `sys.monitoring.use_tool_id`, `free_tool_id`, `clear_tool_id`, `set_events`, `set_local_events`, `register_callback`, and `restart_events`, plus `os.system`, `os.spawn*`, and `os.exec*`; these calls live only under `engine/sensors/`. `sys.settrace` and mutations of `gc.callbacks` are allowed only in `pytest_plugin/` and `engine/testsession/`, except that `engine/sensors/gc_pauses.py` may call `gc.callbacks.append` and `gc.callbacks.remove` for its one callback (`docs/decisions/gc-pause-callback.md`). `subprocess`, `os.posix_spawn`, `os.fork`, and `os.popen` are not gated.
 5. **Performance.** ruff's `PERF`, `C4` and `FURB` rules run in CI (`pyproject.toml`). Hot paths (capture middleware,
    SQL listener) keep their overhead budget tests; a budget is never raised to pass, and a budget test is never marked

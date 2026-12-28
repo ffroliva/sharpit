@@ -12,6 +12,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 
+from sharpit.engine.capture import outbound
 from sharpit.engine.capture.journal_events import (
     AFTER_RESPONSE_ERROR,
     AFTER_RESPONSE_ERROR_ORIGIN,
@@ -45,7 +46,7 @@ MINIMUM_TIER = "REQUEST_ID"
 READS: frozenset[str] = frozenset({"http"})
 SQL, COMMIT = "SQL statement", "commit"
 NOUNS = {"sql": SQL, "rest-client": "REST call", "messaging": "message", "mail": "email", "ai": "AI call"}
-# REST calls and messages have no producer yet: the check says that their evidence is not counted
+# messages have no producer yet: the check says that their evidence is not counted
 EVIDENCE_SOURCES = ("sql", "transaction", "exception", "mail", "ai", "rest-client", "messaging")
 OPTIONAL_READS: frozenset[str] = frozenset(EVIDENCE_SOURCES)
 IMPLEMENTED = True
@@ -77,9 +78,10 @@ YIELD_CHECK = (
     '`Depends(..., scope="function")` (FastAPI 0.121 and later), whose exit runs before the response is sent.'
 )
 LIMITATIONS = [
-    "Only recorded SQL, commits, emails, AI calls and exceptions that carry the request's id are seen: not an outbound "
-    "HTTP call, a message to a broker or plain Python work, nor a thread or process started without the request's "
+    "Only recorded SQL, commits, emails, AI and outbound HTTP calls and exceptions that carry the request's id are "
+    "seen: not a message to a broker or plain Python work, nor a thread or process started without the request's "
     "context.",
+    outbound.LIMITATION,
     "A commit is recorded before the database answers it, so the outcome of a commit is not known unless its error "
     "left the request. An email is recorded before it is sent, or held by the development trap.",
     "A write outside a recorded transaction (autocommit mode) counts as a write of a transaction that was open then.",

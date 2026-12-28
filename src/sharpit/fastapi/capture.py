@@ -31,6 +31,9 @@ from sharpit.engine.capture.journal_events import ORIGIN_BACKGROUND_TASK, ORIGIN
 from sharpit.engine.capture.logtail import SharpitLogHandler
 from sharpit.engine.capture.mail import HOOK as MAIL_HOOK
 from sharpit.engine.capture.mail import ensure_wrapped as ensure_mail_wrapped
+from sharpit.engine.capture.outbound import HOOK as OUTBOUND_HOOK
+from sharpit.engine.capture.outbound import SOURCE as OUTBOUND_SOURCE
+from sharpit.engine.capture.outbound import OutboundRecorder
 from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
 from sharpit.engine.capture.securitylogs import attach as attach_security_logs
 from sharpit.engine.capture.transaction_journal import failure_class
@@ -111,6 +114,7 @@ HOOK_TRACES = "traces"
 HOOK_TRANSACTIONS = TRANSACTIONS_SOURCE
 HOOK_RUNTIME_JOURNAL = RuntimeJournal.name
 HOOK_MAIL = MAIL_HOOK
+HOOK_OUTBOUND_HTTP = OUTBOUND_HOOK
 HOOK_GC_PAUSES = "gc-pauses"
 HOOK_NAMES = frozenset(
     {
@@ -124,6 +128,7 @@ HOOK_NAMES = frozenset(
         HOOK_TRANSACTIONS,
         HOOK_RUNTIME_JOURNAL,
         HOOK_MAIL,
+        HOOK_OUTBOUND_HTTP,
         HOOK_GC_PAUSES,
     }
 )
@@ -352,6 +357,10 @@ class CaptureWiring:
         if isinstance(ctx.capture.transactions, TransactionRecorder):
             ctx.capture.transactions.attach_journal(journal, ctx)
         self._arm_sensors(ctx, journal)
+        if journal.accepts(OUTBOUND_SOURCE):
+            outbound = ctx.capture.outbound = OutboundRecorder(ctx)
+            ctx.capture.hooks.register(outbound)
+            ctx.capture.attachers.append(outbound.attach)
         return journal
 
     def _attach_gc_pauses(self, ctx: SharpitContext, journal: RuntimeJournal | None) -> None:

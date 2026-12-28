@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
@@ -302,6 +303,27 @@ def test_an_email_and_an_ai_call_after_the_response_are_work_and_only_the_failed
         outcomes = {c[3] for c in found["GET /ai/{status}"][1]}
         assert outcomes == {"no failure recorded", "recorded an error: a failed AI call"}
         assert {c[2] for c in found["GET /ai/{status}"][1]} == {"1 AI call"}
+
+
+def test_an_outbound_call_after_the_response_is_counted_up_to_its_head() -> None:
+    app = FastAPI()
+
+    def notify() -> None:
+        with httpx.Client(transport=httpx.MockTransport(lambda _request: httpx.Response(503))) as client:
+            client.get("https://api.example.test/notify")
+
+    @app.get("/notify")
+    def handler(tasks: BackgroundTasks) -> dict[str, bool]:
+        tasks.add_task(notify)
+        return {"ok": True}
+
+    ctx = install(app, enabled="ON", show_banner=False, config_scan=False).context
+    with TestClient(app) as client:
+        assert client.get("/notify").status_code == 200
+        found = _reported(insights_service(ctx))
+    assert list(found) == ["GET /notify"]
+    assert [cell[2] for cell in found["GET /notify"][1]] == ["1 REST call"]
+    assert any("up to the head of the response" in text for text in found["GET /notify"][0]["limitations"])
 
 
 @pytest.mark.parametrize("source", ["rest-client", "messaging"])

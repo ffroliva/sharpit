@@ -118,6 +118,14 @@ def journal_finish_reason(attributes: Mapping[str, Any]) -> str | None:
     return first.lower() if first.lower() in _FINISH_REASONS else first or None
 
 
+def span_operation(span: Any) -> str | None:
+    """``operation`` of a span in flight: a GenAI instrumentation names it when the span starts."""
+    attributes, name = getattr(span, "attributes", None), getattr(span, "name", "")
+    if not isinstance(attributes, Mapping):
+        return None
+    return operation(cast(Mapping[str, Any], attributes), name if isinstance(name, str) else "")
+
+
 def ai_journal_event(span: Any, context_id: str | None = None) -> dict[str, str | int | bool | None]:
     raw = getattr(span, "attributes", None)
     name = getattr(span, "name", "")

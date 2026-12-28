@@ -329,7 +329,7 @@ def _record_touched_other(buckets: dict[str, list[str]], seen: dict[str, set[str
     elif src == "messaging" and ev.get("sent") and (dest := text_or_none(ev.get("destination"))):
         _add_touched(buckets["messages"], seen["messages"], f"{dest} ({ev.get('broker')})")
     elif src == "rest-client":
-        _add_touched(buckets["restCalls"], seen["restCalls"], text_or_none(ev.get("authority")))
+        _add_touched(buckets["restCalls"], seen["restCalls"], text_or_none(ev.get("host")))
     elif src == "log":
         _add_touched(buckets["logTemplates"], seen["logTemplates"], text_or_none(ev.get("template")))
     elif src == "ai" and (model := text_or_none(ev.get("model"))) and model.strip():

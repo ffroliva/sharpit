@@ -444,8 +444,8 @@ def _measured_limitations(measurement: Measurement) -> list[str]:
         limitations.append(f"Excluded {counted(measurement.connect_errors, 'failed connect')} from the checkouts.")
     if measurement.hold.total_ns:
         limitations.append(
-            "Outbound HTTP calls are not recorded, so the share of the hold time in outbound calls covers AI calls "
-            "only."
+            "This estimate does not read the recorded outbound HTTP calls, so the share of the hold time in outbound "
+            "calls covers AI calls only."
         )
     return limitations
 

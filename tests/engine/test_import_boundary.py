@@ -71,6 +71,10 @@ GATEKEEPERS: dict[str, set[str]] = {
     "arq": {"sharpit/engine/collectors/scheduled/arq.py"},
     "smtplib": {"sharpit/engine/capture/mail.py"},
     "aiosmtplib": {"sharpit/engine/capture/mail.py"},
+    "httpx": set(),  # wrapped via sys.modules, as the next three
+    "requests": set(),
+    "urllib3": set(),
+    "aiohttp": set(),
     "jinja2": set(),  # watched through sys.modules
     "cryptography": set(),  # watched through sys.modules, as the next two
     "Crypto": set(),
@@ -1396,6 +1400,34 @@ def test_mail_libraries_stay_behind_their_gatekeepers(tmp_path: Path, monkeypatc
         "sharpit/engine/leak.py imports smtplib",
         "sharpit/engine/leak.py imports aiosmtplib",
     ]
+
+
+def test_http_clients_stay_behind_their_gatekeeper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """httpx, requests, urllib3 and aiohttp are the host's: no module imports them, engine/capture/outbound.py, which
+    wraps their methods, included."""
+    monkeypatch.setitem(globals(), "SRC", tmp_path / "src")
+    pkg = tmp_path / "src" / "sharpit" / "engine"
+    (pkg / "capture").mkdir(parents=True)
+    libraries = ("httpx", "requests", "urllib3", "aiohttp")
+    text = "".join(f"import {library}\n" for library in libraries)
+    (pkg / "leak.py").write_text(text, encoding="utf-8")
+    (pkg / "capture" / "outbound.py").write_text(text, encoding="utf-8")
+
+    violations = [v.split(":")[0] for v in gatekeeper_violations()]
+
+    assert violations == [
+        f"sharpit/engine/{module}.py imports {library}"
+        for module in ("capture/outbound", "leak")
+        for library in libraries
+    ]
+
+
+def test_the_rules_name_every_method_the_outbound_capture_replaces() -> None:
+    from sharpit.engine.capture import outbound
+
+    rules = (SRC.parent / "AGENTS.md").read_text(encoding="utf-8")
+    replaced = [*(client.key for client in outbound._CLIENTS), ".".join(outbound._HEAD)]
+    assert [name for name in replaced if f"`{name}`" not in rules] == []
 
 
 # 0.5.0 SQL output architecture, section 10 step 3: the ``sqltext`` package and its boundary.

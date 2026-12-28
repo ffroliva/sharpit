@@ -415,7 +415,7 @@ def test_the_hold_time_outside_sql_names_its_leading_route():
         "`GET /orders/quote`; including outbound remote/AI calls; check the Transactions panel to shorten lease time "
         "before growing the pool)."
     )
-    assert any("Outbound HTTP calls are not recorded" in text for text in run.only()["limitations"])
+    assert any("does not read the recorded outbound HTTP calls" in text for text in run.only()["limitations"])
     assert any("does not explain a timeout" in text for text in run.only()["limitations"])
 
 

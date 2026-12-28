@@ -22,7 +22,7 @@ KIND = "pool-demand"
 TITLE = "Connection pool demand"
 MINIMUM_TIER = "REQUEST_ID"
 READS: frozenset[str] = frozenset({"connection"})
-# without BootUI's "rest-client": sharpit records none, and it only names a part of the hold time (``_limitations``)
+# without BootUI's "rest-client", which is not read here: it only names a part of the hold time (``_limitations``)
 OPTIONAL_READS: frozenset[str] = frozenset({"sql", "transaction", "ai", "exception"})
 USES_REQUESTS = False  # a pool's demand is the process's: without requests its rows are only unattributed
 IMPLEMENTED = True
@@ -138,7 +138,8 @@ def _limitations(snapshot: Snapshot, measurements: list[Measurement], held: list
             "The advice on hold time is about the connections of the named data source and does not explain a timeout."
         )
         limitations.append(
-            "Outbound HTTP calls are not recorded, so the hold time outside SQL does not say how much of it they took."
+            "This check does not read the recorded outbound HTTP calls, so the hold time outside SQL does not say how "
+            "much of it they took."
         )
     if errors := sum(m.connect_errors for m in measurements):
         limitations.append(f"Excluded {counted(errors, 'failed connect')} from the timeouts.")

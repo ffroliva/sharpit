@@ -96,6 +96,7 @@ def test_every_produced_source_has_a_producer_test() -> None:
             "tests/fastapi/test_http_journal.py",
             "test_http_journal_event_offered_once_per_request_with_bootui_fields",
         ),
+        "rest-client": ("tests/engine/capture/test_outbound.py", "test_an_event_has_the_fields_of_a_call"),
         "gc": ("tests/engine/sensors/test_gc_pauses.py", "test_a_real_collection_reaches_the_callback"),
         "mail": ("tests/engine/capture/test_mail.py", "test_mail_journal_event_is_metadata_only"),
         "connection": (

@@ -15,7 +15,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, cast
 
 from sharpit.engine import sqla
-from sharpit.engine.capture import transactions
+from sharpit.engine.capture import outbound, transactions
 from sharpit.engine.capture.route_totals import RouteTotalsSnapshot
 from sharpit.engine.collectors.insights import listing, not_exercised
 from sharpit.engine.collectors.insights import pool_sizing as sizing
@@ -658,6 +658,8 @@ def _producing(ctx: SharpitContext, panel_enabled: Callable[[str], bool], source
         return sqla.following_sessions(ctx)
     if source == gc_pauses.SOURCE:
         return _gc_unavailable(ctx) is None
+    if source == outbound.SOURCE:
+        return outbound.observing(ctx)
     # no recorder (capture or its panel off): the SQL-capture state already says why, as it does for ``sql``
     return source != "connection" or ctx.capture.sql_trace is None or sqla.following_connections(ctx)
 
