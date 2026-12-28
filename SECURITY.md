@@ -89,14 +89,15 @@ The last step hides a joined key and a private key in the answers and streams of
   | Loggers, Log Tail | the name of the logger |
   | Dismissed findings, Database Advisor | the identity of a dismissed finding |
   | Dismissed rules | the rule id |
-  | Configuration | the name of a setting |
+  | Configuration | the name of a setting, its source and the list of sources |
   | Mappings | the pattern of a route |
   | HTTP Exchanges | the path of a request, without its query |
   | HTTP route summary | the route and its id |
-  | Metrics | the name of a metric and the values of its tags |
+  | Metrics | the name of a metric and the keys and values of its tags |
   | Data | the names of a repository |
   | Connection Pools | the name of a pool and of its database |
-  | Security Logs | the principal |
+  | Alembic | the name of a database |
+  | Security Logs | the principal and the type of an event |
   | Vulnerabilities | the name of a package |
   | Cache, answer to clearing | the names of the cleared caches |
 
