@@ -305,7 +305,7 @@ class SqlTraceRecorder:
         return _truncate(masked, self._max_sql_length) if masked is not None else None
 
     def record(
-        self,
+        self,  # NOSONAR - per-statement hot path; grouping parameters allocates per statement
         sql: str,
         *,
         duration_ns: int,

@@ -106,8 +106,10 @@ def test_a_lost_connection_and_a_timeout_do_not_deny_that_the_server_is_oracle(c
 
 
 def test_an_error_without_an_oracle_code_is_raised() -> None:
-    with pytest.raises(ValueError, match="a defect"):
-        _identify({queries.VERSION_V_DOLLAR: ValueError("a defect")})
+    error = ValueError("a defect")
+    with pytest.raises(ValueError, match="a defect") as caught:
+        _identify({queries.VERSION_V_DOLLAR: error})
+    assert caught.value is error
 
 
 def test_an_invalidated_connection_raises_even_on_a_non_lost_oracle_code() -> None:
@@ -137,15 +139,17 @@ def test_a_spent_budget_stops_the_fallback_after_a_denied_version_view() -> None
 @pytest.mark.parametrize("rows", [(), (("APP",), ("OTHER",))], ids=["empty", "multiple"])
 def test_a_session_that_does_not_return_one_row_is_an_error(rows: tuple[tuple[str], ...]) -> None:
     expected = "Required Oracle metadata was not reported; no safety or identity value was inferred."
+    answers = _banner(BANNER) | {queries.SESSION_CONTEXT: (("CURRENT_SCHEMA",), rows)}
     with pytest.raises(identity.IdentityError, match=expected) as caught:
-        _identify(_banner(BANNER) | {queries.SESSION_CONTEXT: (("CURRENT_SCHEMA",), rows)})
+        _identify(answers)
     assert (caught.value.reason, str(caught.value)) == (expected, expected)
 
 
 @pytest.mark.parametrize("statement", [queries.VERSION_V_DOLLAR, queries.SESSION_CONTEXT])
 def test_a_version_or_session_that_cannot_be_decoded_is_an_error_without_its_text(statement: str) -> None:
+    answers = _banner(BANNER) | {statement: undecodable("hunter2")}
     with pytest.raises(identity.IdentityError) as caught:
-        _identify(_banner(BANNER) | {statement: undecodable("hunter2")})
+        _identify(answers)
     error = caught.value
     assert "hunter2" not in repr(error)
     assert (error.__cause__, error.__context__) == (None, None)

@@ -11,6 +11,7 @@ import asyncio
 import importlib.metadata
 import threading
 import time
+from collections.abc import Sequence
 from concurrent.futures import Executor
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -163,32 +164,8 @@ async def _read(ctx: SharpitContext, policy: _Policy, comparisons: Comparisons, 
     limits = RowLimits.from_settings(ctx.settings)
     reader = _Reader(*policy, limits, comparisons, budget, executor, flight)
     cut = len(engines) > MAX_SOURCES
-    limitations = [TOO_MANY] if cut else []
-    sources: list[DataSource] = []
-    reached: set[str] = set()
-    pools: set[object] = set()  # an engine and its copies with other options share one
-    try:
-        for name, engine in engines[:MAX_SOURCES]:
-            shown = text(name, reader.masker) or ""
-            if engine.dialect.name != "oracle":
-                reader.diagnostics.append({"source": shown, "level": "INFO", "message": NOT_AN_ORACLE_ENGINE})
-                continue
-            if engine.pool in pools:
-                continue
-            if budget.exhausted():
-                limitations.append(f"{shown}: not reached because collection stopped.")
-                continue
-            reached.add(name)
-            source = await reader.read(name, shown, engine)
-            if source is not None:
-                sources.append(source)
-            if source is None or source["status"] != "ERROR" or source["message"] in (POOL_FULL, NO_CONNECTION):
-                pools.add(engine.pool)
-    finally:
-        # an abandoned worker already in collect asks nothing more; one that gets its connection late still sends
-        # SET TRANSACTION READ ONLY, the account query and a rollback before identify sees the deadline
-        budget.deadline = float("-inf")
-    comparisons.retain(reached)
+    sources, unreached = await reader.read_all(engines[:MAX_SOURCES])
+    limitations = ([TOO_MANY] if cut else []) + unreached
     status = _status(sources, limitations)
     limitations += [
         f"{source['name']}: {section['title']} retained {section['rowCount']} rows; additional rows were omitted by "
@@ -228,6 +205,36 @@ class _Reader:
     executor: Executor
     flight: Flight
     diagnostics: list[Diagnostic] = field(default_factory=lambda: [])
+
+    async def read_all(self, engines: Sequence[tuple[str, Any]]) -> tuple[list[DataSource], list[str]]:
+        """Read distinct Oracle pools within the budget; return collected sources and unreached notices."""
+        sources: list[DataSource] = []
+        limitations: list[str] = []
+        reached: set[str] = set()
+        pools: set[object] = set()  # an engine and its copies with other options share one
+        try:
+            for name, engine in engines:
+                shown = text(name, self.masker) or ""
+                if engine.dialect.name != "oracle":
+                    self.diagnostics.append({"source": shown, "level": "INFO", "message": NOT_AN_ORACLE_ENGINE})
+                    continue
+                if engine.pool in pools:
+                    continue
+                if self.budget.exhausted():
+                    limitations.append(f"{shown}: not reached because collection stopped.")
+                    continue
+                reached.add(name)
+                source = await self.read(name, shown, engine)
+                if source is not None:
+                    sources.append(source)
+                if source is None or source["status"] != "ERROR" or source["message"] in (POOL_FULL, NO_CONNECTION):
+                    pools.add(engine.pool)
+        finally:
+            # an abandoned worker already in collect asks nothing more; one that gets its connection late still sends
+            # SET TRANSACTION READ ONLY, the account query and a rollback before identify sees the deadline
+            self.budget.deadline = float("-inf")
+        self.comparisons.retain(reached)
+        return sources, limitations
 
     async def read(self, name: str, shown: str, engine: Any) -> DataSource | None:
         """The engine's entry in the report; None for a server that is not Oracle Database 19c or later."""
@@ -270,7 +277,12 @@ class _Reader:
             )
         except TimeoutError:
             # what was read is dropped: the thread may still write it, and a section that it did not reach looks empty
-            reason = (dbread.BUDGET_RAN_OUT if started else NO_CONNECTION) if self.budget.exhausted() else WITHHELD
+            if not self.budget.exhausted():
+                reason = WITHHELD
+            elif started:
+                reason = dbread.BUDGET_RAN_OUT
+            else:
+                reason = NO_CONNECTION
             return empty_data_source(shown, reason)
         except Exception as exc:  # noqa: BLE001 - every failure of one engine is that engine's entry
             if not finished:
