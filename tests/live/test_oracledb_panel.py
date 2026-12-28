@@ -475,8 +475,9 @@ async def _guarded(engine: Any, function: Callable[[Any], Any], budget: float = 
 
 def test_the_server_refuses_an_insert_inside_the_read_and_takes_it_outside(app: App) -> None:
     engine = app.engine("sharpit_owner")
+    attempt = _guarded(engine, _insert_below_the_guard)
     with pytest.raises(oracledb.DatabaseError) as refused:
-        app.run(_guarded(engine, _insert_below_the_guard))
+        app.run(attempt)
     assert refused.value.args[0].code == 1456
     with app.checkout(engine) as work:
         assert work.call(_insert_below_the_guard) == 1  # rolled back with the checkout
@@ -514,9 +515,10 @@ def test_a_read_that_times_out_gives_the_same_connection_back_in_order(app: App)
         before = work.do(identity)
         driver = work.driver()
         driver.call_timeout = own
+    slow = _guarded(engine, lambda conn: conn.exec_driver_sql(SLOW).scalar(), 1.0)
     started = time.monotonic()
     with pytest.raises(DBAPIError) as ended:
-        app.run(_guarded(engine, lambda conn: conn.exec_driver_sql(SLOW).scalar(), 1.0))
+        app.run(slow)
     answer("Q9 the error of a timeout", f"{readonly.oracle_code(ended.value)} after {time.monotonic() - started:.1f} s")
     answer("Q9 SQLAlchemy invalidated the connection", ended.value.connection_invalidated)
     assert readonly.oracle_code(ended.value) == "DPY-4024"
