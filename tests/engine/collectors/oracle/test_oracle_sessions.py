@@ -82,6 +82,18 @@ def _column(current: State, *names: str) -> list[Any]:
     return [tuple(row[name] for name in names) if len(names) > 1 else row[names[0]] for row in rows]
 
 
+# measured on Oracle Database Free 23.26: where SYSDATE follows the time zone of the container
+# (TIME_AT_DBTIMEZONE = DATABASE), START_DATE has the year 26, and a transaction of 2 seconds the age of 63114076807
+@pytest.mark.parametrize(
+    ("age", "shown"),
+    [(63114076807, None), (3_153_600_000, None), (3_153_599_999, 3_153_599_999), (0, 0), (-19800, None)],
+)
+def test_an_age_that_no_transaction_can_have_is_unknown(age: int, shown: int | None) -> None:
+    rows = [(*TRANSACTION[:2], age, *TRANSACTION[3:])]
+    current = _collect({}, answers={sql.TRANSACTIONS: (TRANSACTION_COLUMNS, rows)})
+    assert _column(current, "transactionAgeSeconds", "transactionStatus") == [(shown, "ACTIVE")]
+
+
 # ported: OracleInsightServiceTests.collectsPrivilegedSectionsComputesDeltasAndRedactsStatementLiterals
 def test_a_session_with_its_transaction_and_its_open_cursors() -> None:
     current = _collect(

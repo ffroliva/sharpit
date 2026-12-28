@@ -199,6 +199,10 @@ class _Connection:
         return _Cursor(self)
 
 
+class Text(bytes):
+    """A text as the server sends it. Oracle cuts one by its bytes, so it can end inside a character."""
+
+
 class _Cursor:
     arraysize = 100
     rowcount = -1
@@ -209,11 +213,22 @@ class _Cursor:
         self.connection, self.rows, self.description = connection, list[tuple[Any, ...]](), None
 
     def execute(self, sql: str, _parameters: Any = None) -> None:
-        self.rows = self.connection.run(sql)
+        self.rows = [tuple(map(self._decoded, row)) for row in self.connection.run(sql)]
         answer = self.connection.server.answers.get(sql)
         unnamed = range(len(self.rows[0]) if self.rows else 0)
         names = answer[0] if isinstance(answer, tuple) else [f"C{n}" for n in unnamed]
         self.description = [(name, None, None, None, None, None, None) for name in names] or None
+
+    def var(self, _type: Any, _size: int = 0, _arraysize: int = 1, *, encoding_errors: str) -> Any:
+        return SimpleNamespace(encoding_errors=encoding_errors)
+
+    def _decoded(self, value: Any) -> Any:
+        """As python-oracledb: strictly, unless the type handler of the cursor asks for something else."""
+        if not isinstance(value, Text):
+            return value
+        column = SimpleNamespace(name="C", type_code=SimpleNamespace(name="DB_TYPE_VARCHAR"), internal_size=1000)
+        variable = self.outputtypehandler and self.outputtypehandler(self, column)
+        return value.decode(errors=variable.encoding_errors if variable else "strict")
 
     def fetchone(self) -> Any:
         return self.rows.pop(0) if self.rows else None
@@ -363,6 +378,31 @@ def _pooled(engine: Any) -> _Connection:
 @pytest.fixture(params=["oracledb", "oracledb_async"])
 def driver(request: pytest.FixtureRequest) -> str:
     return request.param
+
+
+# --- texts ----------------------------------------------------------------------------------------------------------
+
+
+def _application_reads(engine: Any) -> Any:
+    async def read() -> Any:
+        async with engine.connect() as conn:
+            return (await conn.exec_driver_sql(SELECT)).scalars().all()
+
+    try:
+        if engine.dialect.is_async:
+            return asyncio.run(read())
+        with engine.connect() as conn:
+            return conn.exec_driver_sql(SELECT).scalars().all()
+    except UnicodeError as error:
+        return type(error)
+
+
+def test_a_text_that_ends_inside_a_character_does_not_end_the_rows(driver: str) -> None:
+    server = _Server(answers={SELECT: (["a"], [(Text("né".encode()[:-1]),), (Text(b"next"),)])})
+    engine = _engine(server, driver)
+    outcome, _ran = _outcome(engine, server, lambda conn: conn.exec_driver_sql(SELECT).scalars().all())
+    assert outcome == ["n\ufffd", "next"]
+    assert _application_reads(engine) is UnicodeDecodeError  # the application's own cursors decode as before
 
 
 # --- the transaction ------------------------------------------------------------------------------------------------
