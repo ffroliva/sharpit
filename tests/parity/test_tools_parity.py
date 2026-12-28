@@ -407,6 +407,11 @@ def test_description_equals_bootui(name: str) -> None:
     assert SHARPIT[name].description == BOOTUI[name]["description"]
 
 
+def test_the_oracle_read_differs_from_bootui_only_in_what_it_reads() -> None:
+    adapted = BOOTUI["oracle_read"]["description"].replace("JDBC datasources", "SQLAlchemy engines")
+    assert SHARPIT["oracle_read"].description == adapted
+
+
 def test_description_matched_is_complete() -> None:
     byte_equal = {
         name for name, tool in SHARPIT.items() if name in BOOTUI and tool.description == BOOTUI[name]["description"]

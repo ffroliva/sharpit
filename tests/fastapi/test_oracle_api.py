@@ -1,11 +1,13 @@
 """The ``oracle`` panel over HTTP, MCP and CLI: what each one returns, what it refuses, and what it never shows.
 
 The engines are real SQLAlchemy engines over the stand-in driver of the read-only tests; ``server.log`` holds every
-statement that reached the server and ``server.connections`` every connection it gave.
+statement that reached the server, ``server.connections`` every connection it gave and ``server.checkouts`` every
+connection that left the pool. The pool is warm, so a connection can be borrowed without a trace in the first two.
 """
 
 from __future__ import annotations
 
+import asyncio
 import importlib.metadata
 import json
 import logging
@@ -24,10 +26,12 @@ from sharpit import install
 from sharpit.engine import tools
 from sharpit.engine.collectors.oracle import dto, queries, service, sql_objects, sql_sessions, sql_vitals
 from sharpit.engine.guard import PANEL_ACCESS_DENIED
-from sharpit.engine.masking import MASK
+from sharpit.engine.masking import MASK, Exposure
 from sharpit.engine.panels import PANELS, disabled_reason, read_only_reason
 from sharpit.engine.singleflight import SingleFlight
+from sharpit.engine.tools04 import oracle as oracle_tools
 from sharpit.engine.tools04._dbread import ASYNC_FROM_CLI
+from sharpit.fastapi.routes import oracle as oracle_routes
 
 pytestmark = pytest.mark.needs_sqlalchemy
 sqlalchemy = pytest.importorskip("sqlalchemy")
@@ -41,6 +45,7 @@ READ = f"{URL}/read"
 CLI = f"{API}/cli/tools/"
 MCP = f"{API}/mcp"
 DRIVERS = ["oracledb", "oracledb_async"]
+MCP_DISABLED = -32000
 NO_DRIVER = "No Oracle SQLAlchemy engine is configured, and the python-oracledb driver is not installed."
 
 
@@ -57,7 +62,15 @@ def _client(*engines: tuple[str, Any], **options: Any) -> tuple[TestClient, Any]
 def _app(server: Any, driver: str = "oracledb", **options: Any) -> tuple[TestClient, Any]:
     _ctx, engine = fake._one(server, driver)
     server.connections.clear()
+    server.checkouts = []
+    pool = getattr(engine, "sync_engine", engine).pool
+    sqlalchemy.event.listen(pool, "checkout", lambda *_args: server.checkouts.append(1))
     return _client(("orders", engine), **options)
+
+
+def _traffic(server: Any) -> tuple[int, int, int]:
+    """Statements, new connections and connections taken from the pool: what a refusal leaves at zero."""
+    return len(server.log), len(server.connections), len(server.checkouts)
 
 
 def _tool(client: TestClient, name: str) -> Any:
@@ -183,7 +196,26 @@ def test_an_async_engine_is_not_read_outside_the_applications_loop() -> None:
     assert len(read) == 1
     answer = read[0].handler(tools.CallContext(ctx, {}), {})
     assert (answer["status"], answer["message"]) == ("DISABLED", ASYNC_FROM_CLI)
-    assert server.log == []
+    assert _traffic(server) == (0, 0, 0)
+
+
+def _on_a_closed_loop(ctx: Any) -> Any:
+    closed = asyncio.new_event_loop()
+    closed.close()
+    call = tools.CallContext(ctx, {}, SimpleNamespace(current_loop=lambda: closed))
+    return tools.call_tool(call, "oracle_read", {}, via="cli")
+
+
+def test_a_closed_event_loop_leaves_a_synchronous_engine_readable() -> None:
+    _client_, ctx = _app(fake._server())
+    assert _on_a_closed_loop(ctx)["status"] == "READ"
+
+
+def test_a_closed_event_loop_leaves_an_async_engine_unread() -> None:
+    server = fake._server()
+    _client_, ctx = _app(server, "oracledb_async")
+    assert _on_a_closed_loop(ctx)["message"] == ASYNC_FROM_CLI
+    assert _traffic(server) == (0, 0, 0)
 
 
 def test_the_limits_of_the_settings_bound_the_read() -> None:
@@ -213,7 +245,7 @@ def test_a_read_only_panel_refuses_the_read_and_serves_the_report(options: dict[
     assert client.get(URL).status_code == 200
     assert _from_cli(client, "get_oracle_report")["status"] == "NOT_READ"
     assert _from_mcp(client)["status"] == "NOT_READ"
-    assert (server.log, server.connections) == ([], [])
+    assert _traffic(server) == (0, 0, 0)
 
 
 def test_a_disabled_panel_refuses_everything() -> None:
@@ -228,7 +260,7 @@ def test_a_disabled_panel_refuses_everything() -> None:
         assert response.status_code == 403
         assert reason in response.text
     assert reason in _tool(client, "get_oracle_report").text
-    assert (server.log, server.connections) == ([], [])
+    assert _traffic(server) == (0, 0, 0)
 
 
 # ported: McpToolCatalogTests.oracleCachedReadAndActionShareThePanelOnEveryStack
@@ -251,16 +283,18 @@ def test_the_read_is_not_a_tool_of_an_agent() -> None:
     assert "get_oracle_report" in names
     assert "oracle_read" not in names
     assert "Unknown tool" in _tool(client, "oracle_read").text
-    assert (server.log, server.connections) == ([], [])
+    assert _traffic(server) == (0, 0, 0)
 
 
 def test_the_tools_need_mcp_and_the_command_line_enabled() -> None:
     server = fake._server()
     client, _ctx = _app(server, mcp_enabled="OFF", cli_enabled="OFF")
-    assert "result" not in _tool(client, "get_oracle_report").json()
+    refused = _tool(client, "get_oracle_report")
+    assert refused.status_code == 200  # JSON-RPC answers its errors in the body
+    assert refused.json()["error"]["code"] == MCP_DISABLED
     for name in ("get_oracle_report", "oracle_read"):
-        assert client.post(CLI + name, json={}).status_code != 200
-    assert (server.log, server.connections) == ([], [])
+        assert client.post(CLI + name, json={}).status_code == 503
+    assert _traffic(server) == (0, 0, 0)
 
 
 @pytest.mark.parametrize(
@@ -272,7 +306,7 @@ def test_the_guard_refuses_a_foreign_request_before_the_read(headers: dict[str, 
     for path in (READ, CLI + "oracle_read"):
         assert client.post(path, json={}, headers=headers).status_code == 403
     assert client.get(URL).json()["status"] == "NOT_READ"
-    assert (server.log, server.connections) == ([], [])
+    assert _traffic(server) == (0, 0, 0)
 
 
 def test_a_second_read_is_refused_while_one_runs() -> None:
@@ -283,8 +317,121 @@ def test_a_second_read_is_refused_while_one_runs() -> None:
     release()
     assert http.status_code == 409
     assert tool.status_code == 409
-    assert (server.log, server.connections) == ([], [])
+    assert _traffic(server) == (0, 0, 0)
     assert client.post(READ).json()["status"] == "READ"
+
+
+@pytest.mark.parametrize(
+    ("module", "function", "ask"),
+    [
+        (oracle_routes, "read_oracle", lambda client: client.post(READ)),
+        (oracle_tools, "read_oracle", lambda client: client.post(CLI + "oracle_read", json={})),
+        (oracle_tools, "oracle_report", lambda client: _tool(client, "get_oracle_report")),
+    ],
+    ids=["http", "cli", "mcp"],
+)
+def test_a_handler_that_only_borrows_a_pooled_connection_is_counted(
+    monkeypatch: pytest.MonkeyPatch, module: Any, function: str, ask: Callable[[TestClient], Any]
+) -> None:
+    """The control of the refusals: such a handler opens no connection and sends no statement."""
+    server = fake._server()
+    client, ctx = _app(server)
+    real = getattr(module, function)
+
+    def borrows(ctx: Any) -> Any:
+        ctx.capture.engine_registry.engines()[0][1].pool.connect().close()
+        return real(ctx)
+
+    monkeypatch.setattr(module, function, borrows)
+    release = ctx.lazy("singleflight:oracle-read", SingleFlight).try_acquire("oracle-read")
+    ask(client)
+    release()
+    assert _traffic(server) == (0, 0, 1)
+
+
+# --- other methods, other paths --------------------------------------------------------------------------------------
+
+GATES: dict[str, dict[str, Any]] = {
+    "read-only": {"read_only": True},
+    "disabled": {"panels": {"oracle": {"enabled": False}}},
+}
+SPELLINGS = ["/oracle/read", "/oracle/read/", "/oracle//read", "/oracle/%72ead", "/oracle/read;x"]
+
+
+@pytest.fixture(scope="module")
+def consoles() -> dict[str, tuple[Any, TestClient, Any]]:
+    """An open, a read-only and a disabled panel; no test here changes them."""
+    servers = {name: fake._server() for name in ("open", *GATES)}
+    return {name: (server, *_app(server, **GATES.get(name, {}))) for name, server in servers.items()}
+
+
+@pytest.fixture(scope="module")
+def elsewhere() -> dict[str, tuple[Any, TestClient]]:
+    """The two gates on consoles that are mounted under a path of the application's choice."""
+    servers = {gate: fake._server() for gate in GATES}
+    paths = {"path": "/dev/console", "api_path": "/dev/console/api"}
+    return {gate: (server, _app(server, **paths, **GATES[gate])[0]) for gate, server in servers.items()}
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "answers"),
+    [  # the status of a panel that is open, read-only and disabled
+        ("HEAD", URL, [200, 200, 403]),
+        ("OPTIONS", URL, [405, 405, 403]),
+        ("HEAD", READ, [405, 405, 403]),
+        ("OPTIONS", READ, [405, 405, 403]),
+        ("PUT", READ, [405, 403, 403]),
+        ("GET", URL + "/", [307, 307, 403]),
+        ("POST", READ + "/", [307, 403, 403]),
+        ("POST", f"{URL}//read", [404, 403, 403]),
+        ("OPTIONS", CLI + "oracle_read", [405, 405, 405]),
+        ("POST", CLI + "oracle_read/", [307, 307, 307]),
+    ],
+)
+def test_only_the_exact_post_reads(consoles: Any, method: str, path: str, answers: list[int]) -> None:
+    before = [_traffic(server) for server, _client_, _ctx in consoles.values()]
+    assert [client.request(method, path).status_code for _server, client, _ctx in consoles.values()] == answers
+    assert [_traffic(server) for server, _client_, _ctx in consoles.values()] == before
+
+
+@pytest.mark.parametrize("gate", GATES)
+@pytest.mark.parametrize("path", SPELLINGS)
+def test_no_spelling_of_the_path_passes_a_gate(consoles: Any, gate: str, path: str) -> None:
+    server, client, _ctx = consoles[gate]
+    before = _traffic(server)
+    assert client.post(API + path).status_code == 403
+    assert _traffic(server) == before
+
+
+@pytest.mark.parametrize("gate", GATES)
+@pytest.mark.parametrize("path", SPELLINGS)
+def test_a_console_under_another_path_keeps_its_gates(elsewhere: Any, gate: str, path: str) -> None:
+    server, client = elsewhere[gate]
+    before = _traffic(server)
+    assert client.post(f"/dev/console/api{path}").status_code == 403
+    assert _traffic(server) == before
+
+
+@pytest.mark.parametrize("gate", GATES)
+@pytest.mark.parametrize("path", SPELLINGS)
+def test_an_application_mounted_twice_keeps_its_gates(consoles: Any, gate: str, path: str) -> None:
+    server, client, _ctx = consoles[gate]
+    outer, before = FastAPI(), _traffic(server)
+    outer.mount("/one", client.app)
+    outer.mount("/two", client.app)
+    outside = TestClient(outer, base_url="http://localhost", client=LOCAL, follow_redirects=False)
+    assert [outside.post(f"{mount}{API}{path}").status_code for mount in ("/one", "/two")] == [403, 403]
+    assert _traffic(server) == before
+
+
+@pytest.mark.parametrize("gate", GATES)
+def test_a_closed_event_loop_passes_no_gate(consoles: Any, gate: str) -> None:
+    server, _client_, ctx = consoles[gate]
+    before = _traffic(server)
+    with pytest.raises(tools.ToolCallError) as refused:
+        _on_a_closed_loop(ctx)
+    assert refused.value.status == 403
+    assert _traffic(server) == before
 
 
 def test_an_inactive_console_has_no_oracle_path() -> None:
@@ -330,7 +477,7 @@ def test_the_list_of_panels_opens_no_connection(installed: Any) -> None:
     server = fake._server()
     client, _ctx = _app(server)
     assert _panel(client)["available"] is True
-    assert (server.log, server.connections) == ([], [])
+    assert _traffic(server) == (0, 0, 0)
 
 
 # ported: OraclePanelAvailabilityTests.unknownUrlRemainsACandidateWhenTheDriverIsPresent
@@ -515,6 +662,21 @@ def test_a_password_in_any_text_of_the_server_is_never_shown(
     assert MASK in answers
     assert secret not in answers
     assert secret not in caplog.text
+
+
+@pytest.mark.parametrize("exposure", [Exposure.MASKED, Exposure.METADATA_ONLY])
+def test_a_report_of_a_wider_exposure_is_never_served(exposure: Exposure) -> None:
+    client, ctx = _app(_full(fake._server(), "plain"), expose_values="FULL")
+    marker = _marked("module")
+    assert marker in client.post(READ).text
+    fake._expose(ctx, exposure)
+    answers = {
+        "http": client.get(URL).text,
+        "cli": client.post(CLI + "get_oracle_report", json={}).text,
+        "mcp": _tool(client, "get_oracle_report").text,
+    }
+    assert [way for way, text in answers.items() if marker in text] == []
+    assert [way for way, text in answers.items() if service.POLICY_CHANGED not in text] == []
 
 
 def _denied(text: str) -> Exception:
