@@ -27,9 +27,9 @@ if TYPE_CHECKING:
     from sharpit.engine.collectors.insights.transaction_windows import TransactionWindows
 
 # W7 A2 (#134), W5a P-http, P-sql, P-exception, W7 E, P-log, P-connection, L3.9 P-transaction, the ORM session events,
-# the garbage-collection pauses
+# the garbage-collection pauses, the outgoing HTTP calls
 PRODUCED_SOURCES: frozenset[str] = frozenset(
-    {"ai", "connection", "exception", "gc", "http", "log", "mail", "orm", "sql", "transaction"}
+    {"ai", "connection", "exception", "gc", "http", "log", "mail", "orm", "rest-client", "sql", "transaction"}
 )
 
 

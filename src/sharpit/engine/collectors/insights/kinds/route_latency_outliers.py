@@ -6,6 +6,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from sharpit.engine.capture import outbound
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
 from sharpit.engine.collectors.insights.requests import Request, project_requests
 from sharpit.engine.collectors.insights.snapshot import Snapshot
@@ -567,6 +568,8 @@ def _limitations(snapshot: Snapshot, target: _Metrics, baseline: _Metrics) -> li
         result.append("Unverified SQL preparations do not establish DBAPI execution counts or database time.")
     if not snapshot.available("rest-client"):
         result.append("Outbound HTTP calls are not recorded, so their time is not compared here.")
+    elif target.rest_calls or baseline.rest_calls:
+        result.append(outbound.LIMITATION)
     return result
 
 

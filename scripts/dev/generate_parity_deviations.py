@@ -132,6 +132,7 @@ FRAGMENTS_0_13_0 = [
     ("providers", "0.13.0-providers.tsv"),
     ("oracle-jdbc", "0.13.0-oracle-jdbc.tsv"),
     ("outbound-urls", "0.13.0-outbound-urls.tsv"),
+    ("outbound-http", "0.13.0-outbound-http.tsv"),
     ("security-checks", "0.13.0-security-checks.tsv"),
     ("runtime-wording", "0.13.0-runtime-wording.tsv"),
     ("weak-digest-source", "0.13.0-weak-digest-source.tsv"),

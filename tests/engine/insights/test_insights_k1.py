@@ -289,6 +289,18 @@ def test_ai_calls_are_not_placed_and_the_breakdown_says_their_time_is_unattribut
     assert any("made AI calls" in text and "unattributed" in text for text in limitations)
 
 
+def test_outbound_calls_are_not_placed_and_the_breakdown_says_so() -> None:
+    run = Run(("http", "rest-client"))
+    try:
+        for _ in range(6):
+            request_id = run.request(ORDERS, 40)
+            run.journal.offer({"source": "rest-client", "requestId": request_id, "durationNanos": 5 * MS})
+        said = "5 requests made outbound HTTP calls, which this check does not place, so their time stays unattributed."
+        assert said in run.rows()[ORDERS]["limitations"]
+    finally:
+        run.close()
+
+
 # ported: OrmObservationsTests.hibernateFlushTimeIsAPhaseOfItsOwnAndMeasuresSqlWhereStatementsHaveNoDuration
 def test_orm_flush_time_is_a_phase_of_its_own() -> None:
     run = Run(("http", "sql", "orm"))

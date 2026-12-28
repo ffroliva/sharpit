@@ -31,6 +31,8 @@ from sharpit.engine.capture.journal_events import ORIGIN_BACKGROUND_TASK, ORIGIN
 from sharpit.engine.capture.logtail import SharpitLogHandler
 from sharpit.engine.capture.mail import HOOK as MAIL_HOOK
 from sharpit.engine.capture.mail import ensure_wrapped as ensure_mail_wrapped
+from sharpit.engine.capture.outbound import SOURCE as OUTBOUND_SOURCE
+from sharpit.engine.capture.outbound import OutboundRecorder
 from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
 from sharpit.engine.capture.securitylogs import attach as attach_security_logs
 from sharpit.engine.capture.transaction_journal import failure_class
@@ -355,6 +357,10 @@ class CaptureWiring:
         if journal.accepts(gc_pauses.SOURCE) and journal.accepts("http"):  # a pause is read at a request's end
             ctx.capture.gc_pauses = gc_pauses.GcPauses()
             self.add_lane(ctx, HOOK_GC_PAUSES, ctx.capture.gc_pauses.attach)
+        if journal.accepts(OUTBOUND_SOURCE):
+            outbound = ctx.capture.outbound = OutboundRecorder(ctx)
+            ctx.capture.hooks.register(outbound)
+            ctx.capture.attachers.append(outbound.attach)
         return journal
 
     def attach_at_install(self, app: Any, ctx: SharpitContext) -> None:

@@ -379,11 +379,12 @@ def _rest_client_item(
 ) -> dict[str, Any]:
     status = int_or_none(event.get("status"))
     failed = bool(event.get("failed"))
-    outcome = "failed" if failed or status is None else str(status)
+    unanswered = "cancelled" if event.get("cancelled") and not failed else "failed"
+    outcome = unanswered if failed or status is None else str(status)
     method = text_or_none(event.get("method")) or ""
-    authority = text_or_none(event.get("authority")) or ""
+    host = text_or_none(event.get("host")) or ""
     path = text_or_none(event.get("path")) or ""
-    summary = f"{method} {authority}{path} → {outcome}".strip()
+    summary = f"{method} {host}{path} → {outcome}".strip()
     return {
         "source": "rest-client",
         "label": summary,

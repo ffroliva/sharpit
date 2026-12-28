@@ -75,7 +75,7 @@ def log(level: str, logger: str | None = "app.orders") -> Row:
 
 def downstream(status: int | None, failed: bool = False) -> Row:
     return {
-        "source": "rest-client", "method": "GET", "authority": "stock:8080", "status": status, "failed": failed,
+        "source": "rest-client", "method": "GET", "host": "stock:8080", "status": status, "failed": failed,
     }  # fmt: skip
 
 
@@ -229,7 +229,7 @@ def test_errors_behind_2xx_secret_in_a_read_field_is_never_shown(exposure: Expos
         200,
         {**exception(secret), "method": secret},
         {**log("ERROR", logger=secret)},
-        {**downstream(503), "authority": secret, "method": secret},
+        {**downstream(503), "host": secret, "method": secret},
         tx(secret),
         write_sql(),
     )

@@ -592,7 +592,7 @@ def test_the_outbound_share_covers_ai_calls_and_is_unknown_without_one():
     assert run.pool()["observed"]["outboundCallHoldPercent"] is None
     run.request("GET /b", connection(200, 100), spent("sql", 200, 50), spent("ai", 260, 20))
     assert run.pool()["observed"]["outboundCallHoldPercent"] == 10
-    assert any("Outbound HTTP calls are not recorded" in text for text in run.pool()["limitations"])
+    assert any("does not read the recorded outbound HTTP calls" in text for text in run.pool()["limitations"])
 
 
 def test_connections_outside_any_request_leave_the_connections_per_request_unknown():
