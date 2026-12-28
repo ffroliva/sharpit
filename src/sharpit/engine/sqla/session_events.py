@@ -105,7 +105,10 @@ def _meter(state: SessionState) -> SessionMeter | None:
 
 def _open(info: RequestInfo, state: SessionState) -> SessionMeter | None:
     """A meter for a session new to the request, after the sessions that are gone are published: an event stream may
-    open one per poll for as long as it lives. ``None`` for a session over the limit, which is counted once."""
+    open one per poll for as long as it lives. ``None`` for a session over the limit, which is counted once and stays
+    out: an event of its later work would read as all of it."""
+    if state.left_out_of == info.id:
+        return None
     sessions = info.orm_sessions
     journals = [ctx.capture.journal for ctx in dispatch.connection_targets(None, SOURCE)]  # the request's own
     for gone in [known for known in list(sessions) if known.session() is None]:
@@ -114,11 +117,10 @@ def _open(info: RequestInfo, state: SessionState) -> SessionMeter | None:
     if len(sessions) < MAX_SESSIONS:
         meter = sessions[state] = SessionMeter(info.id)
         return meter
-    if state.left_out_of != info.id:
-        state.left_out_of = info.id
-        for journal in journals:
-            if journal is not None:
-                journal.count_dropped(SOURCE)
+    state.left_out_of = info.id
+    for journal in journals:
+        if journal is not None:
+            journal.count_dropped(SOURCE)
     return None
 
 

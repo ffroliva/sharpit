@@ -756,6 +756,22 @@ def test_sessions_over_the_limit_of_a_request_are_left_out_and_counted_once_each
         session.close()
 
 
+def test_a_session_left_out_of_a_request_stays_out_when_another_one_is_gone(monkeypatch: pytest.MonkeyPatch):
+    handle = _install()
+    monkeypatch.setattr(session_events, "MAX_SESSIONS", 1)
+    with _request(handle):
+        kept, left_out = orm.Session(handle.engine), orm.Session(handle.engine)
+        kept.execute(sa.text("select 1"))
+        left_out.execute(sa.text("select 1"))
+        kept.close()
+        del kept
+        for _ in range(3):  # its event would hold these only, and call them all it did
+            left_out.execute(sa.text("select 2"))
+    assert [event["statements"] for event in _records(handle)] == [1]
+    assert handle.context.capture.journal.status()["dropped"].get("orm") == 1
+    left_out.close()
+
+
 def _wrap_flush(monkeypatch: pytest.MonkeyPatch) -> None:
     real = orm.Session.flush
 
