@@ -415,10 +415,8 @@ def test_an_async_transaction_is_kept_when_a_statement_failed(tmp_path: Path, fa
 
 def test_the_commits_that_are_waited_for_are_bounded() -> None:
     recorder = TransactionRecorder(Masker(Exposure.MASKED, True), application=lambda: None, max_entries=3)
-    for key in range(20):
-        entry = recorder.begin(
-            key, parent=None, method="m", thread="t", trace_id=None, connection_id=None, sampled=False
-        )
+    for _ in range(20):
+        entry = recorder.begin(parent=None, method="m", thread="t", trace_id=None, connection_id=None, sampled=False)
         recorder.end(entry, "COMMITTED", settle=True)
     assert len(recorder._committing) == 6  # pyright: ignore[reportPrivateUsage]
 

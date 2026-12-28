@@ -54,7 +54,7 @@ def _recorder(**options: Any) -> tuple[TransactionRecorder, RuntimeJournal]:
 
 def _begin(recorder: TransactionRecorder, parent: int | None = None, **options: Any) -> int:
     return recorder.begin(
-        1, parent=parent, method="orders:create", thread="worker-1", trace_id="req-1", connection_id="db-1", **options
+        parent=parent, method="orders:create", thread="worker-1", trace_id="req-1", connection_id="db-1", **options
     )
 
 

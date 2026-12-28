@@ -134,7 +134,7 @@ class TransactionRecorder:
         self.slow_threshold_ms = slow_threshold_ms
         self.hold_threshold_ms = hold_threshold_ms
         self.recording = recording
-        self._journal_binding: tuple[JournalSink, bool] = (NULL_SINK, False)
+        self._journal_binding: tuple[JournalSink, Callable[..., object] | None] = (NULL_SINK, None)
         self.journal = NULL_SINK if journal is None else journal
         self._context: weakref.ref[SharpitContext] | None = None
         self._entries: deque[dict[str, Any]] = deque()
@@ -155,14 +155,14 @@ class TransactionRecorder:
         count: int,
         stubs: Sequence[tuple[dict[str, str | int | bool | None], int, int]] = (),
         *,
-        has_offer_flat: bool = False,
+        offer_flat: Callable[..., object] | None = None,
     ) -> None:
         if count <= 0 or not journal.accepts(transaction_journal.SOURCE):
             return
         for _ in range(count):
             journal.count_dropped(transaction_journal.SOURCE)
         for packet in stubs:
-            self._offer_journal(journal, has_offer_flat, packet)
+            self._offer_journal(journal, offer_flat, packet)
 
     def _evict_open_panel_locked(self) -> None:
         # Open rows may outlive capacity (a long transaction) but never twice it: a connection dropped
@@ -190,7 +190,6 @@ class TransactionRecorder:
 
     def begin(
         self,
-        key: int,
         parent: int | None,
         method: str,
         thread: str,
@@ -205,7 +204,7 @@ class TransactionRecorder:
     ) -> int:
         """Open a row. That of a request that is not sampled is not listed or counted until it ends failed or slow."""
         panel = self.recording
-        journal, has_offer_flat = self._journal_binding
+        journal, offer_flat = self._journal_binding
         if not panel and not (
             journal_offer
             and (journal.accepts(transaction_journal.SOURCE) if journal_accepts is None else journal_accepts)
@@ -246,7 +245,7 @@ class TransactionRecorder:
                 self._total += 1
             self._open[entry_id] = row
         if dropped:
-            self._count_dropped(journal, dropped, stubs, has_offer_flat=has_offer_flat)
+            self._count_dropped(journal, dropped, stubs, offer_flat=offer_flat)
         return entry_id
 
     @property
@@ -255,7 +254,8 @@ class TransactionRecorder:
 
     @journal.setter
     def journal(self, value: JournalSink) -> None:
-        self._journal_binding = (value, callable(getattr(value, "offer_flat", None)))
+        offer_flat = getattr(value, "offer_flat", None)
+        self._journal_binding = (value, offer_flat if callable(offer_flat) else None)
 
     def attach_journal(self, journal: JournalSink, ctx: SharpitContext) -> None:
         """Bind the runtime journal and owning context weakly so offers run outside locks."""
@@ -265,13 +265,13 @@ class TransactionRecorder:
     def _offer_journal(
         self,
         journal: JournalSink,
-        has_offer_flat: bool,
+        offer_flat: Callable[..., object] | None,
         packet: tuple[dict[str, str | int | bool | None], int, int],
     ) -> None:
         event, size, started = packet
         try:
-            if has_offer_flat:
-                journal.offer_flat(event, size, started, event["failedOrSlow"])  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType]
+            if offer_flat is not None:
+                offer_flat(event, size, started, event["failedOrSlow"])
             else:
                 journal.offer(event)
         except Exception as exc:  # noqa: BLE001 - publishing never alters the host's transaction
@@ -326,14 +326,14 @@ class TransactionRecorder:
 
     def _record_rollback(self, entry_id: int, row: dict[str, Any], end_ns: int, now: int, thread: str) -> None:
         """Record what was rolled back in a request that is not sampled: the request has failed since."""
-        journal, has_offer_flat = self._journal_binding
+        journal, offer_flat = self._journal_binding
         accepts_journal = journal.accepts(transaction_journal.SOURCE)
         with self._lock:
             packet = self._record_locked(
                 entry_id, row, "ROLLED_BACK", None, end_ns, now, thread, accepts_journal, settle=False, begun=True
             )
         if packet is not None:
-            self._offer_journal(journal, has_offer_flat, packet)
+            self._offer_journal(journal, offer_flat, packet)
         if row["_panel"]:
             self.changes.signal()
 
@@ -399,7 +399,7 @@ class TransactionRecorder:
             return
         if status not in STATUSES:
             status = "UNKNOWN"
-        journal, has_offer_flat = self._journal_binding
+        journal, offer_flat = self._journal_binding
         accepts_journal = journal.accepts(transaction_journal.SOURCE)
         end_ns = time.perf_counter_ns()
         ending = self._open.get(entry_id)
@@ -416,7 +416,7 @@ class TransactionRecorder:
                 entry_id, row, status, error, end_ns, None, thread, accepts_journal, settle, begun
             )
         if packet is not None:
-            self._offer_journal(journal, has_offer_flat, packet)
+            self._offer_journal(journal, offer_flat, packet)
         if row["_panel"]:
             self.changes.signal()
 
@@ -677,19 +677,18 @@ def _begin(  # NOSONAR - per-transaction hot path with a budget; a split adds a 
             parent = parent_ids.get(id(recorder)) if parent_ids else None
             method = call_site(None) if ctx.settings.sql_trace_capture_call_site else "unknown"
             request_id = req_info.id if req_info is not None and req_info.context_id == ctx.context_id else None
-            entry_id = recorder.begin(  # by position: cheaper than matching twelve names per begin
-                id(conn),
-                parent,
-                method or "unknown",
-                thread_name,
-                request_id,
-                _connection_id(conn),  # of a paused panel too: it can be resumed before the row is there
-                request_id,
-                otel_trace_id,
-                savepoint,
-                journal_offer,
-                None if recording else True,
-                sampled,
+            entry_id = recorder.begin(
+                parent=parent,
+                method=method or "unknown",
+                thread=thread_name,
+                trace_id=request_id,
+                connection_id=_connection_id(conn),  # of a paused panel too: it can be resumed before the row is there
+                request_id=request_id,
+                otel_trace_id=otel_trace_id,
+                savepoint=savepoint,
+                journal_offer=journal_offer,
+                journal_accepts=None if recording else True,
+                sampled=sampled,
             )
             if entry_id >= 0:
                 stack.append((recorder.ref, entry_id))

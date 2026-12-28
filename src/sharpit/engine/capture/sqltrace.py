@@ -267,7 +267,7 @@ class SqlTraceRecorder:
 
         The last ``delta`` rows are exactly those recorded since the checkout while their ids have no gap. A reserve
         can hold older rows in the place of newer ones, which leaves a gap; a clear leaves fewer rows."""
-        if self._total == start_total:  # most transactions of a session that only read: no statement, so no lock
+        if self._total == start_total:  # no connection recorded a statement since: no row to count, so no lock
             return 0 if self.recording else None
         with self._lock:
             delta = self._total - start_total

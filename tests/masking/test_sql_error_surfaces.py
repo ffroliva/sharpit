@@ -136,7 +136,7 @@ def test_alembic_database_read(handles: list[SharpitHandle]) -> None:
 
 def test_transactions_report() -> None:
     recorder = TransactionRecorder(Masker(Exposure.MASKED, True, None), application=lambda: Dialect.SQLITE)
-    entry = recorder.begin(1, parent=None, method="a:b", thread="MainThread", trace_id=None, connection_id="db-1")
+    entry = recorder.begin(parent=None, method="a:b", thread="MainThread", trace_id=None, connection_id="db-1")
     recorder.end(entry, "UNKNOWN", RuntimeError(ERROR))
     _assert_scanned(json.dumps(recorder.report()))
 

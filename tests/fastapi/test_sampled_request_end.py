@@ -246,7 +246,7 @@ def _commit(monkeypatch: pytest.MonkeyPatch, sampled: bool, error: BaseException
         Masker(Exposure.MASKED, True), application=lambda: None, slow_threshold_ms=100, journal=journal
     )
     entry = recorder.begin(
-        1, parent=None, method="m", thread="t", trace_id="r", connection_id=None, request_id="r", sampled=sampled
+        parent=None, method="m", thread="t", trace_id="r", connection_id=None, request_id="r", sampled=sampled
     )
     clock.pass_ms(10)
     recorder.end(entry, "COMMITTED", settle=True)

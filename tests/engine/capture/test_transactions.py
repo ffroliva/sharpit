@@ -17,7 +17,7 @@ from sharpit.engine.sqltext import Dialect
 def test_records_committed_root() -> None:
     recorder = TransactionRecorder(Masker("MASKED", True, None), application=lambda: None)
     entry_id = recorder.begin(
-        1, parent=None, method="orders:create", thread="MainThread", trace_id=None, connection_id="db-1"
+        parent=None, method="orders:create", thread="MainThread", trace_id=None, connection_id="db-1"
     )
     assert entry_id > 0, "a captured transaction must receive a positive id"
     recorder.end(entry_id, "COMMITTED")
@@ -41,7 +41,6 @@ def _recorder(**options: object) -> TransactionRecorder:
 
 def _begin(recorder: TransactionRecorder, connection_id: str | None = "db-1", **options: bool) -> int:
     return recorder.begin(
-        1,
         parent=None,
         method="orders:create",
         thread="MainThread",

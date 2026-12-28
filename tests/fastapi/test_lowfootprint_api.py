@@ -133,7 +133,7 @@ def test_enabling_low_footprint_clears_each_capture_panel_feed() -> None:
     ctx.capture.sql_trace.record(
         "SELECT 1", duration_ns=1_000, thread="test", connection_id=None, dialect=Dialect.SQLITE
     )
-    ctx.capture.transactions.begin(1, parent=None, method="test", thread="test", trace_id=None, connection_id=None)
+    ctx.capture.transactions.begin(parent=None, method="test", thread="test", trace_id=None, connection_id=None)
     span_buffer(ctx).add(object())
 
     with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000)) as client:

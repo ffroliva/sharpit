@@ -419,7 +419,7 @@ def test_a_failed_transaction_is_reserved(world: World) -> None:
     recorder = handle.context.capture.transactions
 
     def run(status: str, error: BaseException | None = None) -> None:
-        opened = recorder.begin(1, parent=None, method="m", thread="t", trace_id=None, connection_id="c1")
+        opened = recorder.begin(parent=None, method="m", thread="t", trace_id=None, connection_id="c1")
         recorder.end(opened, status, error)
 
     run("ROLLED_BACK", RuntimeError("planted"))
