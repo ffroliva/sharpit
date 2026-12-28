@@ -8,6 +8,7 @@ or wording, this test fails so the UI tests cannot drift from the server.
 
 from __future__ import annotations
 
+import collections
 import json
 import os
 import re
@@ -27,6 +28,7 @@ from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
 from sharpit.engine.collectors.insights.kinds import route_time_breakdown
 from sharpit.engine.sensors.sinks import checks
+from sharpit.engine.sqla import leases
 from sharpit.fastapi.adapter import SharpitHandle
 
 sa = pytest.importorskip("sqlalchemy")
@@ -71,6 +73,15 @@ def _forget_watched_libraries(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(checks, "CHECK_GROUPS", ())
     for name in ("sqlalchemy.orm", "jinja2.environment", "httpx", "httpx2", "aiohttp.connector"):
         monkeypatch.delitem(sys.modules, name, raising=False)
+
+
+def _forget_earlier_pools(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The record of the pools is one per process: the pools of earlier tests change the words of an insight."""
+    monkeypatch.setattr(leases, "_marks", {})
+    for name in ("_gone", "_leaks"):
+        monkeypatch.setattr(leases, name, collections.deque())
+    for name in ("_left_out", "_lost", "_leaks_lost"):
+        monkeypatch.setattr(leases, name, False)
 
 
 def _no_route_counts_as_slow(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -408,6 +419,7 @@ def test_the_sampling_pages_are_tested_with_the_answers_of_the_server(
 ) -> None:
     del recorded_audit_hook
     _forget_watched_libraries(monkeypatch)
+    _forget_earlier_pools(monkeypatch)
     _no_route_counts_as_slow(monkeypatch)
     actual = capture_scenarios(tmp_path)
     if os.environ.get("SHARPIT_WRITE_UI_FIXTURES"):  # writes the file again after an intended change of an answer
