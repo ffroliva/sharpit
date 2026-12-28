@@ -101,8 +101,8 @@ LIMITS = (
     ),
     Limit(
         "drivers-beside-an-engine",
-        "beside a live engine of the same driver, a pyodbc connection, and a psycopg2 connection opened before the"
-        " driver was first watched, are not recorded",
+        "while an engine of the same driver is in memory, also a closed one, a pyodbc connection beside it, and a"
+        " psycopg2 connection opened before the driver was first watched, are not recorded",
     ),
     Limit("other-drivers", "a database driver that sharpit does not know is not recorded"),
     Limit(
@@ -313,7 +313,9 @@ def _judge(kind: str, evidence: Evidence) -> GateResult:
         return GateResult(kind, "VIOLATION", "-", affected, evidence.call_sites, details)
     if gaps := gaps or _shortfalls(counts):
         return GateResult(kind, "NOT_ASSESSED", gaps[0], details=_details(gaps, evidence))
-    return GateResult(kind, "PASS", details=(_passed(counts), *(f"Limit {id}: {text}." for id, text in LIMITS)))
+    return GateResult(
+        kind, "PASS", details=(_passed(counts), *(f"Limit {limit.id}: {limit.text}." for limit in LIMITS))
+    )
 
 
 def _passed(counts: Mapping[str, int]) -> str:

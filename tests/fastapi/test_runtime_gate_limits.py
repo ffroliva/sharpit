@@ -11,6 +11,7 @@ from __future__ import annotations
 import _sqlite3
 import contextlib
 import contextvars
+import gc
 import importlib
 import json
 import os
@@ -23,6 +24,7 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
 
+import jinja2
 import mako.template
 import pytest
 import sqlalchemy as sa
@@ -313,17 +315,22 @@ def test_limit_drivers_inside_sqlalchemy_by_a_cursor(planted: Callable[..., Plan
     _passes(result, "drivers-inside-sqlalchemy")
 
 
-@pytest.mark.parametrize("engine", [False, True], ids=["control", "beside an engine"])
+@pytest.mark.parametrize("engine", [True, False], ids=["beside an engine", "control"])
 def test_limit_drivers_beside_an_engine(
     planted: Callable[..., Planted], monkeypatch: pytest.MonkeyPatch, engine: bool
 ) -> None:
-    """pyodbc is written in C and is no dependency of the tests: a stand-in opens the file of the application."""
+    """pyodbc is written in C and is no dependency of the tests: a stand-in opens the file of the application. The
+    engine is closed and still stands for its driver; one that an earlier test dropped does too until it is collected.
+    """
+    gc.collect()
     clinic = planted()
     pyodbc: Any = ModuleType("pyodbc")
     names = {"Error": sqlite3.Error, "Cursor": sqlite3.Cursor, "connect": _sqlite3.connect}
     pyodbc.__dict__.update(names, version="5.2.0", paramstyle="qmark")
     monkeypatch.setitem(sys.modules, "pyodbc", pyodbc)
     live = sa.create_engine("mssql+pyodbc://db.test/clinic", module=pyodbc) if engine else None
+    if live is not None:
+        live.dispose()
     _raw(clinic, lambda q: _rows(pyodbc.connect(clinic.file), QUERY.format(q)))
     told, result = _told(clinic, _get(INJECTED))
     assert told == BOTH
@@ -374,6 +381,11 @@ def _database(folder: Path, q: str) -> bool:
     return (folder / q).exists()
 
 
+def _loaded(_folder: Path, q: str) -> bool:
+    loader = jinja2.FunctionLoader(lambda _: f"Hello {q}")
+    return jinja2.Environment(loader=loader).get_template("greeting").render() == "Hello 49"
+
+
 def _spawned(_folder: Path, q: str) -> bool:
     return os.spawnv(os.P_WAIT, sys.executable, [sys.executable, "-c", "0", q]) == 0
 
@@ -388,6 +400,7 @@ REAL: tuple[tuple[str, str, Callable[[Path, str], bool]], ...] = (
     ("database", "clinic-two.db", _database),
     ("import", "cp1250", lambda _, q: importlib.import_module(f"encodings.{q}").__name__.endswith(q)),
     ("template", "${7*7}", lambda _, q: mako.template.Template(f"Hello {q}").render() == "Hello 49"),
+    ("loader", "{{ 7*7 }}", _loaded),
     *((("spawned", "--upload=secrets", _spawned),) if hasattr(os, "fork") else ()),
     ("control", "opened.txt", _opened),  # last: a violation stays
 )
@@ -450,8 +463,9 @@ def test_limit_imports(real: dict[str, Any]) -> None:
     _really(real, "import", "imports")
 
 
-def test_limit_other_templates(real: dict[str, Any]) -> None:
-    _really(real, "template", "other-templates")
+@pytest.mark.parametrize("name", ["template", "loader"])
+def test_limit_other_templates(real: dict[str, Any], name: str) -> None:
+    _really(real, name, "other-templates")
 
 
 @IN_A_CHILD

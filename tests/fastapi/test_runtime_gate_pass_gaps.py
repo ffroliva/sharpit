@@ -98,16 +98,20 @@ class Child:
         with engine.connect() as connection:
             return [list(row) for row in connection.execute(sa.text(statement), values)]
 
+    def _prepare(self) -> None:
+        """What the gap variant finds in the process before sharpit is installed."""
+        if self.scenario == "own-prefix" and self.gap:
+            sys.prefix = str(self.folder / "local")  # /usr/local in a Python image
+        if self.scenario == "hook-refused" and self.gap:
+            sys.addaudithook(_no_more_hooks)
+
     async def run(self) -> dict[str, Any]:
         early = {"lazy-sqlalchemy": "sqlalchemy", "lazy-jinja2": "jinja2", "lazy-httpx": "httpx"}.get(self.scenario)
         if self.scenario != "lazy-sqlalchemy":
             import sqlalchemy  # noqa: F401
         if early and not self.gap:
             __import__(early)
-        if self.scenario == "own-prefix" and self.gap:
-            sys.prefix = str(self.folder / "local")  # /usr/local in a Python image
-        if self.scenario == "hook-refused" and self.gap:
-            sys.addaudithook(_no_more_hooks)
+        self._prepare()
 
         from fastapi import FastAPI
         from sharpit import install
