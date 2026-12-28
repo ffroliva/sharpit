@@ -125,7 +125,8 @@ def test_orm_journal_event_overhead_budget(handle: SharpitHandle):
 
 def test_a_statement_of_a_session_stays_within_the_statement_budget(handle: SharpitHandle):
     """A statement that a session owns costs the statement listener and the session's meter: together no more than the
-    budget of the statement listener. "Off" has neither."""
+    budget of the statement listener, which is not final for the two together: it has not been measured on a quiet
+    machine. "Off" has neither."""
     ctx = handle.context
     journal = ctx.capture.journal
     assert journal is not None
