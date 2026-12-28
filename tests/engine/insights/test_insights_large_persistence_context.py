@@ -185,6 +185,24 @@ def test_sessions_without_measured_entities_are_not_counted_in_eligible() -> Non
     check = run.check()
     assert check["status"] == "INSUFFICIENT"
     assert check["eligibleRequests"] == 0
+    assert "1 request had an ORM session of unknown size" in str(check["reason"])
+
+
+def test_a_request_with_one_session_of_unknown_size_is_uncounted_unless_another_was_large() -> None:
+    run = Run()
+    run.request("/api/small", _orm(10))
+    for _ in range(2):
+        run.request("/api/small", _orm(10), _orm(None))
+    for _ in range(3):
+        run.request("/api/large", _orm(None), _orm(1_200))
+
+    check = run.check()
+
+    assert check["eligibleRequests"] == 4
+    assert "2 requests had an ORM session of unknown size" in str(check["reason"])
+    assert [row["sentence"] for row in run.observations()] == [
+        "`POST /api/large` held up to 1200 entities in its ORM session in 3 of 3 requests."
+    ]
 
 
 def test_large_persistence_context_advice_uses_sqlalchemy_2_apis() -> None:
@@ -245,6 +263,11 @@ def test_real_sqlalchemy_session_with_500_entities_triggers_and_smaller_does_not
             session.commit()
             return {"count": len(items)}
 
+    @app.get("/read")
+    def read() -> dict[str, int]:
+        with orm.Session(engine) as session:
+            return {"count": len(session.scalars(sa.select(RowModel)).all())}
+
     @app.post("/small")
     def small() -> dict[str, int]:
         with orm.Session(engine) as session:
@@ -259,11 +282,14 @@ def test_real_sqlalchemy_session_with_500_entities_triggers_and_smaller_does_not
             for _ in range(3):
                 assert client.post("/bulk").status_code == 200
                 assert client.post("/small").status_code == 200
+                assert client.get("/read").status_code == 200
             report = insights_service(handle.context).report()
         rows = [o for o in report["observations"] if o["kind"] == KIND]
         assert len(rows) == 1
         assert rows[0]["subject"] == "POST /bulk"
         assert rows[0]["status"] == "OBSERVED"
         assert "at least 500" in rows[0]["sentence"]
+        check = next(c for c in report["checks"] if c["kind"] == KIND)
+        assert "3 requests had an ORM session of unknown size" in str(check["reason"])
     finally:
         handle.uninstall_capture()

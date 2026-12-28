@@ -564,6 +564,66 @@ def test_the_advice_ends_the_second_acquisition_of_a_real_session_and_neither_ha
     assert followed == answers  # the value the database set included
 
 
+def _team_app(load_before: bool) -> tuple[Any, list[int]]:
+    """Three POSTs that follow the advice for the object and answer with a relationship of it, loaded where asked."""
+    sa = pytest.importorskip("sqlalchemy")
+    orm = pytest.importorskip("sqlalchemy.orm")
+
+    class Base(orm.DeclarativeBase):
+        pass
+
+    class Team(Base):
+        __tablename__ = "cr_team"
+        id = sa.Column(sa.Integer, primary_key=True)
+        name = sa.Column(sa.String)
+
+    class Member(Base):
+        __tablename__ = "cr_member"
+        id = sa.Column(sa.Integer, primary_key=True)
+        team_id = sa.Column(sa.ForeignKey("cr_team.id"))
+        team = orm.relationship(Team)
+
+    sqla.detach_all()
+    app = FastAPI()
+    engine = sa.create_engine("sqlite://", poolclass=sa.pool.StaticPool, connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    with orm.Session(engine) as seed:
+        seed.add(Team(id=1, name="red"))
+        seed.commit()
+
+    @app.post("/members")
+    def create_member() -> dict[str, Any]:
+        with orm.Session(engine, expire_on_commit=False) as session:
+            member = Member(team_id=1)
+            session.add(member)
+            session.flush()
+            session.refresh(member, ["id", "team"] if load_before else None)
+            session.commit()
+            return {"id": member.id, "team": member.team.name}
+
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False)
+    try:
+        with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+            assert [client.post("/members").json()["team"] for _ in range(3)] == ["red"] * 3
+            report = insights_service(handle.context).report()
+            journal = handle.context.capture.journal
+            assert journal is not None
+            acquisitions = [event["maxPoolAcquisitions"] for event in journal.records("orm")]
+    finally:
+        handle.uninstall_capture()
+    return next((o for o in report["observations"] if o["kind"] == KIND), None), acquisitions
+
+
+def test_the_advice_says_to_load_a_relationship_before_the_commit_since_reading_it_after_borrows_again() -> None:
+    finding, acquisitions = _team_app(load_before=False)
+    assert acquisitions == [2, 2, 2]
+    advice = finding["whatToCheck"][1]
+    assert "load each relationship that the response reads before the commit" in advice
+    assert '`session.refresh(obj, ["name"])`' in advice
+
+    assert _team_app(load_before=True) == (None, [1, 1, 1])
+
+
 @pytest.mark.parametrize("source", ["ai", "rest-client"])
 def test_a_lost_outbound_call_makes_the_finding_partial_without_naming_a_missing_source(source: str) -> None:
     run = Run()

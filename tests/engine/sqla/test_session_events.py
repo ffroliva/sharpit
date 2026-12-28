@@ -1070,6 +1070,20 @@ def test_a_statement_after_a_session_was_dropped_without_close_is_not_the_sessio
         assert not hasattr(connection, session_events.OWNER)  # later statements pay the one lookup again
 
 
+@pytest.mark.parametrize("finish", ["commit", "rollback"])
+def test_a_transaction_that_core_ends_after_a_session_was_dropped_without_close_is_not_the_sessions(finish: str):
+    handle = _install(("orm", "transaction"))
+    with handle.engine.connect() as connection:
+        _leak(connection)
+        getattr(connection, finish)()
+        assert not hasattr(connection, session_events.OWNER)
+        with orm.Session(connection) as session:
+            session.execute(sa.text("select 1"))
+            getattr(session, finish)()
+    journal = handle.context.capture.journal
+    assert [event["ormSession"] for event in journal.records("transaction")] == [False, True]
+
+
 def test_a_session_that_outlives_the_one_it_shared_the_connection_with_has_the_later_statements():
     handle = _install()
     with handle.engine.connect() as connection:
