@@ -231,6 +231,7 @@ def test_offer_happens_outside_the_recorder_lock(monkeypatch: pytest.MonkeyPatch
         return original(*args, **kwargs)
 
     monkeypatch.setattr(journal, "offer_flat", probe_lock)
+    recorder.journal = journal  # the recorder keeps the method it finds when the journal is set
     try:
         with engine.begin():
             pass
@@ -322,7 +323,9 @@ def test_offer_failure_never_reaches_the_host(
 ) -> None:
     handle, engine = _install()
     journal = handle.context.capture.journal
+    recorder = handle.context.capture.transactions
     assert journal is not None
+    assert recorder is not None
 
     def boom(*_args: Any, **_kwargs: Any) -> bool:
         raise RuntimeError("journal failure")
@@ -330,10 +333,12 @@ def test_offer_failure_never_reaches_the_host(
     try:
         with monkeypatch.context() as patch:
             patch.setattr(journal, "offer_flat", boom)
+            recorder.journal = journal  # the recorder keeps the method it finds when the journal is set
             with caplog.at_level("WARNING", logger="sharpit"), engine.begin():
                 pass
         assert "transaction journal" in caplog.text
         assert _records(handle) == ()
+        recorder.journal = journal
         with engine.begin():
             pass
         assert len(_records(handle)) == 1
@@ -635,7 +640,7 @@ def test_paused_panel_bounds_open_rows_and_counts_evicted_journal_drops() -> Non
         journal=journal,
     )
     for i in range(6):
-        recorder.begin(i, parent=None, method=f"m{i}", thread="MainThread", trace_id=None, connection_id=f"c{i}")
+        recorder.begin(parent=None, method=f"m{i}", thread="MainThread", trace_id=None, connection_id=f"c{i}")
 
     assert len(recorder._open) <= 4  # noqa: SLF001
     assert journal.status()["dropped"].get("transaction", 0) == 2
