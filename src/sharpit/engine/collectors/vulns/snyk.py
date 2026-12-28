@@ -70,6 +70,17 @@ class _Issues:
     complete: bool = True
     cut: str | None = None
 
+    def merge(self, page: Page) -> None:
+        for found in page.findings:
+            self.findings.setdefault(found.id, found)
+        self.known = self.known or page.known
+        self.complete = self.complete and page.complete
+
+
+def _cut_answer(result: _Issues, cut: str, empty: str | None) -> _Issues | str | None:
+    result.cut = cut
+    return result if result.findings else empty
+
 
 def create_snyk(settings: SharpitSettings) -> VulnerabilityProvider:
     """The provider, or a disabled one that names the first setting that is missing or invalid."""
@@ -150,18 +161,15 @@ class SnykVulnerabilityProvider:
         while len(asked) < _MAX_PAGES:
             page = _read(transport, path, query, package, refused)
             if not isinstance(page, Page):
-                result.cut = page or f"{_WHAT} was stopped after a refusal."
-                return result if result.findings else page
-            for found in page.findings:
-                result.findings.setdefault(found.id, found)
-            result.known, result.complete = result.known or page.known, result.complete and page.complete
+                return _cut_answer(result, page or f"{_WHAT} was stopped after a refusal.", page)
+            result.merge(page)
             if page.next_link is None:
                 return result
             asked.append(query)
             following = next_query(page.next_link, self._base_uri, path)
             if following is None or following in asked:
-                result.cut = f"{_WHAT} returned a link to a next page that sharpit does not follow."
-                return result if result.findings else result.cut
+                reason = f"{_WHAT} returned a link to a next page that sharpit does not follow."
+                return _cut_answer(result, reason, reason)
             query = following
         result.cut = f"{_WHAT} returned more than {_MAX_PAGES} pages."
         return result

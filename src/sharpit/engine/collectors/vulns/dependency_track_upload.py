@@ -174,6 +174,39 @@ def _poll_state(root: dict[str, Any]) -> Literal["done", "processing", "failed",
     return "unknown" if upper in ("PENDING", "IN_PROGRESS") else "done"
 
 
+_PollStep = Literal["done", "processing", "failed", "unknown", "retry_legacy", "expired"]
+
+
+def _fetch_poll_state(
+    transport: ProviderTransport,
+    target: UploadTarget,
+    encoded: str,
+    use_legacy: bool,
+    deadline: ScanDeadline,
+) -> tuple[_PollStep, bool]:
+    prefix = "/api/v1/bom/token/" if use_legacy else "/api/v1/event/token/"
+    what = f"{DISPLAY_NAME} BOM processing poll"
+    try:
+        answer = transport.get_json(prefix + encoded, None, _MAX_RESPONSE_BYTES, what)
+    except ProviderHttpError as error:
+        if error.status == 404 and not use_legacy:
+            return "retry_legacy", True
+        if error.kind == "deadline" or deadline.check_expired():
+            return "expired", use_legacy
+        raise UploadError(failure_text(error, _POLL_STATUS_CAUSES) + target.sent()) from None
+    return _poll_state(as_object(answer)), use_legacy
+
+
+def _terminal_poll_result(state: _PollStep, target: UploadTarget) -> UploadResult | None:
+    if state == "failed":
+        raise UploadError(f"{DISPLAY_NAME} BOM analysis workflow reported status FAILED.{target.sent()}")
+    if state == "done":
+        return UploadResult(uploaded=True, completed=True)
+    if state == "unknown":
+        return UploadResult(uploaded=True, completed=False, reason="BOM analysis returned an unknown state")
+    return None
+
+
 def _await_processing(
     transport: ProviderTransport,
     target: UploadTarget,
@@ -185,25 +218,14 @@ def _await_processing(
     encoded = quote(token, safe="")
     use_legacy = False
     delay = INITIAL_POLL_SECONDS
-    what = f"{DISPLAY_NAME} BOM processing poll"
     while not deadline.check_expired():
-        prefix = "/api/v1/bom/token/" if use_legacy else "/api/v1/event/token/"
-        try:
-            answer = transport.get_json(prefix + encoded, None, _MAX_RESPONSE_BYTES, what)
-        except ProviderHttpError as error:
-            if error.status == 404 and not use_legacy:
-                use_legacy = True
-                continue
-            if error.kind == "deadline" or deadline.check_expired():
-                break
-            raise UploadError(failure_text(error, _POLL_STATUS_CAUSES) + target.sent()) from None
-        state = _poll_state(as_object(answer))
-        if state == "failed":
-            raise UploadError(f"{DISPLAY_NAME} BOM analysis workflow reported status FAILED.{target.sent()}")
-        if state == "done":
-            return UploadResult(uploaded=True, completed=True)
-        if state == "unknown":
-            return UploadResult(uploaded=True, completed=False, reason="BOM analysis returned an unknown state")
+        state, use_legacy = _fetch_poll_state(transport, target, encoded, use_legacy, deadline)
+        if state == "retry_legacy":
+            continue
+        if state == "expired":
+            break
+        if (finished := _terminal_poll_result(state, target)) is not None:
+            return finished
         remaining = deadline.remaining()
         if remaining <= 0:
             deadline.mark_expired()
