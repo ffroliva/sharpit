@@ -122,13 +122,30 @@ def _ai_call() -> Row:
     }
 
 
+def _rest_call() -> Row:
+    return {
+        "source": "rest-client",
+        "method": "POST",
+        "scheme": "http",
+        "host": "billing:8080",
+        "path": "/charge",
+        "status": 200,
+        "clientType": "httpx.Client",
+        "failed": False,
+        "durationNanos": 250 * MS,
+        "thread": "http-1",
+    }
+
+
 class Run:
     def __init__(
         self,
         exposure: Exposure = Exposure.MASKED,
         panel_enabled: Any = None,
+        without: str | None = None,
     ) -> None:
-        self.journal = RuntimeJournal(sources=JOURNAL_SOURCES, masker=Masker(exposure, True))
+        sources = tuple(source for source in JOURNAL_SOURCES if source != without)
+        self.journal = RuntimeJournal(sources=sources, masker=Masker(exposure, True))
         self.panel_enabled = panel_enabled
         self.requests = 0
 
@@ -458,7 +475,6 @@ def test_fastapi_reports_minor_two_borrow_unlisted_without_pointing_at_sql_after
 
 
 # ported: ConnectionReacquisitionTests.twoCheapBorrowsAcrossAnAiOrRestCallAreIgnoredAndLargerExternalCallRoutesNeverAdviseOneTransaction  # noqa: E501
-# No sharpit producer records an outbound HTTP call, so the larger route calls a model too.
 def test_two_cheap_borrows_across_external_call_are_ignored_and_larger_never_advise_one_tx() -> None:
     run = Run()
     for _ in range(4):
@@ -467,7 +483,7 @@ def test_two_cheap_borrows_across_external_call_are_ignored_and_larger_never_adv
     assert run.observations() == []
 
     for _ in range(4):
-        run.request(_orm(4, 6 * MS, 4), _ai_call())
+        run.request(_orm(4, 6 * MS, 4), _rest_call())
     rows = run.observations()
     assert len(rows) == 1
     obs = rows[0]
@@ -476,10 +492,46 @@ def test_two_cheap_borrows_across_external_call_are_ignored_and_larger_never_adv
     assert "do not wrap external calls in a single transaction" in obs["whatToCheck"][0]
 
 
-def test_two_borrows_of_unknown_time_around_a_model_call_are_not_taken_for_cheap_ones() -> None:
+@pytest.mark.parametrize(("acquisition_ms", "reported"), [(4, 0), (5, 1)])
+def test_two_borrows_around_an_outbound_http_call_are_ignored_under_5_ms(acquisition_ms: int, reported: int) -> None:
     run = Run()
     for _ in range(3):
-        run.request(_orm(2, None, 2), _ai_call(), route="POST /chat")
+        run.request(_orm(2, acquisition_ms * MS, 2), _rest_call())
+    assert run.check()["status"] == "EVALUATED"
+    assert len(run.observations()) == reported
+
+
+ONE_TRANSACTION, VERIFY_FIRST = "Run the reads in one transaction", "only after verifying no outbound HTTP or AI call"
+
+
+@pytest.mark.parametrize(
+    ("run", "dropped", "advice"),
+    [
+        (Run(), None, ONE_TRANSACTION),
+        (Run(without="ai"), None, ONE_TRANSACTION),
+        (Run(without="rest-client"), None, VERIFY_FIRST),
+        (Run(), "rest-client", VERIFY_FIRST),
+        (Run(), "ai", VERIFY_FIRST),
+        (Run(panel_enabled=lambda panel: panel != "ai"), None, VERIFY_FIRST),
+    ],
+    ids=["all recorded", "no ai source", "no rest-client source", "a lost HTTP call", "a lost AI call", "AI panel off"],
+)
+def test_one_transaction_is_advised_only_when_every_outbound_call_was_recorded(
+    run: Run, dropped: str | None, advice: str
+) -> None:
+    for _ in range(3):
+        run.request(_orm(3, None, 4))
+    if dropped is not None:
+        run.journal.count_dropped(dropped)
+    (row,) = run.observations()
+    assert advice in row["whatToCheck"][0]
+
+
+@pytest.mark.parametrize("outbound_call", [_ai_call(), _rest_call()], ids=["ai", "rest-client"])
+def test_two_borrows_of_unknown_time_around_an_outbound_call_are_not_taken_for_cheap_ones(outbound_call: Row) -> None:
+    run = Run()
+    for _ in range(3):
+        run.request(_orm(2, None, 2), outbound_call, route="POST /chat")
     for _ in range(3):
         run.request(_orm(3, None, 4), route="POST /multi")
 
