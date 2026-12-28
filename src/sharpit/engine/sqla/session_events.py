@@ -11,9 +11,11 @@ by the request it belongs to or by that state. A request keeps at most ``MAX_SES
 are counted in the journal's ``dropped``.
 
 A statement belongs to the one session whose open transaction uses its connection. Where that is not known, for two
-sessions on one ``Connection`` or a transaction that was open before the listeners, the event says that its statements
-are incomplete and gives no number that rests on them. A statement the application executes itself on the connection of
-a session's open transaction counts as the session's: SQLAlchemy does not tell the two apart.
+sessions on one ``Connection``, a transaction or a request that began before the listeners, or an ``after_begin``
+listener that runs before sharpit's, the event says that its statements are incomplete and gives no number that rests on
+them. A statement the application executes itself on the connection of a session's open transaction counts as the
+session's: SQLAlchemy does not tell the two apart. A session dropped without ``close()`` leaves its mark on a connection
+that the application keeps: the mark is removed once the session is collected and the connection is used again.
 
 A flush is measured from ``before_flush`` to the ``after_transaction_end`` of the flush's own transaction, which also
 fires when the flush raises (``after_flush_postexec`` does not). ``before_flush`` also fires for a flush that then finds
@@ -165,7 +167,7 @@ def after_begin(session: Any, transaction: Any, connection: Any) -> None:
         state = _state(session, None if transaction.nested else connection)
         if not transaction.nested and next(iter(session.dispatch.after_begin), None) is not after_begin:
             state.missed = True  # a listener before this one may have sent statements
-        owners = getattr(connection, OWNER, ())
+        owners = _live_owners(connection)
         if state not in owners:
             setattr(connection, OWNER, (*owners, state))
             state.connections.append(weakref.ref(connection))
@@ -213,16 +215,30 @@ def after_transaction_end(session: Any, transaction: Any) -> None:
 
 
 def _disown(connection: Any, state: SessionState) -> None:
-    others = tuple(owner for owner in getattr(connection, OWNER, ()) if owner is not state)
-    if others:
-        setattr(connection, OWNER, others)
+    _mark(connection, [owner for owner in getattr(connection, OWNER, ()) if owner is not state])
+
+
+def _mark(connection: Any, owners: list[SessionState]) -> None:
+    if owners:
+        setattr(connection, OWNER, tuple(owners))
     else:
         connection.__dict__.pop(OWNER, None)  # a connection without a session costs its statements one lookup
 
 
-def statement(owners: tuple[SessionState, ...], nanos: int, context: Any) -> None:
+def _live_owners(connection: Any) -> list[SessionState]:
+    """The sessions that use the connection. One that was dropped without ``close()`` is forgotten here: nothing else
+    reports its end."""
+    marked = getattr(connection, OWNER, ())
+    live = [state for state in marked if state.session() is not None]
+    if len(live) < len(marked):
+        _mark(connection, live)
+    return live
+
+
+def statement(connection: Any, nanos: int, context: Any) -> None:
     """A statement ran on a connection that sessions use (the statement listener calls this)."""
     try:  # its own guard: a failure here never loses the statement's own row
+        owners = _live_owners(connection)
         for state in owners:
             if state.gaps != _gaps or (meter := _meter(state)) is None:
                 continue

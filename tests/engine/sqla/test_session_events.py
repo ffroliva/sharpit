@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import gc
 import subprocess
 import sys
 import threading
@@ -1031,3 +1032,51 @@ def test_a_request_that_began_before_the_listeners_came_back_has_unknown_stateme
     with _request(handle, "later"), orm.Session(handle.engine) as session:
         session.execute(sa.text("select 1"))
     assert _records(handle)[-1]["statements"] == 1
+
+
+def _leak(connection: Any) -> None:
+    """A session that begins a transaction on the application's connection and is dropped without ``close()``."""
+    session = orm.Session(connection)
+    session.execute(sa.text("select 1"))
+    gone = weakref.ref(session)
+    del session
+    gc.collect()  # a session and its transaction hold each other
+    assert gone() is None
+
+
+def test_a_session_dropped_without_close_leaves_the_connection_to_the_next_one():
+    handle = _install()
+    with handle.engine.connect() as connection:
+        for request_id in ("one", "two", "three"):
+            with _request(handle, request_id):
+                _leak(connection)
+            assert len(getattr(connection, session_events.OWNER)) == 1
+        with _request(handle, "next"), orm.Session(connection) as session:
+            session.execute(sa.text("select 1"))
+            assert len(getattr(connection, session_events.OWNER)) == 1
+        assert not hasattr(connection, session_events.OWNER)
+    events = [(event["requestId"], event["statements"]) for event in _records(handle)]
+    assert events == [("one", 1), ("two", 1), ("three", 1), ("next", 1)]
+
+
+def test_a_statement_after_a_session_was_dropped_without_close_is_not_the_sessions():
+    handle = _install()
+    with handle.engine.connect() as connection:
+        with _request(handle, "leaks"):
+            _leak(connection)
+        with _request(handle, "core"):
+            connection.execute(sa.text("select 2"))
+        assert [event["requestId"] for event in _records(handle)] == ["leaks"]
+        assert not hasattr(connection, session_events.OWNER)  # later statements pay the one lookup again
+
+
+def test_a_session_that_outlives_the_one_it_shared_the_connection_with_has_the_later_statements():
+    handle = _install()
+    with handle.engine.connect() as connection:
+        shared = orm.Session(connection)
+        shared.connection()
+        _leak(connection)
+        with _request(handle, "alone"):
+            shared.execute(sa.text("select 1"))
+        shared.close()
+    assert [event["statements"] for event in _records(handle) if event["requestId"] == "alone"] == [1]
