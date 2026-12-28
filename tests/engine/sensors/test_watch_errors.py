@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import weakref
+from collections import Counter
 from collections.abc import Callable, Iterator
 from types import FrameType, ModuleType
 from typing import Any
@@ -42,6 +43,7 @@ class Recorder:
         self.watches = (Watch(LIBRARY, "new", reader, (Argument("name"),)),)
         self.values: list[Any] = []
         self.errors: list[str] = []
+        self.gaps = Counter[str]()
 
     def settled(self, reason: str | None, _waiting: object, _codes: object = ()) -> None:
         assert reason is None

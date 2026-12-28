@@ -62,7 +62,11 @@ _warned = False
 
 
 def routing_failed(exc: BaseException) -> None:
+    """A statement may have passed uncompared, and whose it was is not known: a gap for every context."""
     global _warned  # noqa: PLW0603 - one warning per process for a failure before any context is known
+    for ref in _refs:
+        if (ctx := ref()) is not None and (matcher := ctx.capture.sink_matcher) is not None:
+            matcher.failed()
     if not _warned:
         _warned = True
         logger.warning("sharpit SQL listener failed (%s); queries are unaffected", type(exc).__name__)

@@ -6,6 +6,7 @@ running application (``tests/fastapi/test_runtime_gate_planted.py``).
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
 from sharpit.engine.collectors.insights import agent_view
@@ -43,15 +44,14 @@ def row(kind: Any = "SQL text", count: Any = 1, site: str | None = SITE) -> dict
     }
 
 
-def request_values(unconfirmed: int = 0, sql_not_recorded: tuple[str, ...] = (), **counters: int) -> dict[str, Any]:
+def request_values(unconfirmed: int = 0, **counters: int) -> dict[str, Any]:
     """The request-value keys of the answer, from the holder's ``counters``; those left out are zero."""
-    names = (*agent_report._SKIPPED, *agent_report._MORE_GAPS, "values", "checks", "sqlChecks", "valuesTooShort")
-    holder = {**dict.fromkeys(names, 0), **counters}
-    return agent_report.request_values(holder, True, unconfirmed, (), False, list(sql_not_recorded))
+    return agent_report.request_values(Counter(counters), True, unconfirmed)
 
 
 def sinks(
     *rows: dict[str, Any],
+    holding: int = 2,
     held: int = 6,
     checked: int = 1,
     sql_checked: int | None = None,
@@ -60,7 +60,7 @@ def sinks(
     unconfirmed: int = 0,
     omitted: int = 0,
     off: tuple[str, ...] = (),
-    sql_not_recorded: tuple[str, ...] = (),
+    gaps: tuple[str, ...] = (),
     **changes: Any,
 ) -> dict[str, Any]:
     """The answer of ``get_side_effects`` for ``security-sinks``, of a complete session unless a parameter says so."""
@@ -79,14 +79,9 @@ def sinks(
         }
         for name, group, label in SIDE_EFFECT_SENSORS
     ]
-    values = request_values(
-        unconfirmed,
-        sql_not_recorded,
-        values=held,
-        checks=checked,
-        sqlChecks=checked if sql_checked is None else sql_checked,
-        pairsSkipped=skipped,
-    )
+    counters = {"requests": holding, "values": held, "checks": checked, "pairsSkipped": skipped, "dropped": dropped}
+    counters["sqlChecks"] = checked if sql_checked is None else sql_checked
+    values = request_values(unconfirmed, **counters | dict.fromkeys(gaps, 1))
     matched = len(rows) + omitted
     report = agent_report.agent_dto(True, None, "security-sinks", sensors, rows, matched, ["private"], values)
     return {**report, **changes}
@@ -114,7 +109,6 @@ def shape(effects: dict[str, Any], insights: dict[str, Any]) -> dict[str, frozen
         "rows": effects["rows"],
         "sensors": effects["sensors"],
         "coverage": insights["coverage"],
-        "requestValueGaps": [effects["requestValueGaps"]],
         "effects": [effects],
         "insights": [insights],
     }

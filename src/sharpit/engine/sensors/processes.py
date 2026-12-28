@@ -174,6 +174,7 @@ def _string_sink_rows(
             executable = _check_explicit_executable(matcher, program, sink_rows, req)
         executable = _check_joined_command(matcher, command_line, command_name, executable, sink_rows, req)
     except Exception:
+        matcher.failed()
         if executable is None:
             executable = NOT_CHECKED
         sink_rows.clear()
@@ -235,7 +236,10 @@ def _argv_sink_rows(
     sink_rows: list[Mapping[str, object]] = []
     try:
         executable, sink_rows = _check_argv_elements(matcher, elements, command_name, req)
+        if len(argv) > MAX_ARGUMENTS:
+            matcher.missed(req, "argumentsCut")
     except Exception:
+        matcher.failed()
         if executable is None:
             executable = NOT_CHECKED
         sink_rows.clear()
@@ -258,10 +262,7 @@ class ProcessesSensor:
 
     def __init__(self, matcher: SinkMatcher | None = None, *, context_id: str | None = None) -> None:
         self._matcher = matcher
-        if context_id is not None:
-            self._context_id: str | None = context_id
-        else:
-            self._context_id = matcher._context_id if matcher is not None else None  # pyright: ignore[reportPrivateUsage]
+        self._context_id = matcher.context_id if context_id is None and matcher is not None else context_id
 
     def record(self, event: str, args: tuple[Any, ...]) -> Sequence[Mapping[str, object]]:
         target = self._target(event, args)

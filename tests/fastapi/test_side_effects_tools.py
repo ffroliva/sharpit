@@ -302,7 +302,8 @@ def test_a_credential_value_that_is_shown_as_it_is_is_told(tmp_path: Path, hook:
     assert "plain" in report["rows"][0]["target"]
     told = [line for line in report["limitations"] if line.startswith("Request-value matching: ")]
     assert " 1 values of a parameter named exactly like a credential were not held and can be shown" in told[0]
-    assert report["requestValueChecksSkipped"] == 0
+    assert report["requestValueGaps"] == {"credentialsNotCompared": 1}
+    assert report["requestValueChecksSkipped"] == 1
 
 
 @pytest.mark.parametrize(
@@ -424,9 +425,9 @@ def test_the_runtime_gate_passes_statements_that_bind_the_request_input(tmp_path
         ((f"/fixed/{SEEDED}",), {"agent_sensors": ("processes", "security-sinks")}, "SENSOR_NOT_RECORDING"),
         ((f"/fixed/{SEEDED}",), {"runtime_journal_enabled": False}, "ERROR"),
         ((f"/fixed/{SEEDED}",) * 20, SAMPLED, "PARTIAL_CAPTURE"),
-        ((f"/sql/{SEEDED}", f"/fixed/{SEEDED}"), {"sql_trace_enabled": False}, "SQL_NOT_RECORDED"),
+        ((f"/sql/{SEEDED}", f"/fixed/{SEEDED}"), {"sql_trace_enabled": False}, "PARTIAL_CAPTURE"),
         ((f"/fixed/{SEEDED}",), {}, "NO_SINK_CHECKS"),
-        ((f"/bound/{SEEDED}",), {"sql_trace_sqlite3_enabled": False}, "SQL_NOT_RECORDED"),
+        ((f"/bound/{SEEDED}",), {"sql_trace_sqlite3_enabled": False}, "PARTIAL_CAPTURE"),
     ],
 )
 def test_the_runtime_gate_does_not_assess_incomplete_evidence(

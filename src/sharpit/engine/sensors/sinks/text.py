@@ -4,7 +4,7 @@ A row names the parameters and never the text around them, which may hold a lite
 text is not known, so a row is shown only once a second request confirms that the text varies with the value.
 
 Jinja2 is watched from the first request after its import: a template that the importing request parses is not checked,
-and no counter tells.
+and the ledger tells.
 """
 
 from __future__ import annotations
@@ -91,7 +91,7 @@ class TemplateSink(CheckGroup):
     """Jinja2's watched functions: their source is matched against the request's values, never recorded by itself."""
 
     def __init__(self, matcher: SinkMatcher, rows: HandOver, watch_hub: WatchHub = hub) -> None:
-        super().__init__(TEMPLATES, matcher.context_id, rows, watch_hub.recheck)
+        super().__init__(TEMPLATES, matcher.context_id, rows, watch_hub.recheck, matcher.gaps)
         self._matcher = matcher
 
     def seen(

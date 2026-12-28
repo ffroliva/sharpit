@@ -115,7 +115,7 @@ class ClientSink(CheckGroup):
     """One client's watched function: its URL is matched against the request's values, never recorded by itself."""
 
     def __init__(self, spec: GroupSpec, matcher: SinkMatcher, rows: HandOver, watch_hub: WatchHub = hub) -> None:
-        super().__init__(spec, matcher.context_id, rows, watch_hub.recheck)
+        super().__init__(spec, matcher.context_id, rows, watch_hub.recheck, matcher.gaps)
         self._matcher = matcher
         self._given = _GIVEN[spec.watches[0].module]
 
@@ -147,8 +147,12 @@ class ClientSink(CheckGroup):
             or text.count(SEPARATOR) != 2
         ):  # something to cut, decode or split
             if SEPARATOR in origin:
+                self.unread(caller)
                 return
-            text = match_text_from_parts(*bounded_parts(origin, path, query)[:3])
+            *kept, cut = bounded_parts(origin, path, query)
+            if cut:
+                matcher.missed(request, "urlsCut")
+            text = match_text_from_parts(*kept)
         match = matcher.match_trusted(request, text, "url")
         if match.names:
             origin, path, query, cut = bounded_parts(origin, path, query)
@@ -159,7 +163,9 @@ class ClientSink(CheckGroup):
         if given is None or given in f"{origin}{path}?{query}":
             return
         # the library resolved dot segments, encoded a host or dropped a port: the text it was given is compared too
-        if (asked := _given_url(given)) is not None:
+        if (asked := _given_url(given)) is None:
+            matcher.missed(request, "unread")
+        else:
             self._report(request, asked, asked.text, matcher.match_trusted(request, asked.text, "url"), match.names)
 
     def _report(self, request: RequestInfo, url: Url, text: str, match: Match, reported: tuple[str, ...] = ()) -> None:

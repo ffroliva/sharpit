@@ -206,6 +206,12 @@ def _miss_request_sensors(ctx: SharpitContext, scope: Scope) -> None:
             ctx.capture.sensors.request_missed()
 
 
+def _keep_sql_sources(ctx: SharpitContext) -> None:
+    """The state of a SQL source is lost when it is detached; what it did not record is not."""
+    if ctx.capture.sensors is not None:
+        ctx.capture.sensors.keep_sources()
+
+
 def _end_request_sensors(ctx: SharpitContext, request_id: str) -> None:
     if ctx.capture.sensors is not None:
         ctx.capture.sensors.request_ended(request_id)
@@ -431,6 +437,7 @@ class CaptureWiring:
         self._run_attachers(ctx)
 
     def detach(self, ctx: SharpitContext) -> None:
+        _keep_sql_sources(ctx)
         sqla.remove(ctx)
         sqlite.detach(sqlite_holder(ctx))
         capture_exceptions.unwrap_exception_handlers(self.app)
@@ -482,6 +489,7 @@ class CaptureWiring:
 
     def _suspend_sqla(self, ctx: SharpitContext) -> None:
         ctx.capture.suspended_sources.add("sqlalchemy")
+        _keep_sql_sources(ctx)
         sqla.remove(ctx)
         if self.detached:  # shut down: nothing routes here until the next startup
             return
@@ -490,6 +498,7 @@ class CaptureWiring:
 
     def _suspend_sqlite(self, ctx: SharpitContext) -> None:
         ctx.capture.suspended_sources.add("sqlite3")  # connections opened before stay patched: stop routing them
+        _keep_sql_sources(ctx)
         sqlite.detach(sqlite_holder(ctx))
         if HOOK_SQLA_LISTENERS in self.suspended_hooks:
             dispatch.remove_context(ctx)

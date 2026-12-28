@@ -15,11 +15,12 @@ from typing import Any
 
 import pytest
 
-from _gate_reports import HTTP, SITE, SQL, request_values
+from _gate_reports import HTTP, SITE, request_values
 from _gate_reports import row as _row
 from _gate_reports import sinks as _sinks
 from _gate_reports import view as _view
-from sharpit.engine.collectors.sideeffects import agent_report, display, sqlgaps
+from sharpit.engine.collectors.sideeffects import agent_report, display
+from sharpit.engine.sensors.gaps import REASONS
 from sharpit.engine.sensors.sinks import checks, matcher
 from sharpit.engine.testsession import runtime_gate as gate
 from sharpit.engine.testsession.runtime_gate import SINK_KIND, Evidence, GateResult
@@ -278,15 +279,29 @@ def test_a_sensor_listed_twice_is_not_assessed() -> None:
     assert _judge(report) == _not_assessed("SENSOR_NOT_RECORDING")
 
 
-@pytest.mark.parametrize("name", sorted(sqlgaps.NAMES))
-def test_sql_that_is_not_recorded_is_not_assessed_and_named(name: str) -> None:
-    (result,) = gate.evaluate([SINK_KIND], _sinks(sql_not_recorded=(name,)), _view())
-    assert _bare(result) == _not_assessed("SQL_NOT_RECORDED")
-    assert [line for line in result.details if line.startswith(f"{name}: ")]
+@pytest.mark.parametrize("reason", sorted(REASONS))
+def test_every_reason_of_the_ledger_is_not_assessed_and_named(reason: str) -> None:
+    (result,) = gate.evaluate([SINK_KIND], _sinks(gaps=(reason,)), _view())
+    assert _bare(result) == _not_assessed("PARTIAL_CAPTURE")
+    what, action = REASONS[reason]
+    assert result.details[1:] == (f"{reason}: 1 {what}; {action}.",)
 
 
-def test_the_names_of_what_does_not_record_sql_are_those_the_report_writes() -> None:
-    assert set(gate._SQL) == sqlgaps.NAMES
+def test_a_reason_the_gate_does_not_know_blocks_and_is_not_repeated() -> None:
+    (result,) = gate.evaluate([SINK_KIND], _sinks(gaps=("private reason",)), _view())
+    assert _bare(result) == _not_assessed("PARTIAL_CAPTURE")
+    assert [line.partition(":")[0] for line in result.details] == ["PARTIAL_CAPTURE", "unnamed"]
+    assert "private" not in repr(result)
+
+
+@pytest.mark.parametrize("change", [{"requestValueGaps": {}}, {"requestValueChecksSkipped": 0}])
+def test_a_ledger_that_contradicts_the_skipped_checks_is_not_assessed(change: dict[str, Any]) -> None:
+    assert _judge(_sinks(skipped=2, **change)) == _not_assessed("ERROR")
+
+
+def test_rows_the_sensor_dropped_are_a_gap_although_the_ledger_is_silent() -> None:
+    quiet = {"requestValueGaps": {}, "requestValueChecksSkipped": 0}
+    assert _judge(_sinks(dropped=4, **quiet)) == _not_assessed("PARTIAL_CAPTURE")
 
 
 def test_texts_compared_without_a_statement_among_them_prove_nothing() -> None:
@@ -339,13 +354,11 @@ UNREAD_TEXT = {
 UNREAD_KEYS = {
     "sensors": {"group", "label", "reason", "rows", "occurrences", "hooks", "toggle"},
     "rows": set(_row()) - {"sensor", "kind", "count"},
-    "coverage": {"events", "byRequestId"},
+    "coverage": {"events", "byRequestId", "byExecutionId", "byTraceId", "unlinked"},
 }
-# Only the statements outside a request are told, as "at least"; of the other sources only what they dropped is read
-UNREAD_COVERAGE = {(0, "byExecutionId"), (0, "byTraceId"), (0, "unlinked"), (1, "source")}
 # Read for their type only: which checks of Runtime Insights ran says nothing of the sinks
 EVALUATED = ("insights", "evaluatedChecks")
-# An answer without the entry is a whole one: the statements outside a request are told as "at least" so many
+# An answer without the entry is a whole one
 FEWER_IS_AS_GOOD = ((*EVALUATED, 0), ("insights", "coverage", 1))
 
 
@@ -366,7 +379,9 @@ def _broken(reports: dict[str, Any], path: tuple[Any, ...], value: Any) -> dict[
     if value is ABSENT and path in FEWER_IS_AS_GOOD:
         return None
     if type(old) is type(value) and value != [None]:
-        as_good = path[:2] == EVALUATED or (type(old) is int and old > 0 and 0 < value < 2**63)
+        # a value too short to be held is a stated limit: any count of them is as good as another
+        counted = type(old) is int and (old > 0 or path[-1] == "requestValuesTooShort")
+        as_good = path[:2] == EVALUATED or (counted and 0 < value < 2**63)
         if old == value or as_good:
             return None
     if value is ABSENT:
@@ -380,7 +395,7 @@ def _unread(path: tuple[Any, ...], reports: dict[str, Any]) -> bool:
     name = ".".join(map(str, path))
     if name in UNREAD_TEXT or (len(path) >= 4 and path[3] in UNREAD_KEYS.get(path[1], ())):
         return True
-    if path[1] == "coverage" and path[2:] in UNREAD_COVERAGE:
+    if path[1:] == ("coverage", 1, "source"):  # of a source but ``http`` only what it dropped is read
         return True
     if len(path) < 3 or path[1] != "sensors":
         return False
@@ -436,16 +451,16 @@ def test_the_counters_of_two_applications_are_added_and_judged_once() -> None:
 
 
 def _counts(**changes: Any) -> dict[str, Any]:
-    clean = {"requests": 1, "values": 1, "checks": 1, "sqlChecks": 1}
+    clean = {"requests": 1, "requestsWithValues": 1, "values": 1, "checks": 1, "sqlChecks": 1}
     return {**dict.fromkeys(gate.COUNTS, 0), **clean, **changes}
 
 
 def test_every_counter_is_added() -> None:
     names = sorted(gate.COUNTS)
-    one = Evidence(("a:b",), ("ERROR",), ("sqlite3",), {name: at for at, name in enumerate(names)})
-    two = Evidence(("a:c", "a:b"), ("UNAVAILABLE",), ("psycopg",), {name: at * 10 for at, name in enumerate(names)})
+    one = Evidence(("a:b",), ("ERROR",), {name: at for at, name in enumerate(names)})
+    two = Evidence(("a:c", "a:b"), ("UNAVAILABLE",), {name: at * 10 for at, name in enumerate(names)})
     total = {name: at * 11 for at, name in enumerate(names)}
-    assert gate.merge([one, two]) == Evidence(("a:b", "a:c"), ("ERROR", "UNAVAILABLE"), ("psycopg", "sqlite3"), total)
+    assert gate.merge([one, two]) == Evidence(("a:b", "a:c"), ("ERROR", "UNAVAILABLE"), total)
 
 
 def test_which_call_sites_are_kept_does_not_depend_on_the_order_of_the_parts() -> None:
@@ -463,7 +478,7 @@ def test_which_call_sites_are_kept_does_not_depend_on_the_order_of_the_parts() -
         (_sinks(off=("files",)), _view(), "SENSOR_NOT_RECORDING"),
         (_sinks(), _view(complete=False), "PARTIAL_CAPTURE"),
         ({"available": False}, _view(), "UNAVAILABLE"),
-        (_sinks(sql_not_recorded=("psycopg",)), _view(), "SQL_NOT_RECORDED"),
+        (_sinks(gaps=("psycopg",)), _view(), "PARTIAL_CAPTURE"),
     ],
 )
 def test_one_application_that_cannot_be_assessed_blocks_the_others(report: Any, view: Any, reason: str) -> None:
@@ -479,7 +494,6 @@ def test_one_application_that_cannot_be_assessed_blocks_the_others(report: Any, 
         {"counts": _counts(late=-1)}, {"counts": _counts(omitted=math.nan)}, {"counts": _counts(future=0)},
         {"counts": None}, {"counts": {}}, {"counts": []}, {"counts": {1: 1}},
         {"gaps": ("future gap",)}, {"gaps": None}, {"gaps": ["PARTIAL_CAPTURE"]}, {"gaps": ({},)},
-        {"unrecorded": ("private",)}, {"unrecorded": None}, {"unrecorded": ([],)},
         {"call_sites": ("select * from private",)}, {"call_sites": (1,)}, {"call_sites": None},
     ],
 )  # fmt: skip
@@ -489,7 +503,7 @@ def test_evidence_that_is_not_sound_poisons_the_sum(change: dict[str, Any]) -> N
     assert _judge_evidence(broken) == _not_assessed("ERROR")
 
 
-@pytest.mark.parametrize("name", sorted(gate.COUNTS))
+@pytest.mark.parametrize("name", sorted(gate._MEASURES))
 def test_evidence_without_one_of_its_counts_is_not_sound(name: str) -> None:
     counts = _counts()
     del counts[name]
@@ -520,7 +534,7 @@ def test_the_named_reason_does_not_depend_on_the_order_of_the_parts() -> None:
     "change",
     [
         {"later": 1}, {"query": "other"}, {"available": False}, {"available": None}, {"sensors": None},
-        {"matched": 10**30}, {"requestValueGaps": None}, {"sqlNotRecorded": ["private"]},
+        {"matched": 10**30}, {"requestValueGaps": None}, {"requestValueGaps": {"private": -1}},
     ],
 )  # fmt: skip
 def test_a_violation_outlives_whatever_else_is_wrong_and_that_is_told(change: dict[str, Any]) -> None:
@@ -551,6 +565,8 @@ def test_hostile_evidence_raises_nothing_and_does_not_pass() -> None:
     reports += [(effects, {**insights, key: value}) for key in ("requests", "coverage") for value in hostile]
     reports += [(_sinks({**_row(), key: value}), insights) for key in ("sensor", "kind", "count") for value in hostile]
     assert {_judge(*pair).status for pair in reports} == {"NOT_ASSESSED"}
+    ledgers = [{"private": value} for value in hostile] + [{"sqlite3": value} for value in hostile]
+    assert {_judge({**effects, "requestValueGaps": ledger}).status for ledger in ledgers} == {"NOT_ASSESSED"}
     checks = [_judge(effects, {**insights, "evaluatedChecks": value}).status for value in hostile]
     assert checks == ["NOT_ASSESSED"] * len(hostile)
 
@@ -566,32 +582,37 @@ def test_every_code_says_what_to_do_in_one_sentence(reason: str) -> None:
     assert ": " in sentence
 
 
-@pytest.mark.parametrize("cause", agent_report.request_values(None, True, 0, (), False)["requestValueGaps"])
-def test_partial_capture_names_its_cause_with_a_count(cause: str) -> None:
-    gaps = {**_sinks()["requestValueGaps"], cause: 3}
-    (result,) = gate.evaluate([SINK_KIND], _sinks(requestValueGaps=gaps), _view())
-    assert result.reason == "PARTIAL_CAPTURE"
-    assert list(result.details[1:]) == [f"3 {gate._CAUSES[cause]}."]
-
-
 def test_all_that_is_wrong_is_told_the_first_code_first() -> None:
-    report = _sinks(skipped=2, unconfirmed=1, sql_not_recorded=("psycopg", "sqlite3"))
+    report = _sinks(skipped=2, unconfirmed=1, gaps=("psycopg", "sqlite3"))
     (result,) = gate.evaluate([SINK_KIND], report, _view(complete=False))
     assert [line.partition(":")[0] for line in result.details] == [
-        "SQL_NOT_RECORDED", "psycopg", "sqlite3", "PARTIAL_CAPTURE", "2 query strings or parameters too long, too many"
-        " or not decodable", "1 session window that is not complete",
+        "PARTIAL_CAPTURE", "window", "pairsSkipped", "sqlite3", "psycopg",
     ]  # fmt: skip
 
 
-def test_a_pass_says_what_was_compared_and_what_was_not() -> None:
-    values = request_values(values=6, checks=9, sqlChecks=4, valuesTooShort=2)
-    outside = {**SQL, "unlinked": 5, "byTraceId": 1}
-    (result,) = gate.evaluate([SINK_KIND], _sinks(**values), _view(coverage=[HTTP, outside]))
+def test_a_pass_is_one_sentence_over_the_requests_that_held_values() -> None:
+    values = request_values(requests=2, values=6, checks=9, sqlChecks=4, valuesTooShort=2)
+    (result,) = gate.evaluate([SINK_KIND], _sinks(**values), _view(requests=3))
     assert result.status == "PASS"
-    compared, left_out, sql = result.details
-    assert compared.startswith("6 path and query values of 3 requests were compared with 9 texts, 4 of them SQL")
-    assert "2 values shorter than 4 characters" in left_out
-    assert "at least 6 SQL statements that ran outside a request" in left_out
-    for source in ("bodies", "form fields", "headers", "cookies", "WebSocket", "without the request's context"):
-        assert source in left_out
-    assert "cannot tell for another driver" in sql
+    assert result.details == (
+        "6 path and query values of 2 requests were compared with 9 texts, 4 of them SQL statements, and none reached a"
+        " watched sink as it was sent.",
+    )
+
+
+# --- a violation in evidence that is not sound
+
+
+@pytest.mark.parametrize("given", ["a list as JSON gives it", "a site that is none"])
+def test_the_violation_of_an_unsound_part_keeps_its_call_sites(given: str) -> None:
+    sites: Any = [SITE] if given.startswith("a list") else (SITE, "select * from private")
+    broken = Evidence(sites, counts=_counts(affected=2))
+    (result,) = gate.judge([SINK_KIND], gate.merge([Evidence(counts=_counts()), broken]))
+    assert _bare(result) == GateResult(SINK_KIND, "VIOLATION", "-", 2, (SITE,))
+    assert result.details[1].startswith("ERROR: ")
+
+
+@pytest.mark.parametrize("affected", [-1, 0, True, 1.0, "2", None])
+def test_an_unsound_part_without_a_count_of_rows_proves_no_violation(affected: Any) -> None:
+    broken = Evidence((SITE,), counts=_counts(affected=affected, checks=-1))
+    assert _judge_evidence(gate.merge([Evidence(counts=_counts()), broken])) == _not_assessed("ERROR")

@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo
+from sharpit.engine.sensors.gaps import REASONS, Gaps
 from sharpit.engine.sensors.sinks import drivers
 from sharpit.engine.sensors.sinks.checks import GroupSpec
 from sharpit.engine.sensors.sinks.watch import WatchHub, find, hub
@@ -44,7 +45,7 @@ class Connection:
 @pytest.fixture
 def group(driver: ModuleType) -> Iterator[drivers.DriverGroup]:
     del driver
-    made = drivers.DriverGroup(SPEC, CONTEXT, None)  # type: ignore[arg-type]
+    made = drivers.DriverGroup(SPEC, CONTEXT, None, Gaps())  # type: ignore[arg-type]
     hub.enable(made)
     yield made
     hub.disable(made)
@@ -59,9 +60,9 @@ def _call(function: Callable[[], object], *, context: str | None = CONTEXT) -> N
 
 
 def test_a_statement_the_application_sends_itself_is_unrecorded(driver: ModuleType, group: drivers.DriverGroup) -> None:
-    assert group.unrecorded is False
+    assert group.gaps == {}
     _call(lambda: driver.Connection().execute("SELECT 1"))
-    assert group.unrecorded is True
+    assert group.gaps == {"newdriver": 1}
 
 
 @pytest.mark.parametrize("context", [None, "another"], ids=["no request", "another application's request"])
@@ -69,7 +70,7 @@ def test_a_statement_outside_a_request_of_the_application_does_not_count(
     driver: ModuleType, group: drivers.DriverGroup, context: str | None
 ) -> None:
     _call(lambda: driver.Connection().execute("SELECT 1"), context=context)
-    assert group.unrecorded is False
+    assert group.gaps == {}
 
 
 @pytest.mark.parametrize("caller", ["sqlalchemy.engine.default", "sqlalchemy.dialects.new"])
@@ -78,7 +79,7 @@ def test_a_statement_sqlalchemy_sends_is_recorded(
 ) -> None:
     dialect = _module(monkeypatch, caller, "def do_execute(cursor, sql): return cursor.execute(sql)")
     _call(lambda: dialect.do_execute(driver.Connection(), "SELECT 1"))
-    assert group.unrecorded is False
+    assert group.gaps == {}
 
 
 def test_a_listener_that_prepares_a_new_connection_is_sqlalchemys(
@@ -86,7 +87,7 @@ def test_a_listener_that_prepares_a_new_connection_is_sqlalchemys(
 ) -> None:
     pool = _module(monkeypatch, "sqlalchemy.pool.new", "def connect(listener): return listener()")
     _call(lambda: pool.connect(lambda: driver.Connection().execute("SET search_path TO clinic")))
-    assert group.unrecorded is False
+    assert group.gaps == {}
 
 
 def test_the_same_caller_outside_a_pool_is_the_applications(
@@ -94,28 +95,28 @@ def test_the_same_caller_outside_a_pool_is_the_applications(
 ) -> None:
     helper = _module(monkeypatch, "sqlalchemy.util.new", "def run(work): return work()")
     _call(lambda: helper.run(lambda: driver.Connection().execute("SELECT 1")))
-    assert group.unrecorded is True
+    assert group.gaps == {"newdriver": 1}
 
 
 @pytest.mark.parametrize("spec", [SPEC, drivers._driver("newdriver", "newdriver.core", "Connection.renamed")])
 def test_a_loaded_driver_that_cannot_be_watched_is_unrecorded(driver: ModuleType, spec: GroupSpec) -> None:
     del driver
     watched = WatchHub()
-    made = drivers.DriverGroup(spec, CONTEXT, None, watched)  # type: ignore[arg-type]
+    made = drivers.DriverGroup(spec, CONTEXT, None, Gaps(), watched)  # type: ignore[arg-type]
     watched.enable(made)
-    found = made.unrecorded
+    found = "newdriver" in made.gaps
     watched.disable(made)
     assert found is (spec is not SPEC)
 
 
 def test_a_driver_that_is_not_loaded_is_no_gap() -> None:
-    made = drivers.DriverGroup(SPEC, CONTEXT, None)  # type: ignore[arg-type]
+    made = drivers.DriverGroup(SPEC, CONTEXT, None, Gaps())  # type: ignore[arg-type]
     made.settled("not found", ())
-    assert made.unrecorded is False
+    assert made.gaps == {}
 
 
 def test_every_driver_of_the_closed_list_is_known() -> None:
-    assert DRIVER_DIALECTS.keys() <= set(drivers.NAMES)
+    assert DRIVER_DIALECTS.keys() <= REASONS.keys()
 
 
 @pytest.mark.parametrize("name", ["aiosqlite", "psycopg", "pymysql"])

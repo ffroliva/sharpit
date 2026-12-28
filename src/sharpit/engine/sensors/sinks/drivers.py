@@ -8,8 +8,10 @@ SQLAlchemy did not make. It reads no argument, so neither a statement nor a valu
 from __future__ import annotations
 
 import sys
+from types import CodeType
 from typing import TYPE_CHECKING, Any
 
+from sharpit.engine.sensors.gaps import Gaps
 from sharpit.engine.sensors.sinks.checks import CheckGroup, GroupSpec
 from sharpit.engine.sensors.sinks.watch import Watch, WatchHub, hub, module_name
 
@@ -59,20 +61,17 @@ DRIVERS: tuple[GroupSpec, ...] = (
         "oracledb",
         *(f"{kind}.{function}" for kind in ("Cursor", "AsyncCursor") for function in (*_STATEMENTS, "callproc")),
     ),
-    # a connection taken out of SQLAlchemy: its listeners see no statement of it
+    # a connection taken out of SQLAlchemy, before a request too: its listeners see no statement of it
     GroupSpec(
         "sqlalchemy-raw-connection",
         "connections taken out of SQLAlchemy",
         "sqlalchemy-raw-connection",
         (
-            Watch("sqlalchemy.engine", "Engine.raw_connection", _nothing, own_calls=False, requests_only=True),
-            Watch(
-                "sqlalchemy.ext.asyncio", "AsyncEngine.raw_connection", _nothing, own_calls=False, requests_only=True
-            ),
+            Watch("sqlalchemy.engine", "Engine.raw_connection", _nothing, own_calls=False),
+            Watch("sqlalchemy.ext.asyncio", "AsyncEngine.raw_connection", _nothing, own_calls=False),
         ),
     ),
 )
-NAMES = (*(spec.id for spec in DRIVERS), "pyodbc")
 
 
 def _beside_sqlalchemy(package: str, caller: FrameType | None) -> bool:
@@ -94,23 +93,21 @@ def _beside_sqlalchemy(package: str, caller: FrameType | None) -> bool:
 
 
 class DriverGroup(CheckGroup):
-    """One driver's watched functions: a call SQLAlchemy did not make is counted, never recorded."""
+    """One driver's watched functions: the first call SQLAlchemy did not make is a gap, never a row."""
 
-    def __init__(self, spec: GroupSpec, context_id: str, rows: HandOver, watch_hub: WatchHub = hub) -> None:
-        super().__init__(spec, context_id, rows, watch_hub.recheck)
-        self.name = spec.id
-        self._used = False
+    def __init__(self, spec: GroupSpec, context_id: str, rows: HandOver, gaps: Gaps, watch_hub: WatchHub = hub) -> None:
+        super().__init__(spec, context_id, rows, watch_hub.recheck, gaps)
+        self.gap = spec.id
 
     def seen(
         self, watch: Watch, values: tuple[Any, ...], caller: FrameType | None, request: RequestInfo | None
     ) -> None:
         del values, request
-        if not self._used and _beside_sqlalchemy(watch.module.partition(".")[0], caller):
-            self._used = True
+        if self.gap not in self.gaps and _beside_sqlalchemy(watch.module.partition(".")[0], caller):
+            self.gaps[self.gap] += 1
 
-    @property
-    def unrecorded(self) -> bool:
-        """Whether the application used the driver itself, or whether it did cannot be told."""
-        status = self.status
+    def settled(
+        self, reason: str | None, waiting: tuple[str, ...], codes: tuple[tuple[int, CodeType], ...] = ()
+    ) -> None:
         loaded = any(watch.module in sys.modules for watch in self.watches)
-        return self._used or (loaded and bool(status.reason or status.errors or status.replaced))
+        super().settled(reason if loaded else None, waiting, codes)  # a driver nobody imported was not used

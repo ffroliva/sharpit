@@ -34,7 +34,7 @@ def test_a_sinks_sensor_on_since_the_start_was_never_interrupted() -> None:
     lane.pause("files")
     lane.unpause("files")
     lane.switch("security-sinks", True)
-    interrupted = lane.interrupted
+    interrupted = "interrupted" in lane.gaps
     lane.detach()
     assert interrupted is False
 
@@ -50,7 +50,7 @@ def test_a_sinks_sensor_off_for_a_while_stays_interrupted(how: str) -> None:
     else:
         lane.switch("security-sinks", False)
         lane.switch("security-sinks", True)
-    interrupted = lane.interrupted
+    interrupted = "interrupted" in lane.gaps
     lane.detach()
     assert interrupted is True
 
@@ -72,7 +72,7 @@ def test_a_lane_attached_again_missed_only_what_ran_between(request_between: boo
         lane.request_missed()
     lane.attach()
     _run(lane)
-    found = lane.interrupted
+    found = "interrupted" in lane.gaps
     lane.detach()
     assert found is interrupted
 
@@ -89,7 +89,7 @@ def test_a_request_while_a_sensor_was_off_is_a_gap(sensor: str, under_way: bool)
         lane.request_started()
     lane.unpause(sensor)
     lane.request_ended("0" * 16)
-    found = lane.interrupted
+    found = "interrupted" in lane.gaps
     lane.detach()
     assert found is True
 
@@ -98,6 +98,6 @@ def test_a_request_while_a_sensor_was_off_is_a_gap(sensor: str, under_way: bool)
 def test_a_sensor_that_was_never_on_interrupts_nothing() -> None:
     lane = _attached_lane("security-sinks")
     _run(lane)
-    found = lane.is_on("files"), lane.interrupted
+    found = lane.is_on("files"), "interrupted" in lane.gaps
     lane.detach()
     assert found == (False, False)

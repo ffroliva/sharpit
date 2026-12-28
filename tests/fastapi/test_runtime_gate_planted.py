@@ -317,8 +317,8 @@ def test_a_url_requested_after_the_response_is_counted_and_not_listed(
         for work in clinic.later:
             work()
         after, insights = clinic.answers(client)
-    assert before["requestValueGaps"]["late"] == 0
-    assert after["requestValueGaps"]["late"] == 1
+    assert before["requestValueGaps"] == {}
+    assert after["requestValueGaps"] == {"late": 1}
     assert after["rows"] == before["rows"] == []
     assert "Franklin" not in repr((after, insights))
     assert _judge((after, insights)).reason == "PARTIAL_CAPTURE"

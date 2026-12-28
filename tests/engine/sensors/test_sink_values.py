@@ -29,6 +29,7 @@ from sharpit.engine.sensors.sinks.values import (
     MAX_QUERY,
     MAX_SCAN,
     MAX_VALUES,
+    MEASURES,
     RequestValues,
     fallback_name,
     keyed_hash,
@@ -507,28 +508,10 @@ def test_holder_counters_never_hold_a_value_or_name() -> None:
     assert "needle1234" not in repr(status)
 
 
-def test_status_keys_are_exactly_the_ones_an_output_reads() -> None:
-    assert tuple(RequestValues().status()) == (
-        "requests",
-        "tableFull",
-        "valuesTooShort",
-        "valuesTooLong",
-        "valuesOverCount",
-        "credentialsNotHeld",
-        "credentialsNotCompared",
-        "checks",
-        "sqlChecks",
-        "late",
-        "partial",
-        "stopped",
-        "busy",
-        "values",
-        "expired",
-        "overflow",
-        "pairsSkipped",
-        "notKept",
-        "dropped",
-    )
+def test_an_unused_holder_reports_its_measures_and_an_empty_ledger() -> None:
+    held = RequestValues()
+    assert tuple(held.status()) == MEASURES
+    assert held.gaps == {}
 
 
 @pytest.mark.parametrize(
@@ -593,27 +576,8 @@ def test_a_fixed_event_sequence_pins_the_holder_counters() -> None:
         idx = held.status()["checks"]
         held.match(request, f"exhaust-{idx:04d}", "file")
     assert held.match(request, "after-stop", "file").flags == F_STOPPED
-    assert held.status() == {
-        "requests": 1,
-        "tableFull": 0,
-        "valuesTooShort": 0,
-        "valuesTooLong": 0,
-        "valuesOverCount": 0,
-        "credentialsNotHeld": 0,
-        "credentialsNotCompared": 0,
-        "checks": MAX_CHECKS + 1,
-        "sqlChecks": 0,
-        "late": 0,
-        "partial": 3,
-        "stopped": 1,
-        "busy": 0,
-        "values": 2,
-        "expired": 0,
-        "overflow": 0,
-        "pairsSkipped": 0,
-        "notKept": 0,
-        "dropped": 0,
-    }
+    measures = {"requests": 1, "values": 2, "checks": MAX_CHECKS + 1}
+    assert +held.status() == {**measures, "partial": 3, "stopped": 1}
 
 
 def test_ending_a_request_sweeps_the_entries_past_the_deadline() -> None:

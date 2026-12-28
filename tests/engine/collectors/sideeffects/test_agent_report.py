@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections import Counter
 from types import SimpleNamespace
 
 import pytest
@@ -19,7 +20,6 @@ from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.mcp import PROMPTS
 from sharpit.engine.sensors.floor import SIDE_EFFECTS_LIMITATIONS
 from sharpit.engine.sensors.rows import SensorRows
-from sharpit.engine.sensors.sinks.checks import GroupStatus
 
 REQUEST = "0123456789abcdef"
 SEEDED = "cnry7Q4x"
@@ -32,7 +32,15 @@ def _service(exposure: Exposure = Exposure.MASKED) -> tuple[SideEffectsService, 
     _ROUTES.clear()
     rows = SensorRows()
     capture = SimpleNamespace(
-        sensors=SimpleNamespace(rows=rows, is_on=lambda _name: True, holder_status=lambda: None, check_groups=dict),
+        sensors=SimpleNamespace(
+            rows=rows,
+            is_on=lambda _name: True,
+            holder_status=lambda: None,
+            check_groups=dict,
+            text_sinks=tuple,
+            not_recorded=tuple,
+            gaps=Counter(),
+        ),
         journal=SimpleNamespace(request_routes=lambda ids: {key: _ROUTES[key] for key in ids if key in _ROUTES}),
     )
     return SideEffectsService(capture, Masker(exposure=exposure, mask_secrets=True), ready_at=lambda: None), rows
@@ -253,46 +261,28 @@ def test_without_the_lane_the_agent_report_is_unavailable_with_its_reason() -> N
     assert report["matched"] == 0
 
 
-_COUNTERS = (
-    "valuesTooLong",
-    "valuesOverCount",
-    "tableFull",
-    "expired",
-    "partial",
-    "overflow",
-    "stopped",
-    "busy",
-    "refusedHandoff",
-    "notKept",
-    "errors",
-    "pairsSkipped",
-    "requestsNotSampled",
-)
-
-
-_MORE = ("late", "notReported", "credentialsNotCompared")  # gaps BootUI does not count
+_COUNTERS = ("valuesTooLong", "late", "errors", "sqlite3", "a reason of a later version")
 
 
 def _matching_service(
-    status: dict[str, int], *, on: bool = True, interrupted: bool = False, sinks: tuple[GroupStatus, ...] = ()
+    status: Counter[str], *, on: bool = True, not_recorded: tuple[str, ...] = ()
 ) -> tuple[SideEffectsService, SensorRows]:
     service, rows = _service()
     lane = service.capture.sensors
-    lane.holder_status = lambda: status
+    lane.holder_status = lambda: Counter(status)
     lane.is_on = lambda _name: on
-    lane.interrupted = interrupted
-    lane.text_sinks = lambda: sinks
+    lane.gaps = status
+    lane.not_recorded = lambda: not_recorded
     return service, rows
 
 
-def _status(**counts: int) -> dict[str, int]:
-    zeros = dict.fromkeys((*_COUNTERS, *_MORE, "valuesTooShort"), 0)
-    return {"requests": 1, "values": 3, "checks": 5, "sqlChecks": 4, "dropped": 0, **zeros, **counts}
+def _status(**counts: int) -> Counter[str]:
+    return Counter({"requests": 1, "values": 3, "checks": 5, "sqlChecks": 4, **counts})
 
 
 def _values(report: dict[str, object]) -> list[object]:
     """BootUI's five figures."""
-    return [report[key] for key in REQUEST_VALUE_KEYS[:5]]
+    return [report[key] for key in REQUEST_VALUE_KEYS if key != "requestsWithValues"][:5]
 
 
 def test_agent_report_defaults_when_unavailable() -> None:
@@ -305,8 +295,8 @@ def test_what_sharpit_adds_is_unknown_never_zero(service: SideEffectsService) ->
     report = service.agent_report(None, None)
     assert report["requestValueSqlChecks"] == -1
     assert report["requestValuesTooShort"] == -1
-    assert set((report["requestValueGaps"] or {"none": -1}).values()) - {0} == {-1}
-    assert report["sqlNotRecorded"] is None
+    assert report["requestsWithValues"] == -1
+    assert report["requestValueGaps"] is None
 
 
 def test_the_report_states_the_statements_compared_and_the_short_values() -> None:
@@ -314,26 +304,15 @@ def test_the_report_states_the_statements_compared_and_the_short_values() -> Non
     report = service.agent_report(None, None)
     assert report["requestValueSqlChecks"] == 4
     assert report["requestValuesTooShort"] == 2
-    assert set(report["requestValueGaps"].values()) == {0}
+    assert report["requestsWithValues"] == 1
+    assert report["requestValueGaps"] == {}
 
 
-@pytest.mark.parametrize("counter", _MORE)
-def test_a_gap_bootui_does_not_count_is_told_apart(counter: str) -> None:
-    service, _rows = _matching_service(_status(**{counter: 2}))
-    report = service.agent_report(None, None)
-    assert report["requestValueChecksSkipped"] == 0
-    assert {name: count for name, count in report["requestValueGaps"].items() if count} == {counter: 2}
-
-
-def test_every_gap_is_told_by_its_cause() -> None:
-    sinks = (
-        GroupStatus("templates", None, (), errors=1, runtime_calls=9, unread=2),
-        GroupStatus("urls", "it was renamed", (), errors=0, runtime_calls=0, unread=0),
-    )
-    service, _rows = _matching_service(_status(expired=3), interrupted=True, sinks=sinks)
-    gaps = service.agent_report(None, None)["requestValueGaps"]
-    told = {name: count for name, count in gaps.items() if count}
-    assert told == {"expired": 3, "sinksOff": 1, "unread": 3, "interrupted": 1}
+def test_what_is_not_recorded_now_joins_the_ledger_without_being_counted_twice() -> None:
+    service, _rows = _matching_service(_status(expired=3, sqlite3=2), not_recorded=("sqlite3", "psycopg"))
+    for _ in range(2):  # a read changes nothing
+        gaps = service.agent_report(None, None)["requestValueGaps"]
+        assert gaps == {"expired": 3, "sqlite3": 2, "psycopg": 1}
 
 
 def test_with_matching_off_the_counts_are_unknown_never_zero() -> None:
@@ -364,9 +343,7 @@ _NOTHING_YET = {"requests": 0, "values": 0, "checks": 0, "sqlChecks": 0}
 
 def test_figures_no_sensor_could_measure_are_unknown_never_zero() -> None:
     # adapted from: SideEffectsService.agentReport (:1171-1207), which reads zeros from a holder nothing ever used
-    service, _rows = _matching_service(_status(**_NOTHING_YET), on=False)
-    assert _values(service.agent_report(None, None)) == [False, 0, -1, -1, -1]
-    service.clear_recording()
+    service, _rows = _matching_service(_status(**_NOTHING_YET), on=False, not_recorded=("sqlite3",))
     assert _values(service.agent_report(None, None)) == [False, 0, -1, -1, -1]
 
 
@@ -376,7 +353,7 @@ def test_figures_a_sensor_measured_without_finding_anything_are_zero() -> None:
 
 
 def test_figures_a_sensor_measured_before_it_was_switched_off_are_kept_with_the_gap() -> None:
-    service, _rows = _matching_service(_status(), on=False, interrupted=True)
+    service, _rows = _matching_service(_status(interrupted=1), on=False)
     assert _values(service.agent_report(None, None)) == [False, 0, 3, 1, 5]
 
 
@@ -389,15 +366,9 @@ def test_figures_read_while_the_sensor_is_being_switched_off_are_kept() -> None:
 def test_every_gap_in_matching_counts_as_a_skipped_check(counter: str) -> None:
     # ported: SecuritySinksServiceTests.theAgentReportCountsTruncatedChecksAndExcludedValuesAsIncomplete
     service, _rows = _matching_service(_status(**{counter: 2}))
-    assert service.agent_report(None, None)["requestValueChecksSkipped"] == 2
-
-
-def test_a_counter_that_is_missing_leaves_the_skipped_checks_unknown() -> None:
-    # adapted from: SideEffectsService.holderCount (:1211-1221)
-    status = _status()
-    del status["expired"]
-    service, _rows = _matching_service(status)
-    assert service.agent_report(None, None)["requestValueChecksSkipped"] == -1
+    report = service.agent_report(None, None)
+    assert report["requestValueChecksSkipped"] == 2
+    assert report["requestValueGaps"] == {counter: 2}
 
 
 def test_a_match_the_ring_or_the_waiting_list_dropped_counts_as_a_skipped_check() -> None:
@@ -409,17 +380,9 @@ def test_a_match_the_ring_or_the_waiting_list_dropped_counts_as_a_skipped_check(
     assert service.agent_report(None, None)["requestValueChecksSkipped"] == 2
 
 
-@pytest.mark.parametrize(("reason", "skipped"), [(None, 3), ("its function was renamed", -1)])
-def test_a_text_sink_that_is_off_or_could_not_read_leaves_a_gap(reason: str | None, skipped: int) -> None:
-    sink = GroupStatus("templates", reason, (), errors=1, runtime_calls=9, unread=2)
-    service, _rows = _matching_service(_status(), sinks=(sink,))
-    assert service.agent_report(None, None)["requestValueChecksSkipped"] == skipped
-
-
-def test_an_interrupted_sensor_leaves_a_gap() -> None:
-    # ported: SecuritySinksServiceTests.switchingTheSinkSensorLeavesAStickyCaptureGap
-    service, _rows = _matching_service(_status(), interrupted=True)
-    assert service.agent_report(None, None)["requestValueChecksSkipped"] == 1
+def test_a_sink_that_is_off_leaves_the_skipped_checks_unknown() -> None:
+    service, _rows = _matching_service(_status(sinksOff=1, unread=2))
+    assert service.agent_report(None, None)["requestValueChecksSkipped"] == -1
 
 
 def test_clearing_the_recording_leaves_a_gap() -> None:

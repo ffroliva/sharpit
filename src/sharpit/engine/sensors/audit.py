@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import Any, Protocol
 
 from sharpit.engine.capture.journal import SCALAR_BYTES, JournalSink
+from sharpit.engine.sensors.gaps import Gaps
 
 _PROCESS_KEYS = ("source", "kind", "target", "requestId", "at", "callSite", "threadName")
 _PROCESS_BASE = sum(map(len, _PROCESS_KEYS)) + len("processes") + len("start") + 2 * SCALAR_BYTES
@@ -81,10 +82,11 @@ BUSY = _Busy()  # one flag for every hub, the watch of ``sinks/watch.py`` includ
 
 
 class _Subscription:
-    __slots__ = ("flat", "on", "record", "record_flat", "sensor", "sink")
+    __slots__ = ("flat", "gaps", "on", "record", "record_flat", "sensor", "sink")
 
-    def __init__(self, sensor: Sensor, sink: JournalSink) -> None:
+    def __init__(self, sensor: Sensor, sink: JournalSink, gaps: Gaps) -> None:
         self.sensor = sensor
+        self.gaps = gaps
         self.record = sensor.record
         self.sink: weakref.ReferenceType[Any] = weakref.ref(sink)
         self.flat = hasattr(sink, "offer_flat")
@@ -112,9 +114,10 @@ class AuditHub:
     def installed(self) -> bool:
         return self._installed
 
-    def enable(self, sensor: Sensor, sink: JournalSink) -> None:
+    def enable(self, sensor: Sensor, sink: JournalSink, gaps: Gaps | None = None) -> None:
+        """``gaps`` is told of every error of the sensor."""
         with self._lock:
-            self._subs[id(sensor)] = _Subscription(sensor, sink)
+            self._subs[id(sensor)] = _Subscription(sensor, sink, Gaps() if gaps is None else gaps)
             self._rebuild()
             if not self._installed:
                 (self._add_hook or sys.addaudithook)(self._dispatch)
@@ -161,10 +164,10 @@ class AuditHub:
                     if sub.flat and sub.record_flat is not None:
                         sink = sub.sink()
                         if sink is not None:
-                            try:  # noqa: SIM105 - hot path: avoid contextlib.suppress allocation per event
+                            try:
                                 sub.record_flat(event, args, sink.offer_flat)
-                            except Exception:  # noqa: S110 - an audit hook must never raise into the host's call
-                                pass
+                            except Exception:  # noqa: BLE001 - an audit hook must never raise into the host's call
+                                sub.gaps["errors"] += 1
                     else:
                         self._deliver(sub, event, args)
             finally:
@@ -184,8 +187,8 @@ class AuditHub:
             else:
                 for row in sub.record(event, args):
                     sink.offer(row)
-        except Exception:  # noqa: S110 - an audit hook must never raise into the host's call
-            pass
+        except Exception:  # noqa: BLE001 - an audit hook must never raise into the host's call
+            sub.gaps["errors"] += 1
 
 
 hub = AuditHub()

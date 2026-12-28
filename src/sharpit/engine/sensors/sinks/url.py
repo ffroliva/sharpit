@@ -24,6 +24,7 @@ MAX_FIRST_LINE = 8192
 
 _UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _METHOD_RE = re.compile(rb"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
+_LONG_LINE = re.compile(rb"[A-Z]{3,20} (?:/|https?://)")
 _COMMON_METHODS = frozenset((b"GET", b"POST", b"PUT", b"DELETE", b"PATCH", b"HEAD", b"OPTIONS"))
 _MATRIX_SEP = re.compile(r"([&;])")
 _BAD_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
@@ -554,6 +555,15 @@ def send_match_text(conn: object, data: object) -> str | None:
         raw_path, _, raw_query = target_str.partition("?")
         return match_text_from_parts(origin, raw_path, raw_query)
     return match_text_from_parts(origin, target_str, "")
+
+
+def unmatched_send(data: object) -> str | None:
+    """Why a request line that ``send_match_text`` gave no text for was not compared; None for data that is none."""
+    if _parse_send_line(data) is not None:
+        return "unread"
+    if not isinstance(data, (bytes, bytearray)) or data.find(b"\r\n", 0, MAX_FIRST_LINE) >= 0:
+        return None
+    return "urlsCut" if len(data) >= MAX_FIRST_LINE and _LONG_LINE.match(data) else None
 
 
 def _render_matrix_part_raw(

@@ -6,7 +6,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-from sharpit.engine.sensors.sinks.checks import GroupStatus
+from sharpit.engine.sensors.sinks.values import MEASURES
 
 # SideEffectsService.LIMITATION_VALUES, _NETWORK and _FILES, BootUI -> sharpit (see the adaptation table, F11)
 LIMITATION_VALUES = (
@@ -32,34 +32,15 @@ LIMITATION_SENSORS: Mapping[str, frozenset[str]] = {
 REQUEST_VALUES_UNKNOWN: Mapping[str, Any] = {
     "requestValueMatching": None,
     "unconfirmedSinkMatches": 0,
+    "requestsWithValues": -1,
     "requestValuesHeld": -1,
     "requestValueChecksSkipped": -1,
     "requestValueChecks": -1,
     "requestValueSqlChecks": -1,
     "requestValuesTooShort": -1,
     "requestValueGaps": None,
-    "sqlNotRecorded": None,
 }
 REQUEST_VALUE_KEYS = tuple(REQUEST_VALUES_UNKNOWN)
-# SideEffectsService.agentReport (:1171-1187): the counters of what matching left out
-_SKIPPED = (
-    "tableFull",
-    "valuesTooLong",
-    "valuesOverCount",
-    "pairsSkipped",
-    "expired",
-    "partial",
-    "overflow",
-    "stopped",
-    "busy",
-    "refusedHandoff",
-    "dropped",
-    "notKept",
-    "errors",
-    "requestsNotSampled",  # BootUI adds AgentRequestValues.adapterSkipped
-)
-# what requestValueChecksSkipped does not count, as BootUI's does not: a gap all the same
-_MORE_GAPS = ("late", "notReported", "credentialsNotCompared")
 DEFAULT_LIMIT, MAX_LIMIT = 20, 500  # SideEffectsAgentReport.DEFAULT_LIMIT, SideEffectsService.MAX_LIMIT
 _REQUEST_ID = re.compile(r"[0-9a-f]{16}")
 # SideEffectsService.matches: the fields of a built row DTO a query is compared with, never ``detail``
@@ -97,41 +78,21 @@ def no_match_line(asked: str) -> str:
     return f'No row matched "{asked}": call get_side_effects without a query to list them.{clause}'
 
 
-def _count(holder: Mapping[str, int], *keys: str) -> int:
-    """A sum of the holder's counters; -1 when one is missing, which cannot say that nothing was left out."""
-    # ported: SideEffectsService.holderCount (:1211-1221)
-    counts = [holder.get(key, -1) for key in keys]
-    return -1 if min(counts) < 0 else sum(counts)
-
-
-def request_values(
-    holder: Mapping[str, int] | None,
-    on: bool,
-    unconfirmed: int,
-    sinks: Sequence[GroupStatus],
-    interrupted: bool,
-    sql_not_recorded: list[str] | None = None,
-) -> dict[str, Any]:
+def request_values(holder: Mapping[str, int] | None, on: bool, unconfirmed: int) -> dict[str, Any]:
     """How far request values were matched, for a reader that must tell "nothing reached a sink" from "not checked"."""
-    counters = holder or {}
-    skipped = _count(counters, *_SKIPPED)
-    off = sum(sink.reason is not None for sink in sinks)
-    unread = sum(sink.errors + sink.unread for sink in sinks)
-    if off:  # the calls it did not see are not counted anywhere
-        skipped = -1
-    if skipped >= 0:
-        skipped += unread + interrupted
-    gaps = {key: _count(counters, key) for key in (*_SKIPPED, *_MORE_GAPS)}
+    if holder is None:
+        return {**REQUEST_VALUES_UNKNOWN, "requestValueMatching": False, "unconfirmedSinkMatches": unconfirmed}
+    gaps = {reason: count for reason, count in holder.items() if count and reason not in MEASURES}
     return {
-        "requestValueMatching": on and holder is not None,
+        "requestValueMatching": on,
         "unconfirmedSinkMatches": unconfirmed,
-        "requestValuesHeld": _count(counters, "values"),
-        "requestValueChecksSkipped": skipped,
-        "requestValueChecks": _count(counters, "checks"),
-        "requestValueSqlChecks": _count(counters, "sqlChecks"),
-        "requestValuesTooShort": _count(counters, "valuesTooShort"),
-        "requestValueGaps": {**gaps, "sinksOff": off, "unread": unread, "interrupted": int(interrupted)},
-        "sqlNotRecorded": sql_not_recorded,
+        "requestsWithValues": holder["requests"],
+        "requestValuesHeld": holder["values"],
+        "requestValueChecksSkipped": -1 if "sinksOff" in gaps else sum(gaps.values()),  # the calls of a sink not seen
+        "requestValueChecks": holder["checks"],
+        "requestValueSqlChecks": holder["sqlChecks"],
+        "requestValuesTooShort": holder["valuesTooShort"],
+        "requestValueGaps": gaps,
     }
 
 
