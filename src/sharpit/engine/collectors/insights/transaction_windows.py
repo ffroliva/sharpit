@@ -10,6 +10,7 @@ from __future__ import annotations
 from bisect import bisect_left
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cached_property
 from operator import attrgetter, itemgetter
 
 from sharpit.engine.collectors.insights.requests import events_by_request
@@ -161,6 +162,10 @@ def _has_unwindowed_write(ordered: Sequence[Window], sql_events: Iterable[Mappin
     )
 
 
+_Placement = tuple[Window | None, Window | None]  # the innermost transaction, and the innermost physical one
+_OUTSIDE: _Placement = (None, None)
+
+
 class TransactionWindows:
     """The transactions of one request as monotonic intervals per thread."""
 
@@ -169,6 +174,7 @@ class TransactionWindows:
         events: Iterable[Mapping[str, object]],
         sql_events: Iterable[Mapping[str, object]] = (),
     ) -> None:
+        self._sql = tuple(sql_events)
         built: list[Window] = []
         placed = True
         for event in events:
@@ -181,10 +187,11 @@ class TransactionWindows:
                 continue
             built.append(Window(event=event, start_nanos=start_nanos, end_nanos=start_nanos + duration_nanos))
         self._ordered = sorted(built, key=attrgetter("start_nanos"))  # stable: at one start, in recorded order
-        if placed and (_has_unnested_overlap(self._ordered) or _has_unwindowed_write(self._ordered, sql_events)):
+        if placed and (_has_unnested_overlap(self._ordered) or _has_unwindowed_write(self._ordered, self._sql)):
             placed = False
         self._windows = tuple(built)
         self._by_event = {id(window.event): window for window in built}
+        self._numbers = {window: number for number, window in enumerate(built, start=1)}
         self._complete = placed
 
     @property
@@ -196,6 +203,10 @@ class TransactionWindows:
     def windows(self) -> tuple[Window, ...]:
         """The transactions of the request that have a monotonic interval, in recorded order."""
         return self._windows
+
+    def number(self, window: Window) -> int:
+        """The place of ``window`` in recorded order, from 1."""
+        return self._numbers[window]
 
     def first(self, thread: str | None = None) -> Window | None:
         """The outermost transaction of ``thread`` (or any thread when ``None``) that began first."""
@@ -243,25 +254,31 @@ class TransactionWindows:
 
     def innermost(self, statement: Mapping[str, object]) -> Window | None:
         """The innermost transaction containing ``statement``, or ``None`` when outside all of them."""
-        return self._innermost(statement, independent_only=False)
+        return self._placement(statement)[0]
 
     def committing(self, statement: Mapping[str, object]) -> Window | None:
         """The innermost physical transaction (not a savepoint) containing ``statement``, or ``None``."""
-        return self._innermost(statement, independent_only=True)
+        return self._placement(statement)[1]
 
-    def _innermost(self, statement: Mapping[str, object], *, independent_only: bool) -> Window | None:
-        completed = _int_value(statement.get("completedNanos"))
-        if completed is None or completed < 0:
-            return None
-        found: Window | None = None
-        for window in self._windows:
-            if (
-                (not independent_only or window.independent)
-                and window.contains(statement, completed)
-                and (found is None or window.span() < found.span())
-            ):
-                found = window
-        return found
+    @cached_property
+    def _placements(self) -> dict[int, _Placement]:
+        """The place of each statement of the request by its identity (``_sql`` keeps the statements alive)."""
+        return {id(stmt): self._shortest(around) for stmt, around in self.containing(self._sql)}
+
+    def _placement(self, statement: Mapping[str, object]) -> _Placement:
+        known = self._placements.get(id(statement))
+        if known is not None:
+            return known
+        return next((self._shortest(around) for _, around in self.containing((statement,))), _OUTSIDE)
+
+    def _shortest(self, around: Sequence[Window]) -> _Placement:
+        """The shortest of ``around`` and the shortest physical one; of equals, the one recorded first."""
+
+        def order(window: Window) -> tuple[int, int]:
+            return window.span(), self._numbers[window]
+
+        physical = [window for window in around if window.independent]
+        return min(around, key=order, default=None), min(physical, key=order, default=None)
 
 
 NO_TRANSACTIONS = TransactionWindows(())

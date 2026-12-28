@@ -137,10 +137,10 @@ def test_a_report_places_the_transactions_of_a_request_once(monkeypatch: pytest.
     ],
 )
 def test_the_work_of_a_kind_follows_the_events_of_a_request(kind: Any, statement: str, rolled_back: bool) -> None:
-    many = 2_000
+    many = 1_000
     transactions = [_tx(100 * i, 50, rolledBack=rolled_back) for i in range(1, many + 1)]
     snapshot = project(_journal([*transactions, *(_sql(statement, 100 * i + 20) for i in range(1, many + 1))]))
-    limit = 400 * many  # one pass over the transactions for each statement is 2,000 or more
+    limit = 1_500 * many  # 143 to 1,113 for each, at 250 as at 1,000; one pass more for each is 4,000 or more
 
     lines = lines_executed(lambda: kind.evaluate(snapshot), limit)
 

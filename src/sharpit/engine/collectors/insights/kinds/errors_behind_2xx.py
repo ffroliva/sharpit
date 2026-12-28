@@ -21,7 +21,7 @@ from sharpit.engine.collectors.insights.requests import Request, among, project_
 from sharpit.engine.collectors.insights.snapshot import Snapshot
 from sharpit.engine.collectors.insights.sql_readability import read_statement
 from sharpit.engine.collectors.insights.text import counted
-from sharpit.engine.collectors.insights.transaction_windows import TransactionWindows
+from sharpit.engine.collectors.insights.transaction_windows import TransactionWindows, Window
 
 KIND = "errors-behind-2xx"
 TITLE = "Errors behind 2xx responses"
@@ -105,13 +105,8 @@ def _executed_writes(request: Request) -> list[_Event]:
     ]
 
 
-def _has_placed_write(event: _Event, windows: TransactionWindows, writes: list[_Event]) -> bool:
-    if not windows.complete or not writes:
-        return False
-    tx_window = windows.of(event)
-    if tx_window is None:
-        return False
-    return any(windows.can_place(write) and windows.committing(write) is tx_window for write in writes)
+def _windows_that_wrote(windows: TransactionWindows, writes: list[_Event]) -> set[Window | None]:
+    return {windows.committing(write) for write in writes if windows.can_place(write)}
 
 
 def _error_log(event: _Event) -> str | None:
@@ -129,9 +124,10 @@ def _behind(request: Request, windows: TransactionWindows | None) -> dict[str, l
     found: dict[str, list[str]] = {}
     tx_events = request.children.get(TRANSACTION, ())
     if windows is not None:
-        writes = _executed_writes(request)
+        wrote = _windows_that_wrote(windows, _executed_writes(request))
         for event in tx_events:
-            if (item := _rolled_back_root(event)) is not None and _has_placed_write(event, windows, writes):
+            item, window = _rolled_back_root(event), windows.of(event)
+            if item is not None and window is not None and window in wrote:
                 found.setdefault(ROLLED_BACK, []).append(item)
     for source in (EXCEPTION_SOURCE, LOG, REST_CLIENT):
         for event in request.children.get(source, ()):
