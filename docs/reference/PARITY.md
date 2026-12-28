@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (383 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (384 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -1095,3 +1095,4 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (383 entries):
 | work-after-response | kind:work-after-response.time | adapted | The time after the response is the union of the recorded calls, statements and transactions, not the run time of the task; it is unknown when nothing recorded had a duration. |
 | work-after-response | kind:work-after-response.overlap | adapted | A commit counts when its transaction was the only recorded one open at a successful write, whichever thread wrote, since a session is used from several threads. When other transactions were open at each of its writes, the commit is counted as unknown. The event of a statement does not name its connection, so a write in autocommit mode, or on a connection whose transactions are not recorded, counts as a write of the transaction that was open then. A request that sampling left out is read for failures only. |
 | work-after-response | kind:work-after-response.tests | adapted | Three cases of WorkAfterResponseTests do not apply. earlySqlIsEvidenceOfATaskWhoseBodyContinuesAfterTheResponse and aResultPublicationTailCanFailAfterABodyCompletedBeforeTheResponse need the end of a task's body, which nothing records, so SQL before the response never counts. withTheAgentButWithoutPropagationItDoesNotApplyAndSaysWhy needs the agent. itReadsRestCallsAsWork is tested with an email and AI calls. |
+| secret-output | gate:secret-output | adapted | sharpit's own: BootUI has no check for a secret in an application's own output (requested in jdubois/boot-ui#1974); the gate looks for declared made-up values in the output pytest captured, so it needs no value shapes and gives no accidental match |

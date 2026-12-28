@@ -18,7 +18,7 @@ from pathlib import Path
 
 from sharpit.cli.commands import _build_root_parser
 from sharpit.cli.manifest import Manifest
-from sharpit.engine.testsession.gates import GATE_IDS
+from sharpit.engine.testsession.gates import GATE_IDS, SECRET_OUTPUT
 
 ROOT = Path(__file__).resolve().parents[2]
 DOCS_DIR = ROOT / "website" / "docs"
@@ -49,8 +49,10 @@ def test_tutorial_page_exists_and_in_nav() -> None:
 
 
 def test_tutorial_pytest_output_lists_every_runtime_gate() -> None:
+    gates = [gate for gate in GATE_IDS if gate != SECRET_OUTPUT]  # listed once a value is declared
     text = TUTORIAL_MD.read_text(encoding="utf-8")
-    assert f"sharpit checked: test-runtime gates ({', '.join(GATE_IDS)})" in text
+    assert f"sharpit checked: test-runtime gates ({', '.join(gates)})" in text
+    assert f"; {SECRET_OUTPUT}; routes and SQL" in text
 
 
 def test_all_sharpit_commands_in_tutorial_parse() -> None:

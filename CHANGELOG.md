@@ -16,6 +16,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
   Closing a session is not work. The `http` journal event has the new fields `responseEndedAt` and `callEndedAt`.
   The duration of a request, in that event and in HTTP Exchanges, now includes handing the last body part to the
   server.
+- `pytest --sharpit` can fail a test that writes a secret to its output. Declare made-up secrets in `sharpit_canaries`; the new `sharpit.secret-output` gate looks for them in the log records, stdout and stderr pytest captured during a test's setup, call and teardown. Off until a secret is declared (#488).
 - `SHARPIT_RUNTIME_JOURNAL_SAMPLING_ENABLED=true`, ported from BootUI, records only some of the requests while more than
   `SHARPIT_RUNTIME_JOURNAL_SAMPLING_THRESHOLD_PER_SECOND` (100) arrive in a second, down to about
   `SHARPIT_RUNTIME_JOURNAL_SAMPLING_TARGET_PER_SECOND` (50) and at least
