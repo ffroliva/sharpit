@@ -777,6 +777,8 @@ def _bad_exponent_cut(scan: _Pass) -> int:
 
 def _bracket_cut(scan: _Pass) -> int:
     source = scan.source
+    if "]]" not in source:  # the walk below stops at one alone
+        return -1
     literals = iter((start, end) for start, end, kind in scan.out.runs if kind == _LITERAL)
     literal = next(literals, None)
     openings: list[int] = []

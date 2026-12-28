@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from types import SimpleNamespace
+
 import pytest
 
 from sharpit.engine import sqltext
-from sharpit.engine.sqltext import Dialect, Kind, Range
+from sharpit.engine.sqltext import Dialect, Kind, Range, lexer, numbers
 from sharpit.engine.sqltext.lexer import _dollar_quote_end, _read, _two_way_bracket_end
 from sharpit.engine.sqltext.rules import MYSQL_84
 from sharpit.engine.sqltext.rules import MYSQL_84 as MYSQL_RULES
@@ -196,3 +199,25 @@ def test_a_swapped_lexer_reaches_the_facade_and_error_renderer(monkeypatch: pyte
     assert swapped.closers == 1
     assert swapped.two_ways >= 1
     assert swapped.scans >= 1
+
+
+class _Runs(list[tuple[int, int, str]]):
+    reads = 0
+
+    def __iter__(self) -> Iterator[tuple[int, int, str]]:
+        self.reads += 1
+        return super().__iter__()
+
+
+@pytest.mark.parametrize(("source", "reads"), [("SELECT a[1] FROM t", 0), ("SELECT [a]] FROM t", 1)])
+def test_only_a_text_with_a_doubled_bracket_is_walked_for_its_cut(source: str, reads: int) -> None:
+    runs = _Runs()
+    lexer._bracket_cut(SimpleNamespace(source=source, out=SimpleNamespace(runs=runs)))  # type: ignore[arg-type]
+    assert runs.reads == reads
+
+
+@pytest.mark.parametrize(("source", "reads"), [("SELECT a1, 2 FROM t", 0), ("SELECT a\u0661 FROM t", 1)])
+def test_only_a_text_with_a_character_beyond_ascii_is_walked_for_its_digits(source: str, reads: int) -> None:
+    runs = _Runs()
+    numbers._unicode_number_cut(source, runs)  # type: ignore[arg-type]
+    assert runs.reads == reads

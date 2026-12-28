@@ -463,6 +463,84 @@ def test_preexisting_count_walks_the_heap_a_fixed_number_of_times(monkeypatch: p
     assert _referrer_walks(monkeypatch, 50) <= 2
 
 
+def _calls(function: Callable[[], object]) -> int:
+    """How many calls, of Python and of C functions, ``function`` makes."""
+    made = 0
+
+    def count(_frame: object, event: str, _arg: object) -> None:
+        nonlocal made
+        made += event in ("call", "c_call")
+
+    sys.setprofile(count)
+    try:
+        function()
+    finally:
+        sys.setprofile(None)
+    return made
+
+
+def test_an_attach_makes_no_call_for_each_object_or_global(monkeypatch: pytest.MonkeyPatch):
+    """Two class checks for each heap object and a loop for each module global were a third of an installation."""
+    held = [[number] for number in range(20_000)]
+    many = types.ModuleType("many_globals")
+    vars(many).update({f"name_{number}": number for number in range(20_000)})
+    before = _calls(sqlite.early_aliases)
+    monkeypatch.setitem(sys.modules, "many_globals", many)
+    assert _calls(sqlite.early_aliases) - before < 5_000
+    with_list = _calls(sqlite._count_preexisting)
+    del held
+    gc.collect()
+    assert with_list - _calls(sqlite._count_preexisting) < 45_000  # ``type`` and ``issubclass`` for each object
+
+
+def test_a_scan_raises_no_audit_event_for_each_object_or_global():
+    """``id`` raises one per call, and a process with an audit hook pays for every one. The hook of this test cannot be
+    removed again, so it lives in a process of its own."""
+    code = (
+        "import gc, sys, types\n"
+        "from sharpit.engine.sources import sqlite\n"
+        "held = [[number] for number in range(20_000)]\n"
+        "many = types.ModuleType('many_globals')\n"
+        "vars(many).update({f'name_{number}': number for number in range(20_000)})\n"
+        "sys.modules['many_globals'] = many\n"
+        "events = []\n"
+        "sys.addaudithook(lambda event, _args: events.append(event))\n"
+        "scanned = sqlite._scan()\n"
+        "raised = len(events)\n"
+        "print(raised, scanned)\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=False)
+    assert done.returncode == 0, done.stderr
+    raised, _, scanned = done.stdout.strip().partition(" ")
+    assert scanned == "(0, False, [])"
+    assert int(raised) < 100
+
+
+def test_the_count_takes_every_untraced_class_and_no_traced_one():
+    """A subclass of a caller's class counts too, one with two such parents once; the source's own classes never do."""
+
+    class First(sqlite3.Connection):
+        pass
+
+    class Second(sqlite3.Connection):
+        pass
+
+    class Both(First, Second):
+        pass
+
+    class Traced(sqlite._TracedConnectionMixin, First):
+        pass
+
+    before = sqlite._count_preexisting()
+    kinds = (sqlite3.Connection, First, Second, Both, sqlite.TracedConnection, Traced)
+    conns = [REAL_CONNECT(":memory:", factory=kind) for kind in kinds]
+    try:
+        assert sqlite._count_preexisting() - before == 4
+    finally:
+        for conn in conns:
+            conn.close()
+
+
 def test_early_alias_detected(monkeypatch: pytest.MonkeyPatch):
     early = types.ModuleType("early_alias_module")
     early.connect = REAL_CONNECT  # type: ignore[attr-defined]  # what `from sqlite3 import connect` binds

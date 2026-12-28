@@ -3,6 +3,8 @@
 import ast
 import asyncio
 import builtins
+import contextlib
+import functools
 import gc
 import importlib.util
 import io
@@ -10,6 +12,7 @@ import json
 import linecache
 import logging
 import os
+import secrets
 import socket
 import sqlite3
 import sys
@@ -37,7 +40,7 @@ from sharpit.engine import sqla
 from sharpit.engine.appsource import SourceIndex
 from sharpit.engine.capture import transactions
 from sharpit.engine.sources import sqlite
-from sharpit.engine.sqltext.identity import load_key
+from sharpit.engine.sqltext.identity import KEY_BYTES, KEY_NAME, load_key
 
 pytest_plugins = ["pytester", "_shard"]  # _shard: SHARPIT_SHARD=i/n, the CI shards (tests/_shard.py)
 _REPO_STATE_SNAPSHOT: dict[str, tuple[int, int] | None] = {}
@@ -49,6 +52,25 @@ settings.register_profile("sharpit", derandomize=True, deadline=None, database=N
 settings.load_profile("sharpit")
 
 
+def _read_until_closed(self: Any, connection: socket.socket) -> str:
+    received = b""
+    while (byte := connection.recv(1)) != self.delim:
+        if not byte:
+            raise ConnectionError("the worker closed its connection")
+        received += byte
+    return received.decode()
+
+
+# The oldest pytest-rerunfailures the `lowest` jobs install (14.0) reads a closed connection for ever: every worker of a
+# run nested in a test left a thread at full load, and the tests after it took up to eight times as long. Later versions
+# read with `_sock_recv_bytes` and stop as this does.
+with contextlib.suppress(ImportError):
+    from pytest_rerunfailures import SocketDB
+
+    if not hasattr(SocketDB, "_sock_recv_bytes"):
+        SocketDB._sock_recv = _read_until_closed
+
+
 @pytest.fixture(autouse=True, scope="module")
 def _own_tracer_provider() -> Iterator[None]:
     with kept_tracer_provider():
@@ -56,11 +78,12 @@ def _own_tracer_provider() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def isolated_default_state_dir(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[None]:
+def isolated_default_state_dir(request: pytest.FixtureRequest) -> Iterator[None]:
     original_init = sharpit_settings.SharpitSettings.__init__
 
     def init(self: sharpit_settings.SharpitSettings, *args: Any, **kwargs: Any) -> None:
-        kwargs.setdefault("state_dir", str(tmp_path / "state"))
+        if "state_dir" not in kwargs:  # most tests build no settings, and a folder for each cost more than the test
+            kwargs["state_dir"] = str(request.getfixturevalue("tmp_path") / "state")
         original_init(self, *args, **kwargs)
 
     # its own MonkeyPatch, not the test's `monkeypatch` fixture: requesting that one here would set it up first and so
@@ -72,6 +95,14 @@ def isolated_default_state_dir(tmp_path: Path, request: pytest.FixtureRequest) -
     assert _snapshot(Path(__file__).parents[1] / ".sharpit") == _REPO_STATE_SNAPSHOT, (
         f"{request.node.nodeid} changed repo-root .sharpit state"
     )
+
+
+@pytest.fixture
+def pytester(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> pytest.Pytester:
+    """pytest's own, without hypothesis's plugin in the nested runs: its end-of-run summary imports all of hypothesis,
+    a quarter of a child's CPU time, and no nested test draws an example."""
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-p no:hypothesispytest")
+    return pytester
 
 
 @pytest.fixture
@@ -135,6 +166,8 @@ def sqlalchemy_imports_without_marker(source: str) -> list[str]:
 
     The no-sqlalchemy CI job runs ``-m "not needs_sqlalchemy"``: an unmarked module would fail at import there.
     """
+    if not any(name in source for name in _SQLALCHEMY_MODULES):  # most: each worker parsed every module it collects
+        return []
     tree = ast.parse(source)
     found: list[str] = []
     marked = False
@@ -323,6 +356,24 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     _REPO_STATE_SNAPSHOT.update(_snapshot(Path(__file__).parents[1] / ".sharpit"))
 
 
+def pytest_collection_finish(session: pytest.Session) -> None:
+    """Leave the collected tests and their modules out of every collection and heap walk of the run.
+
+    They live as long as the process, up to a million objects: each ``gc.collect()`` took 0.3 s, and so did each first
+    installation of a test, which looks for the connections that exist. A run that holds a timing file keeps the heap
+    its budgets were set with: a smaller one hides a cost that grows with the heap from a wall-clock budget, and halves
+    the base time of a paired one, which doubles the share of the same overhead.
+    """
+    from _shard import timing_files  # not at the top: pytest_plugins below registers it for assertion rewriting
+
+    root = Path(__file__).parents[1]
+    timing = {root / name for name in timing_files()}
+    if any(item.path in timing for item in session.items):
+        return
+    gc.collect()
+    gc.freeze()
+
+
 def _environ() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k != "PYTEST_CURRENT_TEST"}  # pytest rewrites it per phase
 
@@ -365,6 +416,9 @@ def _exempt_caller() -> bool:
     return False
 
 
+_source_path = functools.cache(os.path.realpath)  # of the same few hundred source files, once per guarded test before
+
+
 def _under(path: str, roots: list[str]) -> bool:
     for root in roots:
         try:
@@ -391,10 +445,12 @@ class SideEffectGuard:
         self.finished = False
         self.rebaseline()
 
-    def rebaseline(self) -> None:
+    def rebaseline(self, *, files: bool = True) -> None:
+        """Compare with the state from now on; ``files=False`` keeps the file baseline: its walk reads the checkout."""
         self.violations.clear()
-        self._cwd_snap = _snapshot(self.cwd)
-        self._state_snap = _snapshot(self.state_dir)
+        if files:
+            self._cwd_snap = _snapshot(self.cwd)
+            self._state_snap = _snapshot(self.state_dir)
         self._levels = _levels()
         self._environ = _environ()
         self._interpreter = _interpreter_state()
@@ -458,7 +514,7 @@ class SideEffectGuard:
         """Report every file opened under ``root`` (the app's source tree) until ``unwatch_sources``."""
         self._source_roots.append(os.path.realpath(root))
         # list() copies the keys in one step: other threads (FastAPI on a TestClient portal) write linecache meanwhile
-        for name in [n for n in list(linecache.cache) if _under(os.path.realpath(n), self._source_roots)]:
+        for name in [n for n in list(linecache.cache) if _under(_source_path(n), self._source_roots)]:
             del linecache.cache[name]  # a warm cache (FastAPI reads a host endpoint's source) would hide a later read
         if self._spies:
             return
@@ -534,10 +590,20 @@ def _no_sqlite3_patch_leak(request: pytest.FixtureRequest) -> Iterator[None]:
     )
 
 
+@pytest.fixture(scope="session")
+def _state_files(tmp_path_factory: pytest.TempPathFactory) -> dict[str, bytes]:
+    """What ``load_key`` leaves in a new folder, made once: its lock and atomic write are slow on Windows."""
+    made = tmp_path_factory.mktemp("sharpit-state-files")
+    assert load_key(made, create=True)
+    return {path.name: path.read_bytes() for path in made.iterdir()}
+
+
 @pytest.fixture
-def tmp_state_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+def tmp_state_dir(tmp_path_factory: pytest.TempPathFactory, _state_files: dict[str, bytes]) -> Path:
+    """A folder with a key of its own, so install() finds it and writes nothing, under the strict no_side_effects."""
     state_dir = tmp_path_factory.mktemp("sharpit-state")
-    load_key(state_dir, create=True)  # so install() finds it and writes nothing, under the strict no_side_effects
+    for name, content in (_state_files | {KEY_NAME: secrets.token_bytes(KEY_BYTES)}).items():
+        (state_dir / name).write_bytes(content)
     return state_dir
 
 

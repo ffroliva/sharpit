@@ -677,6 +677,18 @@ OWN_JOB_FILES = (  # each alone outweighs a shard ceiling (487, 386, 418 s): one
 )
 
 
+# One child for all four collections: four of them cost four starts of pytest.
+_COLLECT_PER_SHARD = """
+import os, sys
+import pytest
+
+for spec in sys.argv[1:]:
+    os.environ["SHARPIT_SHARD"] = spec.removeprefix("none")
+    print("shard", spec, flush=True)
+    pytest.main(["-p", "_shard", "--collect-only", "-q", "-p", "no:cacheprovider"])
+"""
+
+
 def test_the_heavy_masking_gates_have_one_job_and_no_shard_collects_them(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -689,15 +701,16 @@ def test_the_heavy_masking_gates_have_one_job_and_no_shard_collects_them(
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("def test_row(): pass" + chr(10), encoding="utf-8")
     pytester.makepyfile(test_other="def test_a(): pass")
-    for spec in ("1/3", "2/3", "3/3"):
-        monkeypatch.setenv("SHARPIT_SHARD", spec)
-        result = pytester.runpytest_subprocess("-p", "_shard", "--collect-only", "-q", "-p", "no:cacheprovider")
+    specs = ("1/3", "2/3", "3/3", "none")  # "none" leaves the variable empty, which is unset to _shard
+    result = pytester.run(sys.executable, "-c", _COLLECT_PER_SHARD, *specs)
+    starts = [result.outlines.index(f"shard {spec}") for spec in specs]
+    *sharded, whole = [result.outlines[start:end] for start, end in zip(starts, [*starts[1:], None], strict=True)]
+    for spec, lines in zip(specs[:-1], sharded, strict=True):
         for gate in OWN_JOB_FILES:
-            assert not [line for line in result.outlines if gate in line], f"shard {spec} collects {gate}"
-    monkeypatch.delenv("SHARPIT_SHARD")
-    result = pytester.runpytest_subprocess("-p", "_shard", "--collect-only", "-q", "-p", "no:cacheprovider")
+            assert not [line for line in lines if gate in line], f"shard {spec} collects {gate}"
+    assert sum(lines.count("test_other.py::test_a") for lines in sharded) == 1, "the shards collected nothing"
     for gate in OWN_JOB_FILES:
-        assert f"{gate}::test_row" in result.outlines
+        assert f"{gate}::test_row" in whole
 
 
 def test_sonar_needs_the_coverage_leg_not_the_coverage_job() -> None:

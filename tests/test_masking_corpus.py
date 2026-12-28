@@ -51,6 +51,7 @@ GITHUB_TOKEN = "ghp_a1B2c3D4e5F6g7H8i9J0k1L2"
 # fragments: an echoed probe is not a leak, a matched secret would be. The tail probe keeps non-hex letters: plain
 # "9f3c" also matched a CI runner's hex path by chance.
 PROBES = ("S3NT1NEL", "NEL9f3c")
+HARMLESS = r"C:\hostedtoolcache\windows\ab9f3cde"
 AUTH_TOKEN = "corpus-auth-token"  # distinct from the sentinel: it legitimately appears in Set-Cookie
 LOCAL = ("127.0.0.1", 50000)
 REMOTE = ("10.0.0.5", 50000)
@@ -181,19 +182,21 @@ class Recorder:
         return self("POST", f"{API}/mcp", json=body).json()
 
 
+def _no_probe_matches(call: Recorder, probe: str) -> None:
+    """Masking happens before filtering: no hit on a secret."""
+    for path in (f"{API}/config", f"{API}/beans", f"{API}/http-exchanges"):
+        page = call("GET", f"{path}?q={probe}").json()["page"]
+        assert page["matched"] == 0, (path, probe, page)
+
+
 def _sweep(call: Recorder, ctx: Any) -> None:
     # every GET route from the sub-app's own route table, with q probes
     for probe in ("", *PROBES):
         query = f"?q={probe}&limit=500" if probe else ""
         for path in get_paths():
             call("GET", path + query)
-        for path in (
-            f"{API}/config",
-            f"{API}/beans",
-            f"{API}/http-exchanges",
-        ):  # masking happens before filtering: no hit on a secret
-            page = call("GET", f"{path}?q={probe}").json()["page"] if probe else None
-            assert page is None or page["matched"] == 0, (path, probe, page)
+        if probe:
+            _no_probe_matches(call, probe)
     call("POST", f"{API}/auth/session")
     call("POST", f"{API}/health/check")
     call("GET", f"{API}/health")
@@ -521,8 +524,17 @@ def _write_binding_corpus_jsonl(
     )
 
 
+@pytest.fixture
+def harmless_hex_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    # a CI runner's paths and hashes are hex: one held "9f3c" by chance and failed the sweep on Windows (PR #40)
+    monkeypatch.setenv("HARMLESS_TOOL_DIR", HARMLESS)
+
+
 def test_sentinel_never_leaks(
-    corpus_app: tuple[FastAPI, Any], caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
+    harmless_hex_env: None,  # the whole sweep runs with it, so no other request matches it either
+    corpus_app: tuple[FastAPI, Any],
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
 ):
     app, ctx = corpus_app
     with TestClient(app, base_url="http://localhost", client=LOCAL, follow_redirects=False) as client:
@@ -1009,15 +1021,13 @@ def test_threads_and_pools_mask(tmp_path: Path, plant: Callable[[Path], str]):
     assert JWT not in text
 
 
-@pytest.fixture
-def harmless_hex_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    # a CI runner's paths and hashes are hex: one held "9f3c" by chance and failed the sweep on Windows (PR #40)
-    monkeypatch.setenv("HARMLESS_TOOL_DIR", r"C:\hostedtoolcache\windows\ab9f3cde")
-
-
 def test_a_harmless_value_that_shares_hex_with_the_sentinel_is_not_a_leak(
     harmless_hex_env: None, corpus_app: tuple[FastAPI, Any]
 ):
-    app, ctx = corpus_app
+    app, _ctx = corpus_app
     with TestClient(app, base_url="http://localhost", client=LOCAL, follow_redirects=False) as client:
-        _sweep(Recorder(client), ctx)
+        call = Recorder(client)
+        shown = {p["name"]: p["value"] for p in call("GET", f"{API}/config?q=HARMLESS&limit=500").json()["properties"]}
+        assert shown["HARMLESS_TOOL_DIR"] == HARMLESS  # it is there to be matched
+        for probe in PROBES:
+            _no_probe_matches(call, probe)

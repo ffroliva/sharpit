@@ -1250,6 +1250,7 @@ def test_side_effect_guard_is_compatible_with_sysmon_coverage(tmp_path: Path) ->
             "-n",
             "2",
             "--cov=src/sharpit",
+            "--cov-report=",  # the run is the check: a report parses every module of the package
             "tests/engine/test_import_boundary.py::test_sysmon_coverage_child_does_not_crash",
         ],
         capture_output=True,

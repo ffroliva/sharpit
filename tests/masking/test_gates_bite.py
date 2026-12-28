@@ -29,7 +29,7 @@ from typing import NamedTuple
 import pytest
 from tests.masking import mutant_worker, sql_corpus
 from tests.masking import test_statement_surfaces as gates
-from tests.masking.scratch_tree import compiled, restored, sources
+from tests.masking.scratch_tree import compiled, copied, forget_bytecode, restored, sources
 
 from sharpit.engine import sqltext
 from sharpit.engine.capture import sqlscan, sqltrace
@@ -265,9 +265,7 @@ MUTANTS: dict[str, Mutant] = {
 def _scratch_copy(tmp: Path) -> Path:
     """A copy of the ``sharpit`` package, without the built UI: the only tree a mutation is ever applied to."""
     package = Path(sqltrace.__file__).resolve().parents[2]
-    copy = tmp / "src" / "sharpit"
-    shutil.copytree(package, copy, ignore=shutil.ignore_patterns("__pycache__", "static"))
-    return copy
+    return copied(package, tmp / "src" / "sharpit")
 
 
 def _relative_module(mutant: Mutant) -> Path:
@@ -287,6 +285,7 @@ def _mutate(copy: Path, mutant: Mutant) -> Path:
     source = target.read_text(encoding="utf-8")
     assert source.count(mutant.anchor) == 1, f"anchor not found exactly once in {relative}: {mutant.anchor!r}"
     target.write_text(source.replace(mutant.anchor, mutant.replacement), encoding="utf-8")
+    forget_bytecode(target)
     return target
 
 
@@ -337,7 +336,11 @@ def test_each_mutant_runs_on_an_otherwise_pristine_tree(tmp_path: Path) -> None:
     copy = _scratch_copy(tmp_path)
     target = _mutate(copy, MUTANTS["array_space"]).relative_to(copy)
     expected = sources(package)
-    actual = {path.relative_to(copy): path.read_bytes() for path in copy.rglob("*") if path.is_file()}
+    actual = {
+        path.relative_to(copy): path.read_bytes()
+        for path in copy.rglob("*")
+        if path.is_file() and path.suffix != ".pyc"
+    }
     assert {path: contents for path, contents in actual.items() if path != target} == {
         path: contents for path, contents in expected.items() if path != target
     }
@@ -351,6 +354,8 @@ def test_the_mutated_module_is_never_loaded_from_cached_bytecode(
     target = _mutate(copy, mutant)
     module = ".".join(target.relative_to(copy).with_suffix("").parts)
     marker = mutant.replacement
+    bytecode = sorted(copy.rglob("*.pyc"))  # of the modules that stay as they are
+    assert not [path for path in bytecode if path.parent.parent / f"{path.name.partition('.')[0]}.py" == target]
     prefix = tmp_path / "pycache"
     monkeypatch.setenv("PYTHONPYCACHEPREFIX", str(prefix))
     env = _worker_env(copy.parent)
@@ -367,7 +372,7 @@ def test_the_mutated_module_is_never_loaded_from_cached_bytecode(
     loaded = json.loads(done.stdout.strip().splitlines()[-1])
     assert Path(loaded["file"]).resolve() == target.resolve(), "mutated module did not load from scratch source"
     assert loaded["marker"], "loaded source does not contain the mutation marker"
-    assert not list(copy.parent.rglob("*.pyc")), "bytecode was written under the scratch tree"
+    assert sorted(copy.rglob("*.pyc")) == bytecode, "bytecode was written under the scratch tree"
     assert loaded["prefix"] == str(prefix), "probe did not use the worker's pycache prefix"
     assert not list(prefix.rglob("*.pyc")), "bytecode was written under pycache prefix"
 

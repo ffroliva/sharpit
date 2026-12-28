@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tests.masking.a10.conftest import plant_fails
+from tests.masking.scratch_tree import plant_fails
 
 from sharpit.engine.capture.traces import SpanBuffer
 from sharpit.engine.masking import Exposure, Masker

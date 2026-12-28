@@ -224,7 +224,7 @@ def _imports_sqlalchemy(written: object) -> bool:
 def _unmarked_nested_sqlalchemy(path: Path) -> list[str]:
     """Tests that have pytester write a module importing SQLAlchemy at its top level, without ``needs_sqlalchemy``."""
     source = path.read_text(encoding="utf-8")
-    if needs_sqlalchemy_marker(source):
+    if "make" not in source or needs_sqlalchemy_marker(source):  # three of four files: parsing each took 8 s
         return []
     tree = ast.parse(source)
     strings = {k: v.value for k, v in _assigned(tree).items() if isinstance(v, ast.Constant) and type(v.value) is str}
