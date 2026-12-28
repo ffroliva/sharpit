@@ -130,7 +130,7 @@ test.describe('§10.6 vulnerabilities states', () => {
     await expect(panel(page)).toHaveAttribute('data-phase', 'results');
     await expect(page.locator('main')).toContainText(`1 of ${base.total} packages have 1 known vulnerability`);
     await expect(page.locator('main tbody tr', { hasText: ADVISORY })).toContainText('HIGH');
-    await expect(scanButton(page)).toHaveText('Scan again');
+    await expect(scanButton(page)).toHaveText('Scan again with OSV.dev');
   });
 
   test('busy: a 409 shows the server text and keeps the inventory', async ({ page }) => {
@@ -159,7 +159,7 @@ test.describe('§10.6 vulnerabilities states', () => {
     await expect(panel(page)).toHaveAttribute('data-phase', 'failed');
     await expect(page.getByRole('alert')).toContainText('Scan failed');
     await expect(page.getByRole('alert')).toContainText('OSV scan failed: connection refused');
-    await expect(scanButton(page)).toHaveText('Scan again');
+    await expect(scanButton(page)).toHaveText('Scan again with OSV.dev');
   });
 
   test('results, triaged, cleared', async ({ page }) => {

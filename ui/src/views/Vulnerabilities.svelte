@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import AdvisorPanel from '../components/AdvisorPanel.svelte';
-  import { del, errorText, get, post } from '../lib/api';
+  import { ApiError, del, errorText, get, post } from '../lib/api';
   import { scannedWhen, upgradeHint } from '../lib/format';
+  import { linkable } from '../lib/links';
   import { panelActionReason } from '../lib/panelState';
   import { dependencyRisk } from '../lib/score';
   import type { Dependency, DependencyLicenseEntry, Panel, Vulnerability, VulnReport } from '../lib/types';
@@ -10,9 +11,24 @@
   let { panel }: { panel: Panel } = $props();
 
   const actionReason = $derived(panelActionReason(panel));
-  const triageDisabled = $derived(panel.readOnly || !!actionReason);
 
   let report = $state<VulnReport | null>(null);
+  /** The last result, kept while the report is a failed scan: the server keeps the failed scan only. */
+  let previous = $state<VulnReport | null>(null);
+  const shown = $derived(report?.scan.status === 'ERROR' && previous ? previous : report);
+  const triageReason = $derived(
+    actionReason ?? (shown !== report ? 'The server keeps the failed scan only. Scan again to triage.' : null));
+  const triageDisabled = $derived(panel.readOnly || !!triageReason);
+  /** The last request for a scan got no report, so the panel shows that error instead of the server's message. */
+  let requestFailed = $state(false);
+  let elapsed = $state(0);
+  let clock: ReturnType<typeof setInterval> | undefined;
+  onDestroy(() => clearInterval(clock));
+
+  const scanner = $derived(report?.scan.scanner || 'the configured scanner');
+  const scannerShort = $derived(scanner === 'OSV.dev' ? 'OSV' : scanner);
+  // Dependency-Track reads a project and gets no package list; when it does, the server's own message says so.
+  const receivesPackages = $derived(scanner !== 'OWASP Dependency-Track');
   let loadError = $state<string | null>(null);
   let licenseFilter = $state('ALL');
   let triageEditor = $state<{ key: string; row: string; state: string; justification: string; error: string | null } | null>(null);
@@ -39,7 +55,7 @@
     if (!entries.length || dep.license?.incomplete) categories.add('OTHER_UNKNOWN');
     return categories;
   };
-  const visibleDependencies = $derived((report?.dependencies ?? []).filter((dep) => {
+  const visibleDependencies = $derived((shown?.dependencies ?? []).filter((dep) => {
     const query = search.trim().toLowerCase();
     const matchesSearch = !query || [dep.packageName, dep.version,
       ...licenseEntries(dep).flatMap((entry) => [entry.value, entry.spdxId, licenseCategory(entry.category)]),
@@ -55,9 +71,9 @@
       ...raw,
       scan: {
         ...scan,
-        scanner: typeof scan.scanner === 'string' ? scan.scanner : 'Unknown',
+        scanner: typeof scan.scanner === 'string' ? scan.scanner.trim() : '',
         status,
-        message: typeof scan.message === 'string' ? scan.message : 'Scan status is unavailable.',
+        message: typeof scan.message === 'string' ? scan.message.trim() : '',
         scannedAt: typeof scan.scannedAt === 'number' ? scan.scannedAt : null,
         packagesScanned: typeof scan.packagesScanned === 'number' ? scan.packagesScanned : null,
         packagesSkipped: typeof scan.packagesSkipped === 'number' ? scan.packagesSkipped : null,
@@ -75,6 +91,7 @@
     } as VulnReport;
   }
 
+  const NO_MESSAGE = 'Scan status is unavailable.';
   const SEVERITY = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'UNKNOWN', 'NONE'];
   const rank = (severity: string) => (SEVERITY.indexOf(severity) + 7) % 7; // unknown words sort last
   const compareText = (left: unknown, right: unknown) => {
@@ -90,26 +107,30 @@
   };
   // worst first, so the finding to fix next is at the top
   const findings = $derived(
-    (report?.dependencies ?? [])
+    (shown?.dependencies ?? [])
       .flatMap((dep) => (Array.isArray(dep?.vulnerabilities) ? dep.vulnerabilities : []).filter(Boolean).map((v) => ({ dep, v })))
       .sort((a, b) => Number(a.v.dismissed) - Number(b.v.dismissed) || rank(a.v.severity) - rank(b.v.severity) || compareText(a.v.id, b.v.id)),
   );
-  const active = $derived(typeof report?.scan?.vulnerabilitiesFound === 'number' ? report.scan.vulnerabilitiesFound : null);
+  const active = $derived(typeof shown?.scan?.vulnerabilitiesFound === 'number' ? shown.scan.vulnerabilitiesFound : null);
   const unassessedCount = (dep: Dependency) => dep.assessment?.unassessedAdvisoryCount ?? 0;
   const fixedVersions = (v: Vulnerability) => Array.isArray(v?.fixedVersions) ? v.fixedVersions : [];
   const hasFixedVersionEvidence = (v: Vulnerability) => Array.isArray(v?.fixedVersions);
   const hasFindingIdentity = (dep: Dependency, v: Vulnerability) =>
     typeof dep?.packageName === 'string' && !!dep.packageName && typeof v?.id === 'string' && !!v.id;
   const totalUnassessedCandidates = $derived(
-    (report?.dependencies ?? []).reduce((sum, dep) => sum + unassessedCount(dep), 0),
+    (shown?.dependencies ?? []).reduce((sum, dep) => sum + unassessedCount(dep), 0),
   );
+  const limitations = $derived(
+    Array.isArray(shown?.evidence?.limitations) ? shown.evidence.limitations.filter((item) => typeof item === 'string' && item.trim()) : []);
+  /** The scan covered everything it was given; without this nothing on the page may read as clean. */
+  const evidenceComplete = $derived(
+    shown?.scan.status === 'SCANNED' && shown.scan.packagesSkipped === 0 && shown.evidence?.coverageComplete === true &&
+      Array.isArray(shown.evidence.limitations) && shown.evidence.limitations.length === 0 && shown.coverage?.status === 'COMPLETE');
   const assessmentComplete = $derived(
-    report?.scan?.status === 'SCANNED' && report.scan.packagesSkipped === 0 && typeof report.scan.packagesScanned === 'number' &&
-      report.scan.vulnerabilitiesFound === 0 && typeof report.total === 'number' && typeof report.vulnerable === 'number' &&
-      report.evidence?.usable === true && report.evidence.coverageComplete === true && Array.isArray(report.evidence.limitations) &&
-      report.evidence.limitations.length === 0 && report.coverage?.status === 'COMPLETE' && Array.isArray(report.dependencies) &&
-      report.total === report.dependencies.length && report.severityCounts.length > 0 &&
-      report.dependencies.every((dep) => typeof dep.vulnerabilityCount === 'number' && typeof dep.highestSeverity === 'string' &&
+    evidenceComplete && !!shown && typeof shown.scan.packagesScanned === 'number' &&
+      shown.scan.vulnerabilitiesFound === 0 && typeof shown.total === 'number' && typeof shown.vulnerable === 'number' &&
+      shown.evidence?.usable === true && shown.total === shown.dependencies.length && shown.severityCounts.length > 0 &&
+      shown.dependencies.every((dep) => typeof dep.vulnerabilityCount === 'number' && typeof dep.highestSeverity === 'string' &&
         Array.isArray(dep.vulnerabilities) && dep.vulnerabilities.every((v) => typeof v?.id === 'string' && !!v.id &&
           typeof v.severity === 'string' && typeof v.dismissed === 'boolean') &&
         dep.assessment?.queryComplete === true && dep.assessment?.detailAssessmentComplete === true &&
@@ -128,6 +149,13 @@
       CONFIRMED: 'Confirmed', DISMISSED: 'Dismissed',
     }[state] ?? state);
   };
+  /** osv.dev knows the ids of OSV.dev only; every other scanner sends the address of its advisory. */
+  const advisoryUrl = (v: Vulnerability) =>
+    scanner === 'OSV.dev' ? `https://osv.dev/vulnerability/${encodeURIComponent(v.id)}`
+      : (Array.isArray(v.references) ? v.references : []).find((url) => typeof url === 'string' && linkable(url));
+  const nothingOpen = (dep: Dependency) =>
+    evidenceComplete ? (dep.vulnerabilities.length ? 'No open vulnerabilities' : 'None found in the assessed evidence')
+      : `${dep.vulnerabilities.length ? 'None open' : 'None reported'}; evidence incomplete`;
   const unassessedIds = (dep: Dependency) => dep.assessment?.unassessedAdvisoryIds ?? [];
   const licenseSourceDetail = (source: string) => ({
     'License-Expression': 'Declared in installed distribution metadata under License-Expression.',
@@ -135,9 +163,36 @@
     'License ::': 'Declared in installed distribution metadata under a License :: classifier.',
   }[source] ?? 'Further source details are unavailable.');
 
+  const isResult = (value: VulnReport | null) => !!value && value.scan.scannedAt !== null && value.scan.status !== 'ERROR';
+
+  function setReport(value: unknown) {
+    const next = normalizeReport(value);
+    if (isResult(report)) previous = report;
+    if (next.scan.status !== 'ERROR' || previous?.scan.scanner !== next.scan.scanner) previous = null;
+    report = next;
+  }
+
+  async function scan() {
+    const started = Date.now();
+    elapsed = 0;
+    announcement = '';
+    requestFailed = false;
+    clearInterval(clock);
+    clock = setInterval(() => (elapsed = Math.floor((Date.now() - started) / 1000)), 1000);
+    try {
+      setReport(await post<unknown>('vulnerabilities/scan'));
+      if (report?.scan.status !== 'ERROR') announcement = report?.scan.message ?? ''; // a failure is an alert already
+    } catch (e) {
+      requestFailed = !(e instanceof ApiError && e.status === 409); // busy: the panel keeps showing the report
+      throw e;
+    } finally {
+      clearInterval(clock);
+    }
+  }
+
   async function load() {
     try {
-      report = normalizeReport(await get<unknown>('vulnerabilities'));
+      setReport(await get<unknown>('vulnerabilities'));
       loadError = null;
     } catch (e) {
       loadError = errorText(e);
@@ -190,7 +245,7 @@
       } else {
         await del('vulnerabilities/triage', undefined, { key: editor.key });
       }
-      report = normalizeReport(await get<unknown>('vulnerabilities'));
+      setReport(await get<unknown>('vulnerabilities'));
       announcement = method === 'DELETE' ? 'Triage cleared; the finding is active.' : 'Triage saved.';
       triageSaving = false; // the trigger is disabled while saving, and a disabled button cannot take focus back
       await closeTriage();
@@ -211,15 +266,16 @@
   {loadError}
   vulnerabilities
   onretry={load}
-  scanDisabledReason={report && !report.scanningEnabled ? report.scan.message : null}
-  scanLabel={(phase) => (phase === 'scanning' ? 'Scanning…' : phase === 'results' || phase === 'failed' ? 'Scan again' : 'Scan with OSV.dev')}
-  onScan={async () => void (report = normalizeReport(await post<unknown>('vulnerabilities/scan')))}
+  scanDisabledReason={report && !report.scanningEnabled ? report.scan.message || NO_MESSAGE : null}
+  scanReady={!!report?.scan.message}
+  scanLabel={(phase) => (phase === 'scanning' ? 'Scanning…' : `${phase === 'results' || phase === 'failed' ? 'Scan again' : 'Scan'} with ${scanner}`)}
+  onScan={scan}
 >
   {#snippet status(phase)}
     {#if phase === 'scanning'}
-      Scanning {report?.total ?? ''} packages with OSV.dev…
+      Scanning {report?.total ?? ''} packages with {scanner}…
     {:else if phase === 'results' && report}
-      {report.scan.packagesScanned} packages scanned {scannedWhen(report.scan.scannedAt!)}
+      {report.scan.packagesScanned} packages scanned with {scanner} {scannedWhen(report.scan.scannedAt!)}
     {:else if report}
       {report.total} packages
     {/if}
@@ -228,150 +284,169 @@
     {#if phase === 'never-scanned' || phase === 'scanning'}
       <div class="empty">
         <p class="lead">{phase === 'scanning' ? 'Scanning…' : 'Not scanned yet'}</p>
-        <p class="muted">
-          {#if phase === 'scanning'}
-            Sending the names and versions of {report?.total} packages to OSV.dev…
-          {:else}
-            Scanning sends the names and versions of the {report?.total} installed packages to OSV.dev. Nothing leaves this
-            machine until you press Scan.
+        {#if phase === 'scanning'}
+          {#if receivesPackages}<p class="muted">Sending the names and versions of {report?.total} packages to {scanner}…</p>{/if}
+          <p class="muted" role="timer">Running for {elapsed} s.</p>
+        {:else}
+          {#if report?.scanningEnabled || actionReason}<p>{report?.scan.message || NO_MESSAGE}</p>{/if}
+          {#if report?.scanningEnabled}
+            <p class="muted">
+              {#if receivesPackages}Scanning sends the names and versions of the {report.total} installed packages to {scanner}.{/if}
+              Nothing leaves this machine until you press Scan.
+            </p>
           {/if}
-        </p>
+        {/if}
       </div>
       {@render inventory()}
     {:else if phase === 'failed'}
-      <p class="notice muted">Check the network connection to api.osv.dev, then scan again.</p>
-      {@render inventory()}
-    {:else if phase === 'results' && report}
-      <section class="block summary">
-        <p>
-          {#if active === 0 && totalUnassessedCandidates === 0 && assessmentComplete}
-            <span class="ok">No known vulnerabilities</span> in {report.scan.packagesScanned} packages.
-          {:else if active === 0 || active === null}
-            <span class="warn">Assessment incomplete</span> in {report.scan.packagesScanned} packages.
-          {:else}
-            <strong>{report.vulnerable}</strong> of {report.total} packages have {active} known
-            {active === 1 ? 'vulnerability' : 'vulnerabilities'}.
-          {/if}
-        </p>
-        {#if totalUnassessedCandidates > 0}
-          <p class="muted sm">
-            Unassessed candidates: {totalUnassessedCandidates}. Query-returned advisory associations without assessed
-            details. Not included in vulnerability counts.
-          </p>
-        {/if}
-        {#if report.scan.packagesSkipped > 0}
-          <p class="warn">{report.scan.packagesSkipped} packages were not scanned (package limit reached).</p>
-        {/if}
-        {#if report.scan.status === 'PARTIAL'}<p class="warn">{report.scan.message}</p>{/if}
-      </section>
-      <details class="vex-help"><summary>What is VEX?</summary><p>VEX (Vulnerability Exploitability eXchange) describes whether a known vulnerability affects a product and why.</p></details>
-      {#if findings.length > 0}
-        <table>
-          <thead>
-            <tr><th>Package</th><th>Advisory</th><th>Severity</th><th>Fix</th><th><span class="visually-hidden">Triage</span></th></tr>
-          </thead>
-          <tbody>
-            {#each findings as { dep, v } (triageRow(dep, v))}
-              {@const label = triageLabel(v)}
-              {@const row = triageRow(dep, v)}
-              {@const open = triageEditor?.row === row}
-              <tr class:dismissed={v.dismissed}>
-                <td class="mono">{dep.packageName || 'Unknown package'} {dep.version || 'Unknown version'}</td>
-                <td>
-                  {#if typeof v.id === 'string' && v.id}<a class="mono" href="https://osv.dev/vulnerability/{encodeURIComponent(v.id)}" target="_blank" rel="noreferrer">{v.id}</a>
-                  {:else}<span class="muted">Advisory ID unavailable</span>{/if}
-                  {#if Array.isArray(v.aliases) && v.aliases.length}<span class="mono muted sm"> {v.aliases.join(', ')}</span>{/if}
-                  {#if v.summary}<span class="line muted">{v.summary}</span>{/if}
-                </td>
-                <td>
-                  <span class={v.dismissed ? 'muted' : tone(v.severity)} title={cvssTooltip(v)}>
-                    {v.severity}
-                    {#if typeof v.score === 'number' && Number.isFinite(v.score)}
-                      <span class="muted"> · {v.score.toFixed(1)}</span>
-                      {#if v.cvssVersion}<span class="tag muted"> · CVSS v{v.cvssVersion}</span>{/if}
-                    {/if}
-                  </span>
-                </td>
-                <td>
-                  {#if upgradeHint(dep.packageName, fixedVersions(v))}
-                    <code class="hint">{upgradeHint(dep.packageName, fixedVersions(v))}</code>
-                  {:else if !hasFixedVersionEvidence(v)}<span class="muted">Fix information unavailable</span>
-                  {:else if fixedVersions(v).length > 0}<span class="muted">No fix listed above your version</span>
-                  {:else}<span class="muted">No fixed version yet</span>{/if}
-                </td>
-                <td class="num">
-                  {#if label}<span class="tag {v.triage?.state === 'CONFIRMED' ? 'danger' : 'muted'}">{label}</span>{/if}
-                  <button
-                    type="button"
-                    aria-label="{label ? 'Edit triage' : 'Triage'} {v.id || 'advisory'} in {dep.packageName || 'unknown package'}"
-                    aria-expanded={open}
-                    aria-controls={open ? `triage-${encodeURIComponent(row)}` : undefined}
-                    disabled={triageSaving || triageDisabled || !hasFindingIdentity(dep, v)}
-                    title={actionReason ?? undefined}
-                    onclick={(event) => void openTriage(dep, v, event)}
-                  >{label ? 'Edit triage' : 'Triage'}</button>
-                </td>
-              </tr>
-              {#if open && triageEditor}
-                <tr>
-                  <td colspan="5">
-                    <form id="triage-{encodeURIComponent(row)}" aria-label="Vulnerability triage" onsubmit={(event) => { event.preventDefault(); void mutateTriage('POST'); }}>
-                      {#if triageEditor.error}<p role="alert">{triageEditor.error}. Your draft is unchanged; try again.</p>{/if}
-                      <label>Decision
-                        <select required value={triageEditor.state} disabled={triageSaving || triageDisabled} onchange={(event) => { if (triageEditor) triageEditor.state = event.currentTarget.value; }}>
-                          <option value="" disabled>Choose a decision</option>
-                          <option value="NOT_AFFECTED">Not affected</option>
-                          <option value="FALSE_POSITIVE">False positive</option>
-                          <option value="ACCEPTED_RISK">Accepted risk</option>
-                          <option value="CONFIRMED">Confirmed</option>
-                        </select>
-                      </label>
-                      {#if triageEditor.state === 'NOT_AFFECTED'}
-                        <label>VEX justification
-                          <select required value={triageEditor.justification} disabled={triageSaving || triageDisabled} onchange={(event) => { if (triageEditor) triageEditor.justification = event.currentTarget.value; }}>
-                            <option value="" disabled>Choose a justification</option>
-                            <option value="code_not_present">Code not present (code_not_present)</option>
-                            <option value="code_not_reachable">Code not reachable (code_not_reachable)</option>
-                            <option value="requires_configuration">Requires configuration (requires_configuration)</option>
-                            <option value="requires_dependency">Requires dependency (requires_dependency)</option>
-                            <option value="requires_environment">Requires environment (requires_environment)</option>
-                            <option value="protected_by_compiler">Protected by compiler (protected_by_compiler)</option>
-                            <option value="protected_at_runtime">Protected at runtime (protected_at_runtime)</option>
-                            <option value="protected_at_perimeter">Protected at perimeter (protected_at_perimeter)</option>
-                            <option value="protected_by_mitigating_control">Protected by mitigating control (protected_by_mitigating_control)</option>
-                          </select>
-                        </label>
-                        <details><summary>What is VEX?</summary><p>VEX (Vulnerability Exploitability eXchange) describes whether a known vulnerability affects a product and why.</p></details>
-                      {/if}
-                      <button type="submit" disabled={triageSaving || triageDisabled || !triageEditor.state || (triageEditor.state === 'NOT_AFFECTED' && !triageEditor.justification)}>Save decision</button>
-                      {#if label}<button type="button" disabled={triageSaving || triageDisabled} onclick={() => void mutateTriage('DELETE')}>Clear triage</button>{/if}
-                      <button type="button" disabled={triageSaving} onclick={() => void closeTriage()}>Cancel</button>
-                    </form>
-                  </td>
-                </tr>
-              {/if}
-            {/each}
-          </tbody>
-        </table>
+      {#if isResult(shown)}
+        <h2>Previous result, scanned {scannedWhen(shown!.scan.scannedAt!)}</h2>
+        {@render result(shown!)}
+      {:else}
+        {#if requestFailed || !report?.scan.message}<p class="notice">{report?.scan.message || NO_MESSAGE}</p>{/if}
+        {@render inventory()}
       {/if}
-      <section class="block"><h2>Scanned packages</h2></section>
-      {@render inventory(true)}
+    {:else if phase === 'results' && report}
+      {@render result(report)}
     {/if}
   {/snippet}
 </AdvisorPanel>
 
 <p class="visually-hidden" role="status" aria-live="polite">{announcement}</p>
 
+{#snippet result(report: VulnReport)}
+  <section class="block summary">
+    <p>
+      {#if active === 0 && totalUnassessedCandidates === 0 && assessmentComplete}
+        <span class="ok">No known vulnerabilities</span> in {report.scan.packagesScanned} packages.
+      {:else if active === 0 || active === null}
+        <span class="warn">Assessment incomplete</span> in {report.scan.packagesScanned} packages.
+      {:else}
+        <strong>{report.vulnerable}</strong> of {report.total} packages have {active} known
+        {active === 1 ? 'vulnerability' : 'vulnerabilities'}.
+        {#if !evidenceComplete}<span class="warn">Assessment incomplete</span>: there can be more.{/if}
+      {/if}
+    </p>
+    <p>{report.scan.message || NO_MESSAGE}</p>
+    {#if limitations.length > 0}
+      <ul class="warn" aria-label="Limitations of this result">{#each limitations as limitation}<li>{limitation}</li>{/each}</ul>
+    {/if}
+    {#if totalUnassessedCandidates > 0}
+      <p class="muted sm">
+        Unassessed candidates: {totalUnassessedCandidates}. Query-returned advisory associations without assessed
+        details. Not included in vulnerability counts.
+      </p>
+    {/if}
+    {#if report.scan.packagesSkipped > 0}
+      <p class="warn">{report.scan.packagesSkipped} packages were not scanned (package limit reached).</p>
+    {/if}
+  </section>
+  <details class="vex-help"><summary>What is VEX?</summary><p>VEX (Vulnerability Exploitability eXchange) describes whether a known vulnerability affects a product and why.</p></details>
+  {#if findings.length > 0}
+    <table>
+      <thead>
+        <tr><th>Package</th><th>Advisory</th><th>Severity</th><th>Fix</th><th><span class="visually-hidden">Triage</span></th></tr>
+      </thead>
+      <tbody>
+        {#each findings as { dep, v } (triageRow(dep, v))}
+          {@const label = triageLabel(v)}
+          {@const row = triageRow(dep, v)}
+          {@const open = triageEditor?.row === row}
+          {@const url = v.id ? advisoryUrl(v) : undefined}
+          <tr class:dismissed={v.dismissed}>
+            <td class="mono">{dep.packageName || 'Unknown package'} {dep.version || 'Unknown version'}</td>
+            <td>
+              {#if url}<a class="mono" href={url} target="_blank" rel="noreferrer">{v.id}</a>
+              {:else if v.id}<span class="mono">{v.id}</span>
+              {:else}<span class="muted">Advisory ID unavailable</span>{/if}
+              {#if Array.isArray(v.aliases) && v.aliases.length}<span class="mono muted sm"> {v.aliases.join(', ')}</span>{/if}
+              {#if v.summary}<span class="line muted">{v.summary}</span>{/if}
+            </td>
+            <td>
+              <span class={v.dismissed ? 'muted' : tone(v.severity)} title={cvssTooltip(v)}>
+                {v.severity}
+                {#if typeof v.score === 'number' && Number.isFinite(v.score)}
+                  <span class="muted"> · {v.score.toFixed(1)}</span>
+                  {#if v.cvssVersion}<span class="tag muted"> · CVSS v{v.cvssVersion}</span>{/if}
+                {/if}
+              </span>
+            </td>
+            <td>
+              {#if upgradeHint(dep.packageName, fixedVersions(v))}
+                <code class="hint">{upgradeHint(dep.packageName, fixedVersions(v))}</code>
+              {:else if !hasFixedVersionEvidence(v)}<span class="muted">Fix information unavailable</span>
+              {:else if fixedVersions(v).length > 0}<span class="muted">No fix listed above your version</span>
+              {:else}<span class="muted">No fixed version reported by {scannerShort}</span>{/if}
+            </td>
+            <td class="num">
+              {#if label}<span class="tag {v.triage?.state === 'CONFIRMED' ? 'danger' : 'muted'}">{label}</span>{/if}
+              <button
+                type="button"
+                aria-label="{label ? 'Edit triage' : 'Triage'} {v.id || 'advisory'} in {dep.packageName || 'unknown package'}"
+                aria-expanded={open}
+                aria-controls={open ? `triage-${encodeURIComponent(row)}` : undefined}
+                disabled={triageSaving || triageDisabled || !hasFindingIdentity(dep, v)}
+                title={triageReason ?? undefined}
+                onclick={(event) => void openTriage(dep, v, event)}
+              >{label ? 'Edit triage' : 'Triage'}</button>
+            </td>
+          </tr>
+          {#if open && triageEditor}
+            <tr>
+              <td colspan="5">
+                <form id="triage-{encodeURIComponent(row)}" aria-label="Vulnerability triage" onsubmit={(event) => { event.preventDefault(); void mutateTriage('POST'); }}>
+                  {#if triageEditor.error}<p role="alert">{triageEditor.error}. Your draft is unchanged; try again.</p>{/if}
+                  <label>Decision
+                    <select required value={triageEditor.state} disabled={triageSaving || triageDisabled} onchange={(event) => { if (triageEditor) triageEditor.state = event.currentTarget.value; }}>
+                      <option value="" disabled>Choose a decision</option>
+                      <option value="NOT_AFFECTED">Not affected</option>
+                      <option value="FALSE_POSITIVE">False positive</option>
+                      <option value="ACCEPTED_RISK">Accepted risk</option>
+                      <option value="CONFIRMED">Confirmed</option>
+                    </select>
+                  </label>
+                  {#if triageEditor.state === 'NOT_AFFECTED'}
+                    <label>VEX justification
+                      <select required value={triageEditor.justification} disabled={triageSaving || triageDisabled} onchange={(event) => { if (triageEditor) triageEditor.justification = event.currentTarget.value; }}>
+                        <option value="" disabled>Choose a justification</option>
+                        <option value="code_not_present">Code not present (code_not_present)</option>
+                        <option value="code_not_reachable">Code not reachable (code_not_reachable)</option>
+                        <option value="requires_configuration">Requires configuration (requires_configuration)</option>
+                        <option value="requires_dependency">Requires dependency (requires_dependency)</option>
+                        <option value="requires_environment">Requires environment (requires_environment)</option>
+                        <option value="protected_by_compiler">Protected by compiler (protected_by_compiler)</option>
+                        <option value="protected_at_runtime">Protected at runtime (protected_at_runtime)</option>
+                        <option value="protected_at_perimeter">Protected at perimeter (protected_at_perimeter)</option>
+                        <option value="protected_by_mitigating_control">Protected by mitigating control (protected_by_mitigating_control)</option>
+                      </select>
+                    </label>
+                    <details><summary>What is VEX?</summary><p>VEX (Vulnerability Exploitability eXchange) describes whether a known vulnerability affects a product and why.</p></details>
+                  {/if}
+                  <button type="submit" disabled={triageSaving || triageDisabled || !triageEditor.state || (triageEditor.state === 'NOT_AFFECTED' && !triageEditor.justification)}>Save decision</button>
+                  {#if label}<button type="button" disabled={triageSaving || triageDisabled} onclick={() => void mutateTriage('DELETE')}>Clear triage</button>{/if}
+                  <button type="button" disabled={triageSaving} onclick={() => void closeTriage()}>Cancel</button>
+                </form>
+              </td>
+            </tr>
+          {/if}
+        {/each}
+      </tbody>
+    </table>
+  {/if}
+  <section class="block"><h2>Scanned packages</h2></section>
+  {@render inventory(true)}
+{/snippet}
+
 {#snippet inventory(scanned = false)}
-  {#if report && Array.isArray(report.dependencies) && report.dependencies.length > 0}
+  {#if shown && shown.dependencies.length > 0}
     <section class="block">
       <h2>Licence evidence</h2>
       <p class="muted sm">Categories are informational, not legal advice. Evidence comes from installed distribution metadata and may be incomplete. Dependencies with multiple or incomplete entries can appear in more than one category. Other / unknown includes unrecognized licences and missing or unreadable installed distribution metadata.</p>
-      <dl>{#each licenseCategories as category}<div><dt>{category.label}</dt><dd>{(report.dependencies.filter((dep) => dependencyLicenseCategories(dep).has(category.value))).length}</dd></div>{/each}</dl>
+      <dl>{#each licenseCategories as category}<div><dt>{category.label}</dt><dd>{(shown.dependencies.filter((dep) => dependencyLicenseCategories(dep).has(category.value))).length}</dd></div>{/each}</dl>
     </section>
     <p><strong>Triage storage.</strong> Saved decisions are stored in the CycloneDX 1.6 VEX file <code>sharpit-vex.cdx.json</code> by default. Set <code>SHARPIT_VULNERABILITIES_VEX_FILE</code> to choose another path; commit the file to share these decisions.</p>
     <label>Filter runtime dependencies <input aria-label="Filter runtime dependencies" bind:value={search} /></label>
-    <p class="muted sm">{visibleDependencies.length} of {report.total} dependencies</p>
+    <p class="muted sm">{visibleDependencies.length} of {shown.total} dependencies</p>
     <label>Filter by licence category
       <select aria-label="Filter by licence category" value={licenseFilter} onchange={(event) => (licenseFilter = event.currentTarget.value)}>
         <option value="ALL">Any licence category</option>
@@ -392,7 +467,7 @@
               {#if dep.license?.incomplete}<div class="muted sm">Evidence incomplete</div>{/if}
             </td>
             {#if scanned}
-              {@const risk = dependencyRisk(dep, report.scan.status)}
+              {@const risk = dependencyRisk(dep, shown.scan.status)}
               {@const candidates = unassessedIds(dep)}
               {@const candidateCount = unassessedCount(dep)}
               <td class={open ? tone(dep.highestSeverity) : 'muted'}>
@@ -401,7 +476,7 @@
                 {:else if risk === 'Not assessed'}
                   Not assessed
                 {:else if dep.highestSeverity === 'NONE' && dep.assessment?.queryComplete === true && dep.assessment.detailAssessmentComplete === true && Array.isArray(dep.vulnerabilities) && dep.vulnerabilities.every((v) => v?.dismissed === true)}
-                  {dep.vulnerabilities.length ? 'No open vulnerabilities' : 'None found in the assessed evidence'}
+                  {nothingOpen(dep)}
                 {:else}
                   Not assessed
                 {/if}
@@ -409,7 +484,7 @@
                   <div class="sm unassessed-candidates">
                     <span class="tag muted">Unassessed candidates: {candidateCount}</span>
                     <span class="line muted">
-                      OSV returned these IDs, but their details were not assessed. Not counted as vulnerabilities.
+                      {scannerShort} returned these IDs, but their details were not assessed. Not counted as vulnerabilities.
                     </span>
                     {#if candidates.length > 0}
                       <span class="mono sm">{candidates.join(', ')}</span>
@@ -430,7 +505,8 @@
 
 <style>
   .summary p { margin: 0; padding: var(--s3) var(--s4) 0; }
-  .summary p:last-child { padding-bottom: var(--s3); }
+  .summary p:last-child, .summary ul:last-child { padding-bottom: var(--s3); }
+  .summary ul { margin: 0; padding: var(--s1) var(--s4) 0 var(--s6); }
   tr.dismissed td { color: var(--muted); }
   tr.dismissed .mono { text-decoration: line-through; }
   .line { display: block; }
