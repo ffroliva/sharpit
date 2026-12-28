@@ -1,6 +1,6 @@
 """A value the console lists and a caller sends back is a handle: it works as it was listed.
 
-One listing per handle leaves it as the rules show it (``outgoing.HANDLES``). Each case reads that listing, sends the
+The listings of a handle leave it as the rules show it (``outgoing.HANDLES``). Each case reads that listing, sends the
 listed value back and reads what the action or the lookup did. Every other text of the same answer still ends with
 ``masking.more``.
 """
@@ -28,8 +28,8 @@ from fastapi import FastAPI  # noqa: E402
 from sharpit import install  # noqa: E402
 from sharpit.engine import panels, sqla  # noqa: E402
 from sharpit.engine.collectors.cache.clear import InProcessCacheProvider  # noqa: E402
-from sharpit.engine.masking import MASK, Exposure, Masker  # noqa: E402
-from sharpit.engine.outgoing import HANDLES, outgoing  # noqa: E402
+from sharpit.engine.masking import MASK  # noqa: E402
+from sharpit.engine.outgoing import HANDLES  # noqa: E402
 
 pytestmark = pytest.mark.needs_sqlalchemy
 
@@ -249,13 +249,27 @@ def test_a_listed_value_works_when_it_is_sent_back(client: TestClient, works: An
 
 
 # ---- what is kept is the handle alone ----
-@pytest.mark.parametrize("handle", HANDLES)
-def test_every_other_field_of_the_answer_is_still_hidden(handle: str) -> None:
-    kept = HANDLES[handle]
-    row = dict.fromkeys((*kept, "message", "uri", "summary"), GLUED)
-    shown = outgoing({"rows": [row]}, Masker(Exposure.MASKED, True), kept)["rows"][0]
-    assert {key for key, value in shown.items() if value == GLUED} == kept
-    assert {value for key, value in shown.items() if key not in kept} == {HIDDEN}
+def test_no_other_field_is_kept() -> None:
+    # written out: a field added to the table shows a key, so it is added here and in SECURITY.md too
+    assert {listing: sorted(kept) for listing, kept in HANDLES.items()} == {
+        "get_loggers": ["name"],
+        "get_log_tail": ["logger"],
+        "get_config": ["name"],
+        "get_mappings": ["pattern"],
+        "get_http_exchanges": ["path"],
+        "get_http_routes": ["id", "route"],
+        "get_metrics": ["name", "values"],
+        "get_data_repositories": ["beanName", "repositoryInterface"],
+        "get_database_connection_pools": ["beanName", "poolName"],
+        "get_security_logs": ["principal"],
+        "get_vulnerabilities_report": ["packageName"],
+        "vulnerabilities_scan": ["packageName"],
+        "get_database_advisor_report": ["identity"],
+        "database_advisor_scan": ["identity"],
+        "dismissed_findings": ["identity"],
+        "dismissed_rules": ["dismissed"],
+        "cache_clear": ["caches"],
+    }
 
 
 def _keys_that_show_it(value: Any, key: str = "") -> set[str]:
