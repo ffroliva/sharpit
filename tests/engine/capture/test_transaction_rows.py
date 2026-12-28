@@ -324,6 +324,63 @@ def test_a_transaction_of_an_unknown_engine_is_recorded_only_when_one_applicatio
     assert recorded == ([1] if count == 1 else [0, 0])
 
 
+def test_an_application_attached_while_a_transaction_is_routed_does_not_lose_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = object()
+    first, second = _Application(_recorder()[0], "first"), _Application(_recorder()[0], "second", (engine,))
+
+    def attach_second(_engine: object) -> bool:  # asked while the owners of the engine are looked for
+        _route(monkeypatch, first, second)
+        return False
+
+    first.capture.engine_registry.holds = attach_second
+    _route(monkeypatch, first)
+    transactions.tx_begin(_connection(engine))
+    recorded = [app.context_id for app in (first, second) if app.capture.transactions.report()["entries"]]
+    assert recorded == ["first"], "the applications attached when the transaction began decide who records it"
+
+
+class _WatchedLock:
+    """The recorder's lock, which tells when a thread has to wait for it."""
+
+    def __init__(self, lock: Any, waited_for: threading.Event) -> None:
+        self._lock, self._waited_for = lock, waited_for
+
+    def __enter__(self) -> None:
+        if not self._lock.acquire(blocking=False):
+            self._waited_for.set()
+            self._lock.acquire()
+
+    def __exit__(self, *_exc: object) -> None:
+        self._lock.release()
+
+
+def test_a_report_read_while_a_failed_commit_is_settled_never_lacks_its_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    recorder, _journal = _recorder()
+    rival_is_through = threading.Event()  # its report is read, or waits for the lock
+    monkeypatch.setattr(recorder, "_lock", _WatchedLock(recorder._lock, rival_is_through))  # noqa: SLF001
+    seen: list[tuple[str, str | None]] = []
+
+    def read() -> None:
+        seen.extend((row["status"], row["errorMessage"]) for row in recorder.report()["entries"])
+        rival_is_through.set()
+
+    rival = threading.Thread(target=read, daemon=True)
+
+    def error_text(*_args: object) -> str:  # called between the status of the row and its error
+        rival.start()
+        assert rival_is_through.wait(10)
+        return "disk full"
+
+    monkeypatch.setattr(transactions, "error_text", error_text)
+    entry_id = _begin(recorder)
+    recorder.end(entry_id, "COMMITTED", settle=True)
+    recorder.settle(entry_id, RuntimeError("disk full"))
+    rival.join(10)
+    assert seen == [("UNKNOWN", "disk full")]
+
+
 def test_the_statement_count_of_a_request_that_is_not_sampled_is_unknown() -> None:
     trace = SqlTraceRecorder(Masker(Exposure.MASKED, True, None))
     recorder, _journal = _recorder(sql_trace=trace)

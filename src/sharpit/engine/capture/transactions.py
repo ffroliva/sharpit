@@ -566,16 +566,17 @@ def _targets(conn: Any, info: Any = _UNSET) -> list[SharpitContext]:
         wanted = req_info.context_id
         return [ctx for ref in _context_refs if (ctx := ref()) is not None and ctx.context_id == wanted]
     engine = getattr(conn, "engine", None)
+    refs = _context_refs  # read once: an application attached between the two scans would leave the row with no owner
     held = [
         ctx
-        for ref in _context_refs
+        for ref in refs
         if (ctx := ref()) is not None
         and (registry := ctx.capture.engine_registry) is not None
         and registry.holds(engine)
     ]
     if held:
         return held
-    contexts = [ctx for ref in _context_refs if (ctx := ref()) is not None]
+    contexts = [ctx for ref in refs if (ctx := ref()) is not None]
     fallback: list[SharpitContext] = []
     try:
         fallback = dispatch._targets(engine)  # pyright: ignore[reportPrivateUsage]  # SQL Trace fallback for unregistered engines
