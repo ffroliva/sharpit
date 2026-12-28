@@ -472,7 +472,7 @@ def test_a_split_route_always_points_at_its_slowest_exemplar(run: Run, median_ms
     assert finding.what_to_check[-1] == "Open the slowest exemplar request in Live Activity to see its timeline."
 
 
-# ported: RouteTimeBreakdown.java:452,477: at a 20 ms warm median, or when one phase holds half the time
+# RouteTimeBreakdown.java:452,477: at a 20 ms warm median, or when one phase holds half the time
 @pytest.mark.parametrize(("median_ms", "sql_ms", "pointed"), [(10, 4, False), (10, 5, True), (20, 8, True)])
 def test_a_fast_route_without_a_dominant_phase_does_not_point_at_its_slowest_exemplar(
     median_ms: int, sql_ms: int, pointed: bool
