@@ -70,15 +70,12 @@ def test_statement_overhead_budget_on_the_serving_loop(handle: SharpitHandle):
 
     async def served() -> None:
         handle.context.capture.loop = asyncio.get_running_loop()
-        _statement_budget(handle, read=False, case=", on the serving loop")
+        _statement_budget(handle, read=False, on_loop=True)
 
     asyncio.run(served())
-    journal = handle.context.capture.journal
-    assert journal is not None
-    assert {event["onEventLoop"] for event in journal.records("sql")} == {True}
 
 
-def _statement_budget(handle: SharpitHandle, *, read: bool, case: str = "") -> None:
+def _statement_budget(handle: SharpitHandle, *, read: bool, on_loop: bool | None = None) -> None:
     engine = handle.context.engines[0]
     statement = sa.text("select * from (select 1 as n) where n = :n")
     with engine.connect() as conn:  # type: ignore[attr-defined]
@@ -103,7 +100,11 @@ def _statement_budget(handle: SharpitHandle, *, read: bool, case: str = "") -> N
     captured = (rounds + 1) * PER_ROUND  # with the warm-up
     assert recorder is not None
     assert recorder.report([])["totalCaptured"] == captured
-    check_budget("SQL listener per statement" + (", feed read" if read else case), result, BUDGET_NS, "µs", 1000)
+    journal = handle.context.capture.journal
+    assert journal is not None
+    assert {event["onEventLoop"] for event in journal.records("sql")} == {on_loop}  # None: no loop serves the app
+    case = ", feed read" if read else ", on the serving loop" if on_loop else ""
+    check_budget("SQL listener per statement" + case, result, BUDGET_NS, "µs", 1000)
 
 
 def test_statement_overhead_budget_on_a_full_ring(handle: SharpitHandle):
