@@ -45,6 +45,7 @@ large object graph can take more than 100 ms. The threshold keeps the second kin
   stood still for all of it.
 - An error that a signal handler raises exactly at the start of the function is reported by the interpreter as
   unraisable, as for every function in `gc.callbacks`.
+- A fork waits until another thread has finished registering or removing the function, so that the child can do both.
 - The pauses after the last request reach the journal with the next request.
 
 ## Enforced by

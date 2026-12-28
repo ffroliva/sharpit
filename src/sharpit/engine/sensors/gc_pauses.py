@@ -11,6 +11,7 @@ request can overlap a pause without having stood still for all of it.
 from __future__ import annotations
 
 import gc
+import os
 import sys
 import threading
 import time
@@ -45,6 +46,8 @@ _started = 0  # the running collection's start, 0 for none
 _ended = 0  # the end of the last pause written: most requests start after it and need not read the ring
 _armed: set[GcPauses] = set()  # one callback serves every application of the process
 _lock = threading.RLock()  # guards ``_armed`` and the callback's registration; the callback never takes it
+if sys.platform != "win32":  # a child forked while another thread holds the lock would wait for ever, so a fork waits
+    os.register_at_fork(before=_lock.acquire, after_in_parent=_lock.release, after_in_child=_lock.release)
 
 
 def _on_collection(phase: str, info: dict[str, int]) -> None:
