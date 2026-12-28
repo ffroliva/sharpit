@@ -27,8 +27,10 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from fastapi import FastAPI  # noqa: E402
 from sharpit import install  # noqa: E402
-from sharpit.engine import panels, sqla  # noqa: E402
+from sharpit.engine import panels, sqla, tools  # noqa: E402
 from sharpit.engine.collectors.cache.clear import InProcessCacheProvider  # noqa: E402
+from sharpit.engine.collectors.vulns.interpreter import Finding  # noqa: E402
+from sharpit.engine.collectors.vulns.provider import ScannedDependency, ScanOutcome, ScanRequest  # noqa: E402
 from sharpit.engine.masking import MASK  # noqa: E402
 from sharpit.engine.outgoing import HANDLES  # noqa: E402
 
@@ -48,6 +50,19 @@ PACKAGE = "acme-" + "glpat" + "-exporter-for-gitlab"
 API = "/sharpit/api"
 RULE = "DB-HIB-002"
 IDENTITY = f"ds=db|table={GLUED}"
+
+
+class _StubVulnerabilityProvider:
+    id = "stub"
+    display_name = "Stub"
+    enabled = True
+    disabled_message = ""
+    public_network_default = False
+
+    def scan(self, request: ScanRequest) -> ScanOutcome:
+        finding = Finding("CVE-2026-12345", "summary", None, "HIGH", 7.5, "3.1", [], [], [], False)
+        deps = [ScannedDependency(p, [finding] if p.name == PACKAGE else [], True, True) for p in request.dependencies]
+        return ScanOutcome.scanned("Scanned.", len(deps), deps)
 
 
 @pytest.fixture
@@ -75,8 +90,9 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
     app = FastAPI()
     handle = install(app, enabled="ON", show_banner=False, config_scan=False, mcp_enabled="ON", models=base,
                      settings=[app_settings], state_dir=str(tmp_path / "state"), alembic_config=str(ini),
-                     cache_clear_enabled=True)  # fmt: skip
+                     vulnerabilities_vex_file=str(tmp_path / "vex.cdx.json"), cache_clear_enabled=True)  # fmt: skip
     context = cast(Any, handle.context)
+    tools.vulnerability_service(context)._provider = _StubVulnerabilityProvider()
     engine = sa.create_engine(f"sqlite:///{(tmp_path / GLUED).as_posix()}", poolclass=sa.pool.QueuePool)
     context.capture.engine_registry.add(engine)
     context.capture.security_logs.add(EVENT_TYPE, f"svc-{GLUED}", {"note": GLUED}, None)
@@ -269,11 +285,35 @@ def _package(client: TestClient) -> bool:
     return PACKAGE in names
 
 
+def _vulnerability_scan(client: TestClient) -> bool:
+    scanned = client.post(f"{API}/vulnerabilities/scan").json()
+    cli_scanned = _cli(client, "vulnerabilities_scan")
+    dep = next(d for d in scanned["dependencies"] if d["vulnerabilities"])
+    cli_dep = next(d for d in cli_scanned["dependencies"] if d["vulnerabilities"])
+    key = f"{dep['vulnerabilities'][0]['id']}::pypi:{dep['packageName']}"
+    triaged = client.post(f"{API}/vulnerabilities/triage", json={"key": key, "state": "FALSE_POSITIVE"})
+    after = next(d for d in _get(client, "/vulnerabilities")["dependencies"] if d["vulnerabilities"])
+    client.request("DELETE", f"{API}/vulnerabilities/triage", json={"key": key})
+    return (
+        dep["packageName"] == cli_dep["packageName"]
+        and triaged.status_code == 204
+        and after["vulnerabilities"][0]["dismissed"] is True
+    )
+
+
 def _rule(client: TestClient) -> bool:
     path = f"{API}/dismissed-rules/"
     added = client.post(path + quote(f"CVE-2026-12345::pypi:{PACKAGE}", safe="")).json()["dismissed"]
     client.delete(path + quote(added[0], safe=""))
     return _get(client, "/dismissed-rules")["dismissed"] == []
+
+
+def _listed_dismissed_rule(client: TestClient) -> bool:
+    path = f"{API}/dismissed-rules/"
+    assert client.post(path + quote(f"CVE-2026-12345::pypi:{PACKAGE}", safe="")).status_code == 200
+    listed = _get(client, "/dismissed-rules")["dismissed"]
+    removed = client.delete(path + quote(listed[0], safe=""))
+    return removed.status_code == 200 and _get(client, "/dismissed-rules")["dismissed"] == []
 
 
 ROUND_TRIPS: dict[str, Any] = {
@@ -294,7 +334,9 @@ ROUND_TRIPS: dict[str, Any] = {
     "security log type": _security_event_type,
     "cache": _cache,
     "package": _package,
+    "vulnerability scan": _vulnerability_scan,
     "dismissed rule": _rule,
+    "listed dismissed rule": _listed_dismissed_rule,
 }
 
 
