@@ -9,21 +9,23 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 - The `readonly-candidate-transaction` Runtime Insights check, ported from BootUI 2.8.0 and adapted for SQLAlchemy
   2.0, reports routes whose committed read-write ORM transactions changed no entity and issued no write. Implicit
-  rollbacks from closing a read session without committing are ignored; function calls, `SELECT ... FOR UPDATE`,
-  `nextval`, unreadable statements, and incomplete ORM sessions cannot be judged and are never candidates. Advice
-  recommends omitting `session.commit()` for reads and using `execution_options(postgresql_readonly=True)` on
-  PostgreSQL only.
+  rollbacks from closing a read session without committing are ignored, and so are transactions that no ORM session
+  committed. A statement counts as a read only when each part of its recorded text is known to read: other function
+  calls, `SELECT ... FOR UPDATE`, comments, quoted names, shortened statements, and incomplete ORM sessions cannot be
+  judged and are never candidates. Advice recommends omitting `session.commit()` for reads and using
+  `execution_options(postgresql_readonly=True)` on PostgreSQL only.
 - The `connection-reacquisition` Runtime Insights check, ported from BootUI 2.8.0 and adapted for SQLAlchemy 2.0,
   reports routes whose ORM session re-acquires a connection from the same engine (excluding multi-engine
-  `Session(binds=...)` transactions via the new `maxPoolAcquisitions` field on `orm` events), exempts two cheap borrows
-  around an outbound call, keeps the two-borrow `commit()` then `refresh(obj)` pattern unlisted by default, and suggests
-  `flush()`, `refresh()`, then `commit()` or `expire_on_commit=False`.
-- Three ORM Runtime Insights checks (`slow-flush`, `orm-auto-flush`, `large-persistence-context`) and the `ORM flushes`
-  phase of `route-time-breakdown`, ported from BootUI 2.8.0 and adapted for SQLAlchemy 2.0 (`session.no_autoflush`,
-  `insert(Model).values([...])`, `execution_options(yield_per=...)`, `session.expunge_all()`, and column selection).
-  Weak-identity-map entity counts are shown as lower bounds (`at least N`), incomplete ORM timings and unknown-origin
-  flushes are reported as unknown or uncounted rather than zero, and routes without recorded ORM sessions report
-  `NOT_APPLICABLE`.
+  `Session(binds=...)` transactions via the new `maxPoolAcquisitions` field on `orm` events), exempts two borrows
+  known to be cheap around an outbound call, keeps the two-borrow `commit()` then `refresh(obj)` pattern unlisted by
+  default, and suggests `flush()`, `refresh()`, then `commit()` together with `expire_on_commit=False`, with a warning
+  about stale values.
+- Three ORM Runtime Insights checks (`slow-flush`, `orm-auto-flush`, `large-persistence-context`) and the `ORM
+  flushes` phase of `route-time-breakdown`, ported from BootUI 2.8.0 and adapted for SQLAlchemy 2.0
+  (`session.no_autoflush`, `session.execute(insert(Model), rows)`, `execution_options(yield_per=...)`,
+  `session.expunge_all()`, and column selection). Weak-identity-map entity counts are shown as lower bounds (`at least
+  N`, true for each request counted), incomplete ORM timings and unknown-origin flushes are reported as unknown or
+  uncounted rather than zero, and routes without recorded ORM sessions report `NOT_APPLICABLE`.
 - The runtime journal records the `orm` source: one event for each SQLAlchemy ORM session of a request, with its
   statements, connection acquisitions, flushes (automatic, explicit, and at a commit), flush time without the statements,
   and the largest number of entities seen in its identity map, which is a lower bound. Entities, parameters and
