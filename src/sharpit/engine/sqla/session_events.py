@@ -161,6 +161,8 @@ def after_begin(session: Any, transaction: Any, connection: Any) -> None:
     """The session's transaction got ``connection``: its statements are the session's until the transaction ends."""
     try:
         state = _state(session, None if transaction.nested else connection)
+        if not transaction.nested and next(iter(session.dispatch.after_begin), None) is not after_begin:
+            state.missed = True  # a listener before this one may have sent statements
         owners = getattr(connection, OWNER, ())
         if state not in owners:
             setattr(connection, OWNER, (*owners, state))
@@ -293,7 +295,8 @@ def sync(sa: Any, wanted: bool) -> None:
     for name, fn in _LISTENERS.items():
         present = sa.event.contains(orm.Session, name, fn)
         if wanted and not present:
-            sa.event.listen(orm.Session, name, fn)
+            # before the application's own: a statement that one of them sends is the session's too
+            sa.event.listen(orm.Session, name, fn, insert=fn is after_begin)
         elif present and not wanted:
             sa.event.remove(orm.Session, name, fn)
             _gaps += 1

@@ -87,7 +87,8 @@ def _only(handle: Any) -> dict[str, Any]:
 
 
 def _info(handle: Any, request_id: str = "r1", **fields: Any) -> RequestInfo:
-    return RequestInfo(request_id, handle.context.context_id, "GET", "/x", None, 0, None, **fields)
+    started = time.perf_counter_ns()
+    return RequestInfo(request_id, handle.context.context_id, "GET", "/x", None, started, None, **fields)
 
 
 @contextmanager
@@ -937,3 +938,73 @@ def test_a_two_phase_commit_is_measured_with_the_statements_of_its_two_phases(mo
     event = _only(handle)
     assert (event["commitFlushes"], event["connectionAcquisitions"], event["statements"]) == (1, 1, 3)
     assert event["statementsIncomplete"] is False
+
+
+def _select_tenant(session: Any, transaction: Any, connection: Any) -> None:
+    """A listener of the application, as one that sends ``SET LOCAL`` for row level security."""
+    connection.execute(sa.text("select 'tenant'"))
+
+
+@contextmanager
+def _after_begin(target: Any, listener: Any, **options: Any) -> Generator[None]:
+    sa.event.listen(target, "after_begin", listener, **options)
+    try:
+        yield
+    finally:
+        sa.event.remove(target, "after_begin", listener)
+
+
+def _panel_off_and_on(handle: Any) -> None:
+    handle.context.capture.wiring.suspend_hook(HOOK_SQLA_LISTENERS)
+    handle.context.capture.wiring.resume_hook(HOOK_SQLA_LISTENERS)
+
+
+@pytest.mark.parametrize("resumed", [False, True], ids=["installed", "resumed"])
+@pytest.mark.parametrize("of", ["Session", "sessionmaker"])
+def test_a_statement_of_an_earlier_after_begin_listener_of_the_application_is_the_sessions(of: str, resumed: bool):
+    maker = orm.sessionmaker()
+    with _after_begin(orm.Session if of == "Session" else maker, _select_tenant):
+        handle = _install()
+        if resumed:
+            _panel_off_and_on(handle)
+        with _request(handle), maker(bind=handle.engine) as session:
+            for _ in range(2):  # two transactions, each with a statement of the listener
+                session.execute(sa.text("select 1"))
+                session.commit()
+    event = _only(handle)
+    assert event["statements"] == 4
+    assert event["statementsIncomplete"] is False
+
+
+def test_statements_are_incomplete_when_a_listener_of_the_application_runs_before_sharpits():
+    handle = _install()
+    with (
+        _after_begin(orm.Session, _select_tenant, insert=True),
+        _request(handle),
+        orm.Session(handle.engine) as session,
+    ):
+        session.execute(sa.text("select 1"))
+    event = _only(handle)
+    assert event["statements"] is None
+    assert event["statementsIncomplete"] is True
+    with _request(handle, "later"), orm.Session(handle.engine) as session:
+        session.execute(sa.text("select 1"))
+    assert _records(handle)[-1]["statements"] == 1
+
+
+def test_an_after_begin_listener_of_the_application_that_raises_is_not_affected():
+    error = RuntimeError("no tenant")
+
+    def refuse(session: Any, transaction: Any, connection: Any) -> None:
+        raise error
+
+    with _after_begin(orm.Session, refuse):
+        handle = _install()
+        with _request(handle), handle.engine.connect() as connection:
+            with pytest.raises(RuntimeError) as raised, orm.Session(connection) as session:
+                session.execute(sa.text("select 1"))
+            assert raised.value is error
+            assert not hasattr(connection, session_events.OWNER)
+    with _request(handle, "later"), orm.Session(handle.engine) as session:
+        session.execute(sa.text("select 1"))
+    assert [(event["requestId"], event["statements"]) for event in _records(handle)] == [("later", 1)]
