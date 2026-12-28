@@ -1,0 +1,398 @@
+"""Capture and verify the real server responses used as fixtures by the sampling UI component tests.
+
+Pattern: ``tests/engine/vulns/test_dependency_track_upload.py::test_the_page_is_tested_with_the_texts_of_the_server``.
+Each scenario runs a real FastAPI + SQLAlchemy application with sharpit installed behind ``TestClient`` and reads
+every route Live Activity, Runtime Insights, and Side Effects fetch. If any route changes its keys, types, counts,
+or wording, this test fails so the UI tests cannot drift from the server.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from fastapi import FastAPI, HTTPException
+from sharpit import install
+from sharpit.engine import sqla
+from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
+from sharpit.engine.sensors.sinks import checks
+from sharpit.fastapi.adapter import SharpitHandle
+
+sa = pytest.importorskip("sqlalchemy")
+
+pytestmark = pytest.mark.needs_sqlalchemy
+
+FIXTURE_PATH = Path(__file__).parents[1] / "fixtures" / "sampling_ui_responses.json"
+NEVER_SLOW_MS = 3_600_000
+LOCAL = ("127.0.0.1", 50000)
+API = "/sharpit/api"
+SINKS = ("processes", "files", "security-sinks")
+QUERY = "SELECT name FROM owners WHERE id = :id"
+_HEX16 = re.compile(r"^[0-9a-f]{16}$")
+_HEX32 = re.compile(r"^[0-9a-f]{32}$")
+_ISO_TS = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
+_TIMING_NUM = re.compile(r"\b\d+(?:\.\d+)?(?=\s*(?:ms|%))")
+_OPEN: list[tuple[SharpitHandle, Any]] = []
+_KPI_DEFAULTS = (
+    ("requestsPerMinute", 12.0),
+    ("sqlPerMinute", 12.0),
+    ("p50LatencyMs", 3),
+    ("p95LatencyMs", 15),
+    ("slowestEndpointMs", 15),
+    ("slowestQueryMs", 2),
+)
+
+
+@pytest.fixture(autouse=True)
+def _cleanup() -> Iterator[None]:
+    yield
+    while _OPEN:
+        handle, engine = _OPEN.pop()
+        handle.uninstall_capture()
+        engine.dispose()
+    sqla.detach_all()
+
+
+def _forget_watched_libraries(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(checks, "CHECK_GROUPS", ())
+    for name in ("jinja2.environment", "httpx", "httpx2", "aiohttp.connector"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+
+
+class _Normalizer:
+    """Replaces only non-deterministic ids, wall-clock timestamps, and measured durations while preserving every key,
+    type, count, nullability, warning, note, and server sentence verbatim."""
+
+    def __init__(self) -> None:
+        self._ids: dict[str, str] = {}
+        self._runs: dict[str, str] = {}
+
+    def req_id(self, value: str) -> str:
+        if value not in self._ids:
+            self._ids[value] = f"{len(self._ids) + 1:016x}"
+        return self._ids[value]
+
+    def _run_id(self, value: str) -> str:
+        if value not in self._runs:
+            self._runs[value] = f"{len(self._runs) + 1:032x}"
+        return self._runs[value]
+
+    def _id_str(self, value: str) -> str:
+        if _HEX32.fullmatch(value):
+            return self._run_id(value)
+        if _HEX16.fullmatch(value):
+            return self.req_id(value)
+        head, sep, tail = value.partition("-")
+        if sep and _HEX32.fullmatch(head) and tail.isdigit():
+            return f"{self._run_id(head)}{sep}{tail}"
+        return value
+
+    def _activity_entry(self, entry: dict[str, Any]) -> dict[str, Any]:
+        item = dict(entry)
+        item["id"] = self._id_str(str(item["id"]))
+        for key in ("correlationId", "parentId"):
+            if isinstance(item.get(key), str):
+                item[key] = self._id_str(item[key])
+        if isinstance(item.get("timestamp"), int):
+            item["timestamp"] = 1_700_000_000_000
+        if item.get("durationMs") is not None:
+            item["durationMs"] = 60 if item.get("path") == "/fail" else 2
+        if item.get("thread") is not None:
+            item["thread"] = "MainThread"
+        return item
+
+    def activity(self, report: dict[str, Any]) -> dict[str, Any]:
+        kpis = dict(report["kpis"])
+        for key, fixed in _KPI_DEFAULTS:
+            if kpis.get(key) is not None:
+                kpis[key] = fixed
+        return {**report, "entries": [self._activity_entry(e) for e in report["entries"]], "kpis": kpis}
+
+    def journal(self, status: dict[str, Any]) -> dict[str, Any]:
+        out = dict(status)
+        if isinstance(out.get("runId"), str):
+            out["runId"] = self._run_id(out["runId"])
+        if isinstance(out.get("oldestRetainedAt"), int):
+            out["oldestRetainedAt"] = 1_700_000_000_000
+        if isinstance(out.get("retainedBytes"), int) and out["retainedBytes"] > 0:
+            out["retainedBytes"] = 1024
+        return out
+
+    def _profile_request(self, raw: dict[str, Any]) -> dict[str, Any]:
+        req = dict(raw)
+        for key in ("id", "traceId", "requestId"):
+            if isinstance(req.get(key), str):
+                req[key] = self._id_str(req[key])
+        if isinstance(req.get("timestamp"), str) and _ISO_TS.fullmatch(req["timestamp"]):
+            req["timestamp"] = "2026-01-01T00:00:00.000Z"
+        if req.get("durationMs") is not None:
+            req["durationMs"] = 60 if req.get("path") == "/fail" else 10
+        req["responseHeaders"] = [
+            {**hdr, "values": [self._id_str(v) for v in hdr["values"]]}
+            if hdr.get("name") == "x-sharpit-request-id"
+            else hdr
+            for hdr in req.get("responseHeaders", [])
+        ]
+        return req
+
+    def _profile_sql_row(self, raw: dict[str, Any]) -> dict[str, Any]:
+        item = dict(raw)
+        if isinstance(item.get("timestamp"), int):
+            item["timestamp"] = 1_700_000_000_000
+        if item.get("durationMillis") is not None:
+            item["durationMillis"] = 2
+        if item.get("durationMicros") is not None:
+            item["durationMicros"] = 2000
+        if item.get("connectionId") is not None:
+            item["connectionId"] = "0x1"
+        for key in ("traceId", "requestId"):
+            if isinstance(item.get(key), str):
+                item[key] = self._id_str(item[key])
+        if item.get("callSite") is not None:
+            item["callSite"] = "app.py:1"
+        if item.get("thread") is not None:
+            item["thread"] = "MainThread"
+        return item
+
+    def _profile_group(self, raw: dict[str, Any]) -> dict[str, Any]:
+        item = dict(raw)
+        executions = int(item["executions"])
+        item["totalDurationMillis"] = 2 * executions
+        item["maxDurationMillis"] = 2
+        if item.get("callSites"):
+            item["callSites"] = ["app.py:1"]
+        return item
+
+    def _profile_timing(self, raw: dict[str, Any], request: dict[str, Any] | None) -> dict[str, Any]:
+        timing = dict(raw)
+        total_ms = 60 if request is not None and request.get("path") == "/fail" else 10
+        sql_count = int(timing["sqlCount"]) if timing.get("sqlCount") is not None else 0
+        sql_ms = 2 * sql_count
+        timing["totalMs"] = total_ms
+        timing["sqlMs"] = sql_ms
+        if timing.get("sqlPercent") is not None:
+            timing["sqlPercent"] = round(10000 * sql_ms / total_ms) / 100
+        return timing
+
+    def profile(self, data: dict[str, Any]) -> dict[str, Any]:
+        out = dict(data)
+        req = self._profile_request(out["request"]) if isinstance(out.get("request"), dict) else None
+        out["request"] = req
+        out["sql"] = [self._profile_sql_row(row) for row in out["sql"]]
+        out["sqlGroups"] = [self._profile_group(group) for group in out["sqlGroups"]]
+        if isinstance(out.get("timing"), dict):
+            out["timing"] = self._profile_timing(out["timing"], req)
+        return out
+
+    def runtime_insights(self, report: dict[str, Any]) -> dict[str, Any]:
+        out = dict(report)
+        if isinstance(out.get("window"), dict):
+            win = dict(out["window"])
+            if isinstance(win.get("runId"), str):
+                win["runId"] = self._run_id(win["runId"])
+            for key in ("firstEventAt", "lastEventAt"):
+                if isinstance(win.get(key), int):
+                    win[key] = 1_700_000_000_000
+            out["window"] = win
+        out["observations"] = [
+            {
+                **obs,
+                "sentence": _TIMING_NUM.sub("5", str(obs["sentence"])),
+                "exemplarRequestIds": [f"{i + 1:016x}" for i in range(len(obs["exemplarRequestIds"]))],
+            }
+            for obs in out["observations"]
+        ]
+        return out
+
+
+def _make_app(
+    root: Path,
+    *,
+    sampling_enabled: bool,
+    clock: list[int] | None = None,
+) -> tuple[TestClient, RuntimeJournal]:
+    sqla.detach_all()
+    root.mkdir(parents=True, exist_ok=True)
+    engine = sa.create_engine(f"sqlite:///{root / 'owners.db'}", connect_args={"check_same_thread": False})
+    with engine.begin() as conn:
+        conn.execute(sa.text("CREATE TABLE owners (id INTEGER PRIMARY KEY, name TEXT)"))
+        conn.execute(sa.text("INSERT INTO owners (id, name) VALUES (1, 'Alice'), (2, 'Bob')"))
+
+    app = FastAPI()
+
+    @app.get("/owners/{owner_id}")
+    def owner(owner_id: int) -> dict[str, int]:  # pyright: ignore[reportUnusedFunction]
+        with engine.begin() as conn:
+            conn.execute(sa.text(QUERY), {"id": owner_id})
+        return {"id": owner_id}
+
+    @app.get("/fail")
+    def fail() -> None:  # pyright: ignore[reportUnusedFunction]
+        time.sleep(0.06)
+        raise HTTPException(503, detail="upstream down")
+
+    @app.get("/handled")
+    def handled() -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+        try:
+            with engine.begin() as conn:
+                conn.exec_driver_sql("SELECT name FROM nowhere")
+        except sa.exc.OperationalError:
+            pass
+        return {"ok": True}
+
+    @app.get("/text")
+    def text(q: str) -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+        with engine.connect() as conn:
+            conn.exec_driver_sql(f"SELECT name FROM owners WHERE name = '{q}'")
+        return {"ok": True}
+
+    @app.get("/unused")
+    def unused() -> dict[str, bool]:  # pyright: ignore[reportUnusedFunction]
+        return {"ok": True}
+
+    handle = install(
+        app,
+        enabled="ON",
+        show_banner=False,
+        config_scan=False,
+        engines=[engine],
+        state_dir=str(root / "state"),
+        activity_request_slow_threshold_ms=NEVER_SLOW_MS,
+        sql_trace_slow_query_threshold_millis=NEVER_SLOW_MS,
+        transactions_slow_transaction_threshold_millis=NEVER_SLOW_MS,
+        http_exchanges_expose_request_id_header=True,
+        agent_sensors=SINKS,
+        agent_security_sinks_request_values=True,
+        runtime_journal_sampling_enabled=sampling_enabled,
+        runtime_journal_sampling_threshold_per_second=5,
+        runtime_journal_sampling_target_per_second=2,
+        runtime_journal_sampling_per_route_floor_per_second=0,
+    )
+    _OPEN.append((handle, engine))
+    journal = handle.context.capture.journal
+    assert journal is not None
+    if sampling_enabled and clock is not None:
+        journal.sampler = RequestSampler(SamplingSettings(5, 2, 0), clock=lambda: clock[0])
+    client = TestClient(app, base_url="http://localhost", client=LOCAL, raise_server_exceptions=False)
+    return client, journal
+
+
+def _side_effects_pair(client: TestClient) -> dict[str, Any]:
+    return {
+        "sideEffects": client.get(f"{API}/side-effects").json(),
+        "sideEffectsSecuritySinks": client.get(
+            f"{API}/side-effects/sensor", params={"sensor": "security-sinks", "offset": 0, "limit": 50}
+        ).json(),
+    }
+
+
+def _capture_off(root: Path) -> dict[str, Any]:
+    norm = _Normalizer()
+    client, _ = _make_app(root, sampling_enabled=False)
+    with client:
+        owner1_id = client.get("/owners/1").headers["x-sharpit-request-id"]
+        client.get("/owners/1")
+        return {
+            "activity": norm.activity(client.get(f"{API}/activity").json()),
+            "activityEmpty": norm.activity(client.get(f"{API}/activity", params={"q": "nomatch"}).json()),
+            "journal": norm.journal(client.get(f"{API}/activity/journal").json()),
+            "profileSampled": norm.profile(client.get(f"{API}/activity/request/{owner1_id}").json()),
+            "profileEvicted": norm.profile(client.get(f"{API}/activity/request/ffffffffffffffff").json()),
+            "runtimeInsights": norm.runtime_insights(client.get(f"{API}/runtime-insights").json()),
+            **_side_effects_pair(client),
+        }
+
+
+def _capture_quiet(root: Path) -> dict[str, Any]:
+    norm = _Normalizer()
+    clock = [1_000_000_000]
+    client, _ = _make_app(root, sampling_enabled=True, clock=clock)
+    with client:
+        owner1_id = client.get("/owners/1").headers["x-sharpit-request-id"]
+        clock[0] += 300_000_000
+        client.get("/owners/1")
+        return {
+            "activity": norm.activity(client.get(f"{API}/activity").json()),
+            "activityEmpty": norm.activity(client.get(f"{API}/activity", params={"q": "nomatch"}).json()),
+            "journal": norm.journal(client.get(f"{API}/activity/journal").json()),
+            "profileSampled": norm.profile(client.get(f"{API}/activity/request/{owner1_id}").json()),
+            "runtimeInsights": norm.runtime_insights(client.get(f"{API}/runtime-insights").json()),
+            **_side_effects_pair(client),
+        }
+
+
+def _capture_load_and_fall(root: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    norm = _Normalizer()
+    clock = [1_000_000_000]
+    client, _ = _make_app(root, sampling_enabled=True, clock=clock)
+    with client:
+        left_out_id = ""
+        for i in range(10):
+            clock[0] += 1_000_000
+            resp = client.get("/owners/1")
+            if i == 5:
+                left_out_id = resp.headers["x-sharpit-request-id"]
+        clock[0] += 1_000_000
+        fail_id = client.get("/fail").headers["x-sharpit-request-id"]
+        clock[0] += 1_000_000
+        handled_id = client.get("/handled").headers["x-sharpit-request-id"]
+        for _ in range(2):
+            clock[0] += 1_000_000
+            client.get("/text", params={"q": "canary-value"})
+
+        under_load = {
+            "leftOutRequestId": norm.req_id(left_out_id),
+            "activity": norm.activity(client.get(f"{API}/activity").json()),
+            "activityEmpty": norm.activity(client.get(f"{API}/activity", params={"q": "nomatch"}).json()),
+            "journal": norm.journal(client.get(f"{API}/activity/journal").json()),
+            "profileRescuedNoSql": norm.profile(client.get(f"{API}/activity/request/{fail_id}").json()),
+            "profileRescuedWithSql": norm.profile(client.get(f"{API}/activity/request/{handled_id}").json()),
+            "profileLeftOut": norm.profile(client.get(f"{API}/activity/request/{left_out_id}").json()),
+            "profileEvicted": norm.profile(client.get(f"{API}/activity/request/ffffffffffffffff").json()),
+            "runtimeInsights": norm.runtime_insights(client.get(f"{API}/runtime-insights").json()),
+            **_side_effects_pair(client),
+        }
+
+        clock[0] += 2_000_000_000  # idle past the rolling second: load has fallen back below threshold
+        activity_idle = norm.activity(client.get(f"{API}/activity").json())
+        journal_idle = norm.journal(client.get(f"{API}/activity/journal").json())
+
+        clock[0] += 10_000_000
+        client.get("/owners/1")
+        after_load_fell = {
+            "activityIdle": activity_idle,
+            "journalIdle": journal_idle,
+            "activityAfterQuietRequest": norm.activity(client.get(f"{API}/activity").json()),
+            "journalAfterQuietRequest": norm.journal(client.get(f"{API}/activity/journal").json()),
+            "runtimeInsights": norm.runtime_insights(client.get(f"{API}/runtime-insights").json()),
+            **_side_effects_pair(client),
+        }
+        return under_load, after_load_fell
+
+
+def capture_scenarios(tmp_path: Path) -> dict[str, Any]:
+    under_load, after_load_fell = _capture_load_and_fall(tmp_path / "load")
+    return {
+        "off": _capture_off(tmp_path / "off"),
+        "quiet": _capture_quiet(tmp_path / "quiet"),
+        "underLoad": under_load,
+        "afterLoadFell": after_load_fell,
+    }
+
+
+def test_the_sampling_pages_are_tested_with_the_answers_of_the_server(
+    tmp_path: Path, recorded_audit_hook: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    del recorded_audit_hook
+    _forget_watched_libraries(monkeypatch)
+    actual = capture_scenarios(tmp_path)
+    assert actual == json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
