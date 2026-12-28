@@ -6,7 +6,8 @@ import re
 from types import SimpleNamespace
 
 import pytest
-from tests.masking.a10.conftest import a10_surface, fixture_rows, plant_fails
+from tests.masking.a10.conftest import a10_surface, fixture_rows
+from tests.masking.scratch_tree import plant_fails
 
 from sharpit.engine import sqltext
 from sharpit.engine.capture.sqltrace import SqlTraceRecorder
