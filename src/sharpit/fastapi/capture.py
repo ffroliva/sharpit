@@ -357,14 +357,18 @@ class CaptureWiring:
         if isinstance(ctx.capture.transactions, TransactionRecorder):
             ctx.capture.transactions.attach_journal(journal, ctx)
         self._arm_sensors(ctx, journal)
-        if journal.accepts(gc_pauses.SOURCE) and journal.accepts("http"):  # a pause is read at a request's end
-            ctx.capture.gc_pauses = gc_pauses.GcPauses()
-            self.add_lane(ctx, HOOK_GC_PAUSES, ctx.capture.gc_pauses.attach)
         if journal.accepts(OUTBOUND_SOURCE):
             outbound = ctx.capture.outbound = OutboundRecorder(ctx)
             ctx.capture.hooks.register(outbound)
             ctx.capture.attachers.append(outbound.attach)
         return journal
+
+    def _attach_gc_pauses(self, ctx: SharpitContext, journal: RuntimeJournal | None) -> None:
+        """Only with the middleware in place: a pause is read at the end of a recorded request."""
+        if journal is not None and journal.accepts(gc_pauses.SOURCE) and journal.accepts("http"):
+            ctx.capture.gc_pauses = gc_pauses.GcPauses()
+            self.add_lane(ctx, HOOK_GC_PAUSES, ctx.capture.gc_pauses.attach)
+            self._run_attachers(ctx, HOOK_GC_PAUSES)
 
     def attach_at_install(self, app: Any, ctx: SharpitContext) -> None:
         if self.app is not None:
@@ -404,6 +408,7 @@ class CaptureWiring:
         self.middleware_added = True
         exchanges = ctx.capture.exchanges
         self._register(ctx, HOOK_CAPTURE_MIDDLEWARE, exchanges.clear if exchanges is not None else _nothing)
+        self._attach_gc_pauses(ctx, journal)
 
     def _arm_sensors(self, ctx: SharpitContext, journal: RuntimeJournal) -> None:
         arm_sensors(

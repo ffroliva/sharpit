@@ -502,7 +502,8 @@ def test_profile_diff_has_no_side_effects(
         report = response.json()
         assert "profileSources" in report
         assert report["profileSources"][0]["properties"][0]["value"] == "fixture"
-    no_side_effects.verify()
+        no_side_effects.reads_done()
+    assert no_side_effects.violations == []
 
 
 @pytest.mark.parametrize("nested_delimiter", [None, "__"])

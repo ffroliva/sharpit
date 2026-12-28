@@ -270,6 +270,7 @@ def test_route_latency_outliers_output_uses_the_masked_route() -> None:
 def test_route_latency_outliers_read_has_no_side_effects(no_side_effects: Any) -> None:
     app = FastAPI()
     install(app, enabled="ON", show_banner=False, config_scan=False, state_dir=str(no_side_effects.state_dir))
+    no_side_effects.installed()
     no_side_effects.unblock_network()  # TestClient's Windows Proactor loop opens a self-pipe socket.
     client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000), follow_redirects=False)
     assert client.get(API).status_code == 200

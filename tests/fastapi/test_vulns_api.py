@@ -80,7 +80,9 @@ def _client(state_dir: Path, opener: Opener | None = None, **options: Any) -> Te
 def test_get_report_not_scanned_without_network(no_side_effects: SideEffectGuard, tmp_state_dir: Path):
     no_side_effects.unblock_network()  # the Windows Proactor loop TestClient starts connects a self-pipe socketpair
     opener = Opener()
-    resp = _client(tmp_state_dir, opener).get("/sharpit/api/vulnerabilities")
+    client = _client(tmp_state_dir, opener)
+    no_side_effects.installed()
+    resp = client.get("/sharpit/api/vulnerabilities")
     assert resp.status_code == 200
     assert resp.headers["cache-control"] == "no-store, must-revalidate"
     assert resp.json()["scan"]["status"] == "NOT_SCANNED"
@@ -463,6 +465,7 @@ def test_default_service_never_networks_on_get(no_side_effects: SideEffectGuard,
     monkeypatch.setattr(urllib.request, "build_opener", no_http)
     app = FastAPI()
     install(app, enabled="ON", show_banner=False, state_dir=str(no_side_effects.state_dir))
+    no_side_effects.installed()
     client = TestClient(app, base_url="http://localhost", client=LOCAL)
     resp = client.get("/sharpit/api/vulnerabilities")
     assert resp.status_code == 200

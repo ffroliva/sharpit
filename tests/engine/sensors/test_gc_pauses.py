@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 import importlib.util
+import subprocess
 import sys
 import threading
 from collections.abc import Callable, Iterator
@@ -307,6 +308,48 @@ def test_two_applications_share_one_callback_until_the_last_leaves(make: Callabl
     assert gc_pauses.installed()
     second.detach()
     assert not gc_pauses.installed()
+
+
+def test_an_application_that_left_publishes_nothing_while_another_keeps_the_callback(
+    clock: Clock, make: Callable[[], GcPauses]
+) -> None:
+    left, stayed = make(), make()
+    clock.collection(3 * MS)  # before it left, and not yet published
+    left.detach()
+    clock.collection(5 * MS)
+    assert _published(left) == []
+    assert [event["durationNanos"] for event in _published(stayed)] == [3 * MS, 5 * MS]
+
+
+FORKED = """
+import os, threading, time
+from sharpit.engine.sensors import gc_pauses
+
+pauses = gc_pauses.GcPauses()
+pauses.attach()
+
+def hold():
+    with gc_pauses._lock:
+        held.set()
+        time.sleep(0.3)
+
+held = threading.Event()
+threading.Thread(target=hold).start()
+held.wait()
+child = os.fork()
+if child == 0:
+    import signal
+    signal.alarm(5)
+    pauses.detach()
+    os._exit(1 if gc_pauses.installed() else 0)
+print(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no fork on Windows")
+def test_a_child_forked_while_another_thread_registers_can_still_leave() -> None:
+    done = subprocess.run([sys.executable, "-c", FORKED], capture_output=True, text=True, timeout=30, check=False)
+    assert done.stdout.strip() == "0", done.stderr
 
 
 def test_a_collection_running_when_the_callback_arrives_is_not_measured(

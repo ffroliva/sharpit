@@ -20,7 +20,11 @@ collection held the process, so that `gc-inflated-latency` can compare the slowe
   when more pauses may have run than the ring holds. The `gc` event of a pause has its start, its length, its generation
   and the number of shorter collections before it.
 - One function serves every application of the process. It is registered with the first application that records
-  requests and removed when recording is suspended or the last application is uninstalled.
+  requests and removed when recording is suspended or the last application is uninstalled. An application whose recording
+  is suspended or that is uninstalled writes no further `gc` event, also while another application keeps the function.
+- An application records requests once its capture middleware is in place. The function is not registered while every
+  capture panel is off, nor when the middleware is refused because the installation came too late. It is registered while
+  the Runtime Insights panel is off, because the journal records its sources whether or not that panel reads them.
 - A request that began before the function was registered has none of these keys, which means "not measured".
 - On a free-threaded interpreter the function is not registered, and the check says that pauses are not assessed there.
 
@@ -41,6 +45,7 @@ large object graph can take more than 100 ms. The threshold keeps the second kin
   stood still for all of it.
 - An error that a signal handler raises exactly at the start of the function is reported by the interpreter as
   unraisable, as for every function in `gc.callbacks`.
+- A fork waits until another thread has finished registering or removing the function, so that the child can do both.
 - The pauses after the last request reach the journal with the next request.
 
 ## Enforced by

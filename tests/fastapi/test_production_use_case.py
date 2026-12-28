@@ -109,6 +109,7 @@ def test_enabled_on_shipped_to_production_warns_and_answers_only_loopback(
 ):
     with caplog.at_level(logging.WARNING, logger="sharpit"):
         app, _engine = _shop(str(no_side_effects.state_dir), enabled="ON")
+    no_side_effects.installed()
     assert any("forces it on" in r.getMessage() for r in caplog.records)
     no_side_effects.unblock_network()
     remote = TestClient(app, base_url="http://localhost", client=("203.0.113.7", 50000))

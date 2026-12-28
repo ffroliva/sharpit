@@ -464,9 +464,9 @@ class SideEffectGuard:
         self.source_reads.clear()
 
     def installed(self) -> None:
-        """Take the interpreter state from now on: an installation registers its hooks, and only a read may not. The
-        files, the environment, the logger levels and the recorded violations keep their baseline."""
-        self._interpreter = _interpreter_state()
+        """Take ``gc.callbacks`` from now on: an installation registers its callback there, and only a read may not.
+        Everything else, the collector's settings and the trace and profile hooks included, keeps its baseline."""
+        self._interpreter["gc.callbacks"] = tuple(gc.callbacks)
 
     def block_network(self) -> None:
         for owner, attr in ((socket.socket, "connect"), *((socket, n) for n in _BLOCKED[1:])):
@@ -565,9 +565,16 @@ class SideEffectGuard:
         if _environ() != self._environ:
             problems.append("os.environ changed")
         now_state = _interpreter_state()
-        problems.extend(f"interpreter state changed: {k}" for k, v in now_state.items() if v != self._interpreter[k])
+        known = self._interpreter
+        problems.extend(f"interpreter state changed: {k}" for k, v in now_state.items() if v != known.get(k, v))
         problems.extend(f"app source read: {path}" for path in self.source_reads)
         assert not problems, "side effects detected: " + "; ".join(problems)
+
+    def reads_done(self) -> None:
+        """Check the reads now. The shutdown a test runs next takes the installation's callback out of ``gc.callbacks``;
+        everything else is checked once more at the end of the test, so an effect a read left to a thread is seen."""
+        self.verify()
+        del self._interpreter["gc.callbacks"]
 
     def finish(self) -> None:
         """Check the reads now: the shutdown a test runs next releases what the installation held, and is no read."""

@@ -101,7 +101,7 @@ def _compared(route: str, measured: list[_Measured]) -> Finding | None:
         sentence=(
             f"A garbage-collection pause completed during {len(slow)} of `{route}`'s {slow_count} slowest requests "
             f"({_percent(len(slow), slow_count)}), against {_percent(other_paused, others)} of its other "
-            f"{counted(others, 'request')}; the pauses overlapped those requests for "
+            f"{counted(others, 'request')}; summed over those requests, the pauses overlapped them for "
             f"{millis(sum(m.nanos for m in slow))} ms."
         ),
         eligible=slow_count,

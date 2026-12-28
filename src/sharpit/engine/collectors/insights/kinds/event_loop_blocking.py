@@ -99,6 +99,15 @@ def not_applicable(snapshot: Snapshot) -> str | None:
     return ids_withheld(snapshot, "a statement on the event loop cannot be placed in a request")
 
 
+def _site_for(sites: dict[str, _Site], event: dict[str, object], sql: str) -> tuple[str, _Site]:
+    call_site = event_call_site(event)
+    key = call_site or read_statement(sql).fingerprint
+    site = sites.get(key)
+    if site is None:
+        site = sites[key] = _Site(f"`{call_site}`" if call_site else statement_ref(sql))
+    return key, site
+
+
 def _judge(request: Request, sites: dict[str, _Site]) -> tuple[bool, int]:
     """Whether ``request`` captured a statement whose thread is known, and how many it captured without."""
     held: dict[str, bool] = {}
@@ -110,12 +119,9 @@ def _judge(request: Request, sites: dict[str, _Site]) -> tuple[bool, int]:
         if not isinstance(on_loop, bool):
             unclassified += 1
             continue
-        call_site = event_call_site(event)
-        key = call_site or read_statement(sql).fingerprint
-        if key not in sites:
-            sites[key] = _Site(f"`{call_site}`" if call_site else statement_ref(sql))
+        key, site = _site_for(sites, event, sql)
         if on_loop:
-            sites[key].add(request, event, sql)
+            site.add(request, event, sql)
         held[key] = held.get(key, False) or on_loop
     for key, on_loop in held.items():
         sites[key].eligible += 1

@@ -143,6 +143,7 @@ def test_get_never_configures_mappers(
         models=base,
         state_dir=str(no_side_effects.state_dir),
     )
+    no_side_effects.installed()
 
     async def fetch() -> list[httpx.Response]:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:

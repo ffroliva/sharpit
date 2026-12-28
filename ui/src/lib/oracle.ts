@@ -42,7 +42,8 @@ export function statusClass(status: string): 'ok' | 'warn' | 'danger' | 'muted' 
 /** A section with a reason was read in part; one that only met its row limit is limited, not faulty. */
 export function sectionStatus(part: Section): string {
   if (part.status !== 'AVAILABLE') return part.status;
-  return part.reason ? 'PARTIAL' : part.truncated ? 'LIMITED' : 'AVAILABLE';
+  if (part.reason) return 'PARTIAL';
+  return part.truncated ? 'LIMITED' : 'AVAILABLE';
 }
 
 const complete = (source: Source): boolean =>

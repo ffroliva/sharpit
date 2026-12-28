@@ -14,7 +14,7 @@ from fastapi import FastAPI
 from sharpit import install
 from sharpit.engine.collectors.insights.service import insights_service
 from sharpit.engine.sensors import gc_pauses
-from sharpit.fastapi.capture import wiring_of
+from sharpit.fastapi.capture import CAPTURE_PANELS, wiring_of
 
 
 @pytest.fixture(autouse=True)
@@ -129,6 +129,46 @@ def test_no_callback_without_both_sources(world: Callable[..., tuple[TestClient,
     _, handle = world(runtime_journal_sources=sources)
     assert handle.context.capture.journal is not None
     assert not gc_pauses.installed()
+
+
+def test_no_callback_while_every_capture_panel_is_off(world: Callable[..., tuple[TestClient, Any]]) -> None:
+    before = list(gc.callbacks)
+    client, handle = world(panels=dict.fromkeys(CAPTURE_PANELS, {"enabled": False}))
+    assert gc.callbacks == before
+    client.get("/quick")
+    assert _http(handle) == []
+    with client:  # a startup attaches what the installation could not
+        client.get("/quick")
+        assert gc.callbacks == before
+
+
+def test_no_callback_after_an_installation_that_came_too_late() -> None:
+    before = list(gc.callbacks)
+    app = FastAPI()
+    client = TestClient(app)
+    client.get("/")  # builds the middleware stack
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False)
+    try:
+        wiring = wiring_of(handle.context)
+        assert wiring is not None
+        assert wiring.capture_too_late
+        assert gc.callbacks == before
+        with client:
+            client.get("/")
+            assert gc.callbacks == before
+    finally:
+        handle.uninstall_capture()
+
+
+def test_the_callback_is_there_while_the_insights_panel_is_off(
+    world: Callable[..., tuple[TestClient, Any]],
+) -> None:
+    client, handle = world(panels={"runtime-insights": {"enabled": False}})
+    local = TestClient(client.app, base_url="http://localhost", client=("127.0.0.1", 50000))
+    assert local.get("/sharpit/api/runtime-insights").status_code == 403
+    assert gc_pauses.installed()
+    client.get("/pause")
+    assert _http(handle)[0].get("gcPauses") == 1
 
 
 def test_a_failure_in_the_charge_keeps_the_request(
