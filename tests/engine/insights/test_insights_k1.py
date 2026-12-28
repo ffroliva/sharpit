@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import time
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -19,10 +20,13 @@ import pytest
 from fastapi import FastAPI
 from sharpit import install
 from sharpit.engine import sqla
+from sharpit.engine.capture import outbound
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo
 from sharpit.engine.capture.exchanges import http_event
+from sharpit.engine.collectors.ai.recognizer import ai_journal_event
 from sharpit.engine.collectors.insights import snapshot as snapshot_module
 from sharpit.engine.collectors.insights.registry import KINDS
+from sharpit.engine.collectors.insights.remote_calls import completed_span
 from sharpit.engine.collectors.insights.requests import RequestIndex, project_requests
 from sharpit.engine.collectors.insights.service import InsightsService
 from sharpit.engine.collectors.insights.snapshot import project
@@ -270,35 +274,92 @@ def test_a_statement_straddling_the_request_end_is_clipped_to_it(run: Run) -> No
     assert {c[0]: c[1:] for c in run.cells(row)}["SQL"] == ["15", "30 %", "3.0"]  # (2 + 1) ms a request, five warm
 
 
-def test_ai_calls_are_not_placed_and_the_breakdown_says_their_time_is_unattributed(run: Run) -> None:
-    from sharpit.engine.collectors.ai.recognizer import ai_journal_event  # noqa: PLC0415
+def _called(run: Run, request_id: str, source: str, ended_ms: float | None, took_ms: float) -> None:
+    """A call of ``request_id`` that ended ``ended_ms`` after its start, on the clock of the request."""
+    started_ns = PERF0 + int(request_id[1:]) * SEC
+    event = {"source": source, "requestId": request_id, "durationNanos": _ns(took_ms)}
+    run.journal.offer(event | {"completedNanos": None if ended_ms is None else started_ns + _ns(ended_ms)})
 
+
+def _phases(run: Run, route: str) -> dict[str, list[str]]:
+    return {cells[0]: cells[1:] for cells in run.cells(run.rows()[route])}
+
+
+@pytest.fixture
+def calls() -> Any:
+    current = Run(("http", "sql", "ai", "rest-client"))
+    yield current
+    current.close()
+
+
+@pytest.mark.parametrize(
+    ("source", "phase", "advice"),
+    [
+        ("rest-client", "REST client", "Most of the time is outgoing calls"),
+        ("ai", "AI calls", "Most of the time is AI calls: check their tokens and model in AI usage by route."),
+    ],
+)
+def test_a_call_is_a_phase_of_its_own_with_its_own_advice(calls: Run, source: str, phase: str, advice: str) -> None:
     for _ in range(6):
-        request_id = run.request(ORDERS, 40, (10, 10))
-        span = SimpleNamespace(
-            context=SimpleNamespace(trace_id=1, span_id=7), kind=SimpleNamespace(name="INTERNAL"), name="chat",
-            start_time=0, end_time=5 * MS, status=SimpleNamespace(status_code=SimpleNamespace(name="UNSET")),
-            attributes={"gen_ai.operation.name": "chat"},
-        )  # fmt: skip
-        token = REQUEST.set(RequestInfo(request_id, run.ctx.context_id, "GET", "/x", None, 0, None))
-        try:
-            run.journal.offer(ai_journal_event(span))
-        finally:
-            REQUEST.reset(token)
-    limitations = run.rows()[ORDERS]["limitations"]
-    assert any("made AI calls" in text and "unattributed" in text for text in limitations)
+        _called(calls, calls.request(ORDERS, 100, (0, 10)), source, 80, 60)
+    row = calls.rows()[ORDERS]
+    assert f"; {phase} 60 %, Unattributed 30 %, SQL 10 %." in row["sentence"]
+    assert advice in row["whatToCheck"][0]
+    assert list(_phases(calls, ORDERS)) == ["SQL", phase, "Unattributed"]
 
 
-def test_outbound_calls_are_not_placed_and_the_breakdown_says_so() -> None:
-    run = Run(("http", "rest-client"))
-    try:
-        for _ in range(6):
-            request_id = run.request(ORDERS, 40)
-            run.journal.offer({"source": "rest-client", "requestId": request_id, "durationNanos": 5 * MS})
-        said = "5 requests made outbound HTTP calls, which this check does not place, so their time stays unattributed."
-        assert said in run.rows()[ORDERS]["limitations"]
-    finally:
-        run.close()
+# ported: RouteTimeBreakdownTests.anAiCallTimedOnTheRequestClockClaimsTheModelHttpCallInsideItRatherThanCountingItTwice
+def test_an_ai_call_claims_the_http_call_inside_it_rather_than_counting_it_twice(calls: Run) -> None:
+    for _ in range(6):
+        request_id = calls.request("GET /api/chat", 100)
+        _called(calls, request_id, "rest-client", 90, 40)
+        _called(calls, request_id, "ai", 92, 50)
+    medians = {phase: cells[2] for phase, cells in _phases(calls, "GET /api/chat").items() if cells[2]}
+    assert medians == {"AI calls": "50", "Unattributed": "50"}
+
+
+def test_a_statement_inside_a_call_stays_sql_and_calls_at_the_same_time_count_once(calls: Run) -> None:
+    for _ in range(6):
+        request_id = calls.request(ORDERS, 100, (10, 10))
+        _called(calls, request_id, "ai", 40, 40)
+        _called(calls, request_id, "rest-client", 70, 40)
+        _called(calls, request_id, "rest-client", 80, 40)
+    phases = _phases(calls, ORDERS)
+    assert {phase: cells[2] for phase, cells in phases.items() if cells[2]} == {
+        "SQL": "10", "AI calls": "30", "REST client": "40", "Unattributed": "20",
+    }  # fmt: skip
+    assert phases["Overlapping calls, counted once above"][0] == "250"
+
+
+@pytest.mark.parametrize("source", ["rest-client", "ai"])
+def test_a_call_without_a_time_stays_unattributed_and_the_breakdown_says_so(calls: Run, source: str) -> None:
+    for _ in range(6):
+        _called(calls, calls.request(ORDERS, 40), source, None, 5)
+    said = "5 requests made calls whose time was not recorded, so it stays unattributed."
+    assert said in calls.rows()[ORDERS]["limitations"]
+
+
+def test_what_the_time_of_an_http_call_covers_is_said_only_for_a_route_that_made_one(calls: Run) -> None:
+    for _ in range(6):
+        _called(calls, calls.request(ORDERS, 40), "rest-client", 30, 20)
+        calls.request("GET /plain", 40, (0, 5))
+    rows = calls.rows()
+    assert outbound.LIMITATION in rows[ORDERS]["limitations"]
+    assert outbound.LIMITATION not in rows["GET /plain"]["limitations"]
+
+
+def test_the_event_of_an_ended_ai_span_is_placed_on_the_request() -> None:
+    """``completedNanos`` of the event is the instant the span ended, on the clock of the request's start."""
+    before = time.perf_counter_ns()
+    span = SimpleNamespace(
+        context=SimpleNamespace(trace_id=1, span_id=7), kind=SimpleNamespace(name="INTERNAL"), name="chat",
+        start_time=0, end_time=5 * MS, status=SimpleNamespace(status_code=SimpleNamespace(name="UNSET")),
+        attributes={"gen_ai.operation.name": "chat"},
+    )  # fmt: skip
+    placed = completed_span(ai_journal_event(span))
+    assert placed is not None
+    assert placed[1] - placed[0] == 5 * MS
+    assert before <= placed[1] <= time.perf_counter_ns()
 
 
 # ported: OrmObservationsTests.hibernateFlushTimeIsAPhaseOfItsOwnAndMeasuresSqlWhereStatementsHaveNoDuration

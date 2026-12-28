@@ -13,6 +13,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
   connection. The advice depends on whether the transaction wrote, and says that SQLAlchemy keeps a transaction from
   the first statement until `commit()`, `rollback()` or `close()`, so a session dependency holds it during an awaited
   call.
+- `route-time-breakdown` has the phases `REST client` and `AI calls`, ported from BootUI. Calls at the same time, and an
+  HTTP call inside an AI call, count once. A call whose time was not recorded stays unattributed, and a limitation says
+  how many requests had one.
 - The runtime journal records the outgoing HTTP calls of httpx, requests, urllib3, `urllib.request` and aiohttp as
   `rest-client` events, one for each call, and the profile of a request shows them on its timeline: method, host, shape of
   the path, status, duration, and whether the call held the event loop. A path keeps ordinary words such as `users` and

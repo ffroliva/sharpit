@@ -55,6 +55,5 @@ def test_the_time_of_a_late_answer_explains_the_outlier(found: Any) -> None:
     assert len(rows) == 1
 
 
-def test_the_time_breakdown_says_it_does_not_place_the_calls(found: Any) -> None:
-    limitations = " ".join(found["route-time-breakdown"][0]["limitations"])
-    assert "made outbound HTTP calls, which this check does not place" in limitations
+def test_the_time_breakdown_places_the_calls(found: Any) -> None:
+    assert "REST client" in [cells[0] for cells in found["route-time-breakdown"][1]]
