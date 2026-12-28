@@ -401,8 +401,9 @@ def test_an_odd_address_that_urllib3_takes_is_recorded_without_its_text(
         raise socket.gaierror
 
     monkeypatch.setattr(socket, "getaddrinfo", no_server)
+    manager = urllib3.PoolManager(retries=False, timeout=0.5)
     with pytest.raises(urllib3.exceptions.HTTPError):  # urllib3 finds no host in some of them
-        urllib3.PoolManager(retries=False, timeout=0.5).request("GET", url)
+        manager.request("GET", url)
     assert [(e["scheme"], e["host"], e["path"]) for e in app.events] == [(scheme, *HIDDEN_ADDRESS)]
 
 
@@ -551,8 +552,9 @@ def _through_an_adapter(url: str) -> None:
 
 
 def _through_a_manager(url: str) -> None:
+    manager = urllib3.PoolManager()
     with pytest.raises(urllib3.exceptions.LocationValueError):
-        urllib3.PoolManager().request("GET", url)
+        manager.request("GET", url)
 
 
 @pytest.mark.parametrize(
@@ -933,7 +935,7 @@ def test_a_wrap_another_tool_makes_after_ours_survives(
     monkeypatch.setattr(requests.Session, "send", requests.Session.__dict__["send"])  # restored after the test
     first = Installed()
     foreign = _Foreign(kind)
-    requests.Session.send = foreign.wrap  # type: ignore[method-assign]
+    monkeypatch.setattr(requests.Session, "send", foreign.wrap)
     requests.get(f"{server.base_uri}/users")
     assert (foreign.calls, len(first.events)) == (1, 1)
     first.handle.uninstall_capture()
@@ -999,7 +1001,8 @@ def test_a_client_whose_wrap_was_taken_off_is_not_observed_until_it_is_wrapped_a
     try:
         observed = [outbound.observing(app.context)]
         wrapped = httpx.Client.__dict__["_send_handling_auth"]
-        httpx.Client._send_handling_auth = original if how == "restores-what-it-kept" else wrapped.__wrapped__  # type: ignore[method-assign]
+        replacement = original if how == "restores-what-it-kept" else wrapped.__wrapped__
+        monkeypatch.setattr(httpx.Client, "_send_handling_auth", replacement)
         httpx.get(f"{server.base_uri}/users", verify=TLS)
         assert app.events == []
         observed.append(outbound.observing(app.context))
