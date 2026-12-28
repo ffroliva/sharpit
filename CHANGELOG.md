@@ -262,8 +262,15 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - The Dependencies page named OSV.dev whatever `SHARPIT_VULNERABILITIES_PROVIDER` was set to. It now names the scanner of
   the report, shows the server's message and the limitations of every result, and says that a package has no findings only
   when the evidence of the scan is complete. Before a scan that uploads to Dependency-Track it names the server, the
-  project and its version, and the button works only while that text is on the page. After a failed scan the previous
-  result stays with its time, and a running scan shows the elapsed time.
+  project (by name and version, or by UUID when one is configured), and says that the upload replaces the component list;
+  the server's present text stays on the page for as long as a scan can be started from it. A press of Scan first reads
+  the report again: when the scanner or that text has changed, the page shows the new text and scans only after another
+  press, and without an answer it does not scan. A restart in the moment between that read and the scan is not noticed.
+  After a failed scan the previous result stays with its scanner and its time. A running scan shows the elapsed time;
+  when another page or client started it, its result appears without a reload.
+- The Dependencies page says "No open vulnerabilities" when every finding is triaged, no longer "No known
+  vulnerabilities". Its score is green only when the evidence of the scan is complete.
+- The Scan button of every advisor page gets the keyboard focus back when the scan ends.
 - When an upload to Dependency-Track is refused or the server cannot be reached, the message also names the server and the
   project and says that an upload replaces the component list.
 - A vulnerability scan is `PARTIAL`, with incomplete coverage, when an installed distribution has no readable name or
