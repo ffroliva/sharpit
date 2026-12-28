@@ -107,14 +107,16 @@ async def read_oracle(ctx: SharpitContext) -> InsightReport:
             if state.policy is None:
                 state.policy = policy
             generation = state.generation
-            comparisons = state.comparisons
-        report = await _read(ctx, policy, comparisons, flight)
+            staged = state.comparisons.copy()
+        report = await _read(ctx, policy, staged, flight)
         with state.lock:
             current = _policy(ctx)
             state.invalidate(current)
             if current != policy or state.generation != generation:
                 state.comparisons = Comparisons()
                 report = insight_report("NOT_READ", DISCARDED)
+            else:
+                state.comparisons = staged
             state.report = report
             return report
     finally:

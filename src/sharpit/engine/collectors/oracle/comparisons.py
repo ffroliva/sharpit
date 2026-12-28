@@ -120,6 +120,19 @@ class Comparisons:
         baseline.observed_at = observed_at
         return changes, compared
 
+    def copy(self) -> Comparisons:
+        cloned = Comparisons()
+        cloned._sources = {
+            name: {
+                instance: _Baseline(
+                    baseline.identity, baseline.observed_at, dict(baseline.metrics), dict(baseline.waits)
+                )
+                for instance, baseline in instances.items()
+            }
+            for name, instances in self._sources.items()
+        }
+        return cloned
+
     def retain(self, names: Collection[str]) -> None:
         self._sources = {name: instances for name, instances in self._sources.items() if name in names}
 

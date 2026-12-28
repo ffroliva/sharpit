@@ -647,6 +647,49 @@ def test_a_cancelled_read_gives_the_lock_and_the_connection_back(driver: str) ->
     assert _read(ctx)["status"] == "READ"
 
 
+def test_a_cancel_during_the_second_engine_leaves_the_first_baseline_unchanged(clock: Any) -> None:
+    reached, release = threading.Event(), threading.Event()
+
+    def block_second() -> None:
+        reached.set()
+        release.wait(10)
+
+    first, second = _server(), _server()
+    engines = [double._engine(server) for server in (first, second)]
+    for server, engine in zip((first, second), engines, strict=True):
+        asyncio.run(_warm(server, engine))
+    ctx = _ctx(("orders", engines[0]), ("billing", engines[1]))
+
+    assert _read(ctx)["status"] == "READ"
+
+    _counters(first, reads=1500, time=900000, waits=9, waited=450000)
+    _counters(second, reads=1500, time=900000, waits=9, waited=450000)
+    second.slow = block_second
+    clock.ms = 20_000
+
+    async def cancel_on_second() -> tuple[bool, bool]:
+        task = asyncio.create_task(read_oracle(ctx))
+        await _until(reached.is_set)
+        task.cancel()
+        await asyncio.wait([task])
+        release.set()
+        return task.cancelled(), await _until(lambda: _free(ctx))
+
+    cancelled, freed = asyncio.run(cancel_on_second())
+    assert (cancelled, freed) == (True, True)
+
+    second.slow = lambda: None
+    _counters(first, reads=1800, time=1100000, waits=12, waited=600000)
+    _counters(second, reads=1800, time=1100000, waits=12, waited=600000)
+    clock.ms = 30_000
+    after = {source["name"]: source for source in _read(ctx)["dataSources"]}
+    first_changes = {
+        change["metric"]: (change["delta"], change["previousReadAt"]) for change in after["orders"]["changes"]
+    }
+    assert first_changes == {"session logical reads": ("800", 10_000), "DB time": ("500000", 10_000)}
+    assert [(wait["deltaWaits"], wait["deltaTimeWaitedMs"]) for wait in after["orders"]["waitEvents"]] == [("7", 350.0)]
+
+
 # --- the application's pool ------------------------------------------------------------------------------------------
 
 
