@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from tests.engine.collectors.oracle.fakes import FakeOracleConnection, budget, oracle_error, state, undecodable
 
-from sharpit.engine.collectors.oracle import sessions
+from sharpit.engine.collectors.oracle import sessions, sql_vitals, vitals
 from sharpit.engine.collectors.oracle import sql_sessions as sql
 from sharpit.engine.collectors.oracle.common import State, data_source
 from sharpit.engine.collectors.oracle.limits import RowLimits
@@ -64,7 +64,7 @@ def _collect(*users: dict[str, Any], answers: dict[str, Answer] | None = None, *
         sql.OBJECT_BY_ID: (OBJECT_COLUMNS, [(71, "APP", "ORDERS", None, "TABLE")]),
     }
     current = state(FakeOracleConnection(known | (answers or {})), **options)
-    current.instance_number, current.timed = "1", True
+    current.instance_number, current.timed, current.one_clock = "1", True, True
     sessions.collect(current)
     return current
 
@@ -80,6 +80,85 @@ def _asked(current: State, statement: str) -> list[dict[str, Any]]:
 def _column(current: State, *names: str) -> list[Any]:
     rows: list[dict[str, Any]] = [dict(session) for session in current.sessions]
     return [tuple(row[name] for name in names) if len(names) > 1 else row[names[0]] for row in rows]
+
+
+def _with_clock(answer: Answer) -> State:
+    """The sessions after the settings, which say whether SYSDATE and START_DATE come from one clock."""
+    known = {
+        sql.SESSIONS: _users({}),
+        sql.TRANSACTIONS: (TRANSACTION_COLUMNS, [TRANSACTION]),
+        sql_vitals.PARAMETERS: answer,
+    }
+    current = state(FakeOracleConnection(known))
+    vitals.collect(current)
+    sessions.collect(current)
+    return current
+
+
+def _clock(*values: str | None) -> Answer:
+    return _parameters(*(("time_at_dbtimezone", value) for value in values))
+
+
+def _parameters(*known: tuple[str, str | None]) -> Answer:
+    names = ("name", "value", "isdefault", "ismodified", "ispdb_modifiable")
+    return names, [(name, value, "TRUE", "FALSE", "TRUE") for name, value in known]
+
+
+# measured on Oracle Database Free 23.26 with the time zone +05:30 for the container: SYSDATE follows it with USER_SQL
+# and DATABASE, START_DATE does not. A transaction of a second had the ages 19801 and, with the year 26, 63114076807.
+@pytest.mark.parametrize(
+    ("answer", "shown"),
+    [
+        (_clock("off"), 4),
+        (_clock(), 4),  # assumed for a server without the parameter, not measured
+        (_clock("USER_SQL"), None),
+        (_clock("DATABASE"), None),
+        (_clock(None), None),
+        (_parameters(("fixed_date", None)), 4),
+        (_parameters(("fixed_date", "NONE")), 4),
+        (_parameters(("fixed_date", "2026-01-01-00:00:00")), None),
+        (_parameters(("sysdate_at_dbtimezone", "FALSE")), 4),
+        (_parameters(("sysdate_at_dbtimezone", "TRUE")), None),
+        (_parameters(("sysdate_at_dbtimezone", None)), None),
+        (oracle_error("ORA-00942"), None),
+        ((_clock()[0], [("processes", "300", "TRUE", "FALSE", "TRUE")] * (RowLimits().max_settings + 1)), None),
+        ((_clock()[0], [undecodable("hunter2")]), None),
+    ],
+    ids=[
+        "off",
+        "no such parameter",
+        "user_sql",
+        "database",
+        "no value",
+        "no fixed date",
+        "fixed date none",
+        "a fixed date",
+        "sysdate of the server",
+        "sysdate of the container",
+        "sysdate unknown",
+        "denied",
+        "cut before it",
+        "lost before it",
+    ],
+)
+def test_the_age_of_a_transaction_is_unknown_unless_the_server_has_one_clock(answer: Answer, shown: int | None) -> None:
+    current = _with_clock(answer)
+    assert _column(current, "transactionAgeSeconds", "transactionStatus") == [(shown, "ACTIVE")]
+
+
+@pytest.mark.parametrize(("value", "said"), [("off", False), ("USER_SQL", True)])
+def test_the_section_says_why_the_ages_are_unknown(value: str, said: bool) -> None:
+    assert ("TIME_AT_DBTIMEZONE" in str(_section(_with_clock(_clock(value)))["reason"])) is said
+
+
+def test_the_parameters_of_the_clock_are_no_settings_of_the_report() -> None:
+    known = _parameters(("fixed_date", None), ("sysdate_at_dbtimezone", "FALSE"), ("time_at_dbtimezone", "off"))
+    assert [setting["name"] for setting in _with_clock(known).settings] == []
+
+
+@pytest.mark.parametrize("name", ["fixed_date", "sysdate_at_dbtimezone", "time_at_dbtimezone"])
+def test_the_server_is_asked_for_each_parameter_of_the_clock(name: str) -> None:
+    assert f"'{name}'" in sql_vitals.PARAMETERS
 
 
 # ported: OracleInsightServiceTests.collectsPrivilegedSectionsComputesDeltasAndRedactsStatementLiterals
@@ -136,6 +215,18 @@ def test_the_session_of_sharpit_is_marked() -> None:
 def test_a_session_without_a_counter_has_unknown_open_cursors() -> None:
     current = _collect({}, answers={sql.SESSION_OPEN_CURSORS: (("sid", "open_cursors"), [(7, 1)])})
     assert _column(current, "openCursors") == [None]
+
+
+def test_sessions_without_a_readable_id_share_no_open_cursors() -> None:
+    answers = {sql.SESSION_OPEN_CURSORS: (("sid", "open_cursors"), [(None, 1), (None, 2)])}
+    assert _column(_collect({"sid": None}, {"sid": None}, answers=answers), "openCursors") == [None, None]
+
+
+def test_sessions_without_a_readable_address_share_no_transaction() -> None:
+    first, second = "00\ufffdA", "00\ufffdB"
+    rows = [(address, *TRANSACTION[1:]) for address in (first, second)]
+    current = _collect({"taddr": first}, {"taddr": second}, answers={sql.TRANSACTIONS: (TRANSACTION_COLUMNS, rows)})
+    assert _column(current, "undoBlocks", "transactionAgeSeconds") == [(None, None)] * 2
 
 
 # python-oracledb returns a RAW column as bytes, where JDBC returns hexadecimal text
@@ -353,7 +444,8 @@ HOME = "/home/alice/shop"
         (f"{HOME}/bin/python3.12", f"python{MASK}.{MASK}"),
         (f"{HOME}/", MASK),
         ("C:\\Users\\alice\\", MASK),
-        (f"{'/alice' * 100}/python", "python"),
+        (f"{'/alice' * 12}/python", "python"),
+        (f"{'/alice' * 100}/python", MASK),
         ("python@alice-laptop (TNS V-V)", "python@alice-laptop (TNS V-V)"),
         ("JDBC Thin Client", "JDBC Thin Client"),
         (f"/{'a' * 47}", MASK),  # as long as the column: the server may have cut it inside a folder
@@ -392,6 +484,95 @@ def test_a_token_in_the_names_of_users_and_clients_is_hidden(exposure: Exposure)
     current = _collect(dict.fromkeys(NAMED, token), masker=Masker(exposure, True), exposure=exposure)
     assert len(current.sessions) == 1
     assert token not in str(current.sessions)
+
+
+CUT_NAMES = (
+    "A name of a client that is about as long as its column is withheld: the server may have cut it, and a secret "
+    "without its end is not recognised."
+)
+ADDRESS = "".join(["sync postgresql", "://", "reporting:", "horse-battery-" * 4])  # its "@" was cut off
+
+
+def _name(column: str, said: str, exposure: Exposure = Exposure.MASKED, mask_secrets: bool = True) -> State:
+    return _collect({column: said}, masker=Masker(exposure, mask_secrets), exposure=exposure)
+
+
+@pytest.mark.parametrize("mask_secrets", [True, False])
+@pytest.mark.parametrize("column", ["module", "action"])
+@pytest.mark.parametrize(
+    ("said", "hidden"),
+    [
+        ("a" * 60, False),
+        ("a" * 61, True),
+        ("a" * 64, True),
+        ("a" * 65, True),
+        ("é" * 30, False),
+        ("é" * 31, True),
+        (ADDRESS[:64], True),
+    ],
+    ids=["60", "61", "64", "65", "60 in 2-byte signs", "62 in 2-byte signs", "an address without its end"],
+)
+def test_a_name_that_the_server_may_have_cut_is_hidden(
+    column: str, said: str, hidden: bool, mask_secrets: bool
+) -> None:
+    current = _name(column, said, mask_secrets=mask_secrets)
+    assert _column(current, column) == [MASK if hidden else said]
+    assert _section(current)["reason"] == (CUT_NAMES if hidden else None)
+
+
+@pytest.mark.parametrize(
+    ("size", "hidden"),
+    [(44, False), (45, True), (48, True), (49, False), (80, False), (81, True), (84, True), (85, True)],
+)
+def test_a_program_that_the_server_may_have_cut_is_hidden(size: int, hidden: bool) -> None:
+    said = "a" * size
+    assert _column(_name("program", said), "program") == [MASK if hidden else said]
+
+
+@pytest.mark.parametrize(
+    ("said", "hidden"),
+    [("a" * 64, False), ("a" * 59 + "/", False), ("a" * 60 + "/", True), ("a" * 60 + ":", True)],
+    ids=["a host", "a short path", "a path", "an address"],
+)
+def test_a_machine_that_the_server_may_have_cut_is_hidden_unless_it_is_a_host(said: str, hidden: bool) -> None:
+    assert _column(_name("machine", said), "machine") == [MASK if hidden else said]
+
+
+# measured on Oracle Database Free 23.26: the server refuses a longer one with ORA-28264, so none was cut
+def test_a_client_identifier_as_long_as_its_column_is_whole() -> None:
+    current = _name("client_identifier", "a" * 64)
+    assert _column(current, "clientIdentifier") == ["a" * 64]
+    assert _section(current)["reason"] is None
+
+
+CUT = {"module": 64, "action": 64, "program": 84, "machine": 64}
+
+
+def test_a_cut_address_is_hidden_in_full_too() -> None:
+    full, said = Exposure.FULL, {column: ADDRESS.ljust(84, "x")[:size] for column, size in CUT.items()}
+    current = _collect(said, masker=Masker(full, False), exposure=full)
+    assert _column(current, *CUT) == [(MASK,) * 4]
+    assert _section(current)["reason"] == CUT_NAMES
+
+
+def test_another_long_name_is_shown_in_full() -> None:
+    full, said = Exposure.FULL, {column: "a/b:" * (size // 4) for column, size in CUT.items()}
+    current = _collect(said, masker=Masker(full, True), exposure=full)
+    assert _column(current, *CUT) == [tuple(said.values())]
+    assert _section(current)["reason"] is None
+
+
+def test_the_names_of_a_blocker_follow_the_same_rule_and_the_section_says_so_once() -> None:
+    long = {"module": "a" * 64, "action": "b" * 64}
+    current = _collect(_blocked(99, by=7) | long, answers={sql.SESSION_BY_SID: _users({"sid": 7} | long)})
+    assert _column(current, "module", "action") == [(MASK, MASK)] * 2
+    assert _section(current)["reason"] == CUT_NAMES
+
+
+def test_metadata_only_does_not_say_that_a_name_was_withheld() -> None:
+    current = _name("module", "a" * 64, Exposure.METADATA_ONLY)
+    assert _column(current, "module") == [None]
+    assert _section(current)["reason"] is None
 
 
 @pytest.mark.parametrize(("exposure", "owner"), [(Exposure.METADATA_ONLY, MASK), (Exposure.FULL, "APP")])

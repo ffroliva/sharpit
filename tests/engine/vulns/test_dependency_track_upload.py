@@ -458,7 +458,8 @@ FINISHED = (
 def _not_accepted(server: Server, project: str = f"project {UUID}") -> str:
     host = urlsplit(server.base_uri).netloc
     return (
-        f" The names and versions of all installed packages were sent to {host} ({project}), which did not accept them."
+        f" The names and versions of all installed packages were sent to {host} ({project}), "
+        "which did not accept them. An upload replaces the project's component list."
     )
 
 
@@ -474,6 +475,31 @@ def test_a_scan_with_an_upload_names_the_server_and_the_project(
     scan = _scan(tmp_state_dir, monkeypatch, api_key, server, UPLOAD_BOM="true")["scan"]
     assert scan["status"] == "PARTIAL"
     assert scan["message"] == f"Scan completed against {NAME}.{_sent(server)}{FINISHED}"
+
+
+PAGE_TEXTS = Path(__file__).parents[2] / "fixtures" / "dependency_track_upload_texts.json"
+
+
+# new: the tests of the Dependencies page read these texts, so a changed wording must reach them
+def test_the_page_is_tested_with_the_texts_of_the_server(
+    serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    server = _upload_server(serve)
+    refusing = _upload_server(serve, accept=_json_reply({}, 500))
+    settings = _by_name() | {"UPLOAD_BOM": "true"}
+    environ = {"BASE_URI": server.base_uri, "API_KEY": api_key, **settings}
+    before = _service(tmp_state_dir, monkeypatch, **{PREFIX + name: value for name, value in environ.items()}).report()
+    texts = {
+        "scanner": before["scan"]["scanner"],
+        "announcement": _announced(server, "project 'orders' version '1.0'"),
+        "before": before["scan"]["message"],
+        "scanned": _scan(tmp_state_dir, monkeypatch, api_key, server, **settings)["scan"]["message"],
+        "failed": _scan(tmp_state_dir, monkeypatch, api_key, refusing, **settings)["scan"]["message"],
+    }
+    assert before["scan"]["message"].endswith(texts["announcement"])
+    hosts = [urlsplit(each.base_uri).netloc for each in (server, refusing)]
+    shown = {name: text.replace(hosts[0], "dt.test").replace(hosts[1], "dt.test") for name, text in texts.items()}
+    assert shown == json.loads(PAGE_TEXTS.read_text(encoding="utf-8"))
 
 
 UNCONFIRMED = (
@@ -700,13 +726,14 @@ def test_a_redirected_upload_says_that_the_list_was_sent(
     assert _request_paths(server) == [("PUT", "/api/v1/bom")]
 
 
-# the genuine case: a connection that was never made carried nothing
+# a connection that was never made carried nothing, and the next scan uploads: the text says both
 def test_an_unreachable_server_is_not_said_to_have_the_list(
     serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
 ) -> None:
-    unreachable = SimpleNamespace(base_uri="http://127.0.0.1:1")
-    message = _scan(tmp_state_dir, monkeypatch, api_key, unreachable, UPLOAD_BOM="true")["scan"]["message"]  # type: ignore[arg-type]
-    assert message == f"{NAME} scan failed: {NAME} BOM upload failed: the server could not be reached."
+    unreachable: Any = SimpleNamespace(base_uri="http://127.0.0.1:1")
+    message = _scan(tmp_state_dir, monkeypatch, api_key, unreachable, UPLOAD_BOM="true")["scan"]["message"]
+    failed = f"{NAME} scan failed: {NAME} BOM upload failed: the server could not be reached."
+    assert message == f"{failed} Nothing was uploaded. {_announced(unreachable)}"
 
 
 # new: Dependency-Track 4.13.6 answers 401, not 403, when the key may upload but not create the project
@@ -1098,7 +1125,9 @@ def test_metadata_only_hides_the_message_of_a_scan_that_uploads_nothing(
     options: dict[str, Any] = {"vulnerabilities_dependency_track_upload_bom": False, "expose_values": "METADATA_ONLY"}
     with _console(tmp_state_dir, monkeypatch, api_key, server, **options) as client:
         report = client.post(f"{API}/cli/tools/get_vulnerabilities_report", json={}).json()
+        page = client.get(f"{API}/vulnerabilities").json()
     assert report["scan"]["message"] is None
+    assert page["scan"]["message"].startswith("Dependency inventory loaded.")  # the page offers no scan without it
 
 
 # new: an agent reads the tool list before it runs the scan

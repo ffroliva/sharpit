@@ -388,7 +388,8 @@ def test_the_sampler_has_the_rates_that_are_set(threshold: int, target: int, flo
     ).sampler
     assert sampler is not None
     rates = sampler.settings
-    assert (rates.threshold_per_second, rates.target_per_second, rates.per_route_floor_per_second) == used
+    shown = (rates.threshold_per_second, rates.target_per_second, rates.per_route_floor_per_second)
+    assert shown == used
 
 
 def test_a_paused_journal_does_not_ask_the_sampler() -> None:

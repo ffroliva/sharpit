@@ -153,6 +153,7 @@ class State:
     rac_cluster: bool | None = None
     statistics_level: str = UNKNOWN
     timed: bool | None = None  # whether the server measures times; None is unknown
+    one_clock: bool = False  # whether SYSDATE is known to tell the time of the views' own dates
     open_cursors_limit: str | None = None
     sections: dict[str, SectionState] = field(default_factory=lambda: {})
     capabilities: list[Capability] = field(default_factory=lambda: [])

@@ -87,10 +87,10 @@ class Comparisons:
             for metric in (*state.vital_signs, *state.time_model)
             if metric["id"] in _CUMULATIVE and metric["value"] is not None
         }
-        waits = {
+        waits: dict[_Key, tuple[int, float | None]] = {
             (wait["scope"], wait["event"]): (int(wait["totalWaits"]), wait["timeWaitedMs"])
             for wait in state.wait_events
-            if wait["totalWaits"] is not None
+            if wait["event"] is not None and wait["totalWaits"] is not None
         }
         baseline = instances.get(state.instance_number)
         if (

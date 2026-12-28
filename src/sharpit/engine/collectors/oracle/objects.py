@@ -1,11 +1,13 @@
 """The indexes and tables of the selected schema.
 
 Names join the catalog with what other views say about the same object. A name that is missing there is unknown when
-the view was not read to its end, and never a zero."""
+the view was not read to its end, and never a zero. A null name, of which the driver could decode a part only, joins
+nothing: two objects without a readable name are not one."""
 
 from __future__ import annotations
 
 from collections import defaultdict
+from typing import Any
 
 from sharpit.engine.collectors.oracle import sql_objects as sql
 from sharpit.engine.collectors.oracle.common import CONTAINER, SCHEMA, UNKNOWN, Outcome, State, grant_hint, metric
@@ -89,8 +91,8 @@ class _Segments:
             self._add(row["segment_name"], str(row["segment_type"]).upper(), counter(row["total_bytes"]))
         return outcome
 
-    def _add(self, name: str, kind: str, size: str | None) -> None:
-        if size is None:
+    def _add(self, name: str | None, kind: str, size: str | None) -> None:
+        if name is None or size is None:
             return
         if kind.startswith("TABLE") or "CLUSTER" in kind:
             self.tables[name] += int(size)
@@ -108,10 +110,10 @@ class _Segments:
             return Outcome(None)
         outcome = state.query(section, source, sql.SEGMENT_STATISTICS, binds, _SEGMENTS, SCHEMA)
         for row in _values(outcome.rows):
-            value = counter(row["stat_value"])
-            if value is not None and not (value == "0" and state.statistics_level == UNKNOWN):
+            name, value = row["object_name"], counter(row["stat_value"])
+            if name is not None and value is not None and not (value == "0" and state.statistics_level == UNKNOWN):
                 kind = str(row["object_type"]).upper().split(" ")[0]  # INDEX PARTITION counts for its index
-                self.statistics[kind, row["object_name"], str(row["statistic_name"]).lower()] += int(value)
+                self.statistics[kind, name, str(row["statistic_name"]).lower()] += int(value)
         return outcome
 
     def statistic(self, kind: str, name: str, statistic: str) -> str | None:
@@ -144,8 +146,9 @@ def _indexes(state: State, schema: str, segments: _Segments) -> None:
         status = _status(state.text(row["status"]), partitioned, broken)
         unusable.append(None if status is None or status.upper() == "N/A" else status.upper().startswith("UNUSABLE"))
         # An index can belong to another schema than its table; the views below were asked for this one only.
-        own = name if row["schema_name"] == schema else ""
+        own = (name if row["schema_name"] == schema else None) or ""  # no name is empty
         used = usage.get(own, {})
+        known = all_keys and None not in (table, name)
         state.indexes.append(
             {
                 "schemaName": state.exposed("oracle.schema", schema),
@@ -158,7 +161,7 @@ def _indexes(state: State, schema: str, segments: _Segments) -> None:
                 "partitioned": partitioned,
                 "unusablePartitions": broken,
                 "orphanedEntries": _flag(row["orphaned_entries"]),
-                "supportsForeignKey": True if (table, name) in supporting else False if all_keys else None,
+                "supportsForeignKey": True if (table, name) in supporting else False if known else None,
                 "blevel": integer(row["blevel"]),
                 "leafBlocks": counter(row["leaf_blocks"]),
                 "distinctKeys": counter(row["distinct_keys"]),
@@ -172,8 +175,8 @@ def _indexes(state: State, schema: str, segments: _Segments) -> None:
                 "rowLockWaits": segments.statistic("INDEX", own, "row lock waits"),
             }
         )
-    known = _whole(catalog.rows) and None not in unusable
-    total = str(unusable.count(True)) if known else None
+    complete = _whole(catalog.rows) and None not in unusable
+    total = str(unusable.count(True)) if complete else None
     state.vital_signs.append(
         metric("schema_unusable_indexes", "Unusable schema indexes", total, "count", SCHEMA, source)
     )
@@ -183,15 +186,17 @@ def _unusable_partitions(state: State, schema: str) -> tuple[dict[str, int | Non
     """The unusable partitions of the indexes that have some, and whether the other indexes are known to have none."""
     binds, cap = {"schema": schema}, state.limits.max_indexes
     rows = state.rows("indexes", "SYS.ALL_IND_PARTITIONS", sql.UNUSABLE_INDEX_PARTITIONS, binds, cap, SCHEMA)
-    return {row["index_name"]: integer(row["unusable_partitions"]) for row in _values(rows)}, _whole(rows)
+    found = _values(rows)
+    parts = {row["index_name"]: integer(row["unusable_partitions"]) for row in found if row["index_name"] is not None}
+    return parts, _whole(rows)
 
 
 def _broken_parts(row: Row, partitions: tuple[dict[str, int | None], bool]) -> int | None:
     if not _flag(row["partitioned"]):
         return 0
     found, whole = partitions
-    left_out = str(row["index_type"]).upper() == "DOMAIN"  # by the statement
-    return found.get(row["index_name"], 0 if whole and not left_out else None)
+    name, left_out = row["index_name"], str(row["index_type"]).upper() == "DOMAIN"  # by the statement
+    return found.get(name, 0 if whole and not left_out and name is not None else None)
 
 
 def _status(status: str | None, partitioned: bool, broken: int | None) -> str | None:
@@ -219,7 +224,7 @@ def _usage(state: State, schema: str) -> dict[str, Row]:
             f"{f'; last flush {flushed}' if flushed else ''}). Missing or zero access counts never prove an index is "
             "safe to drop."
         )
-    return {row["index_name"]: row for row in outcome.rows.values}
+    return {row["index_name"]: row for row in outcome.rows.values if row["index_name"] is not None}
 
 
 def _supporting_indexes(state: State, schema: str) -> tuple[set[tuple[str, str]], bool]:
@@ -228,20 +233,21 @@ def _supporting_indexes(state: State, schema: str) -> tuple[set[tuple[str, str]]
     binds = {"schema": schema}
     key_rows = state.rows("indexes", "SYS.ALL_CONSTRAINTS", sql.FOREIGN_KEY_COLUMNS, binds, _FOREIGN_KEYS, SCHEMA)
     column_rows = state.rows("indexes", "SYS.ALL_IND_COLUMNS", sql.INDEX_LEADING_COLUMNS, binds, _INDEX_COLUMNS, SCHEMA)
-    keys: dict[tuple[str, str], set[str]] = defaultdict(set)
+    keys: dict[tuple[Any, Any], set[Any]] = defaultdict(set)  # any of the names can be null
     for row in _values(key_rows):
         keys[row["table_name"], row["constraint_name"]].add(row["column_name"])
     if keys and not _whole(key_rows):
         keys.popitem()  # the last key may have more columns than were read
     by_table: dict[str, set[frozenset[str]]] = defaultdict(set)
-    for (table, _constraint), columns in keys.items():
-        by_table[table].add(frozenset(columns))
-    leading: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for (table, constraint), columns in keys.items():
+        if None not in (table, constraint, *columns):
+            by_table[table].add(frozenset(columns))
+    leading: dict[tuple[Any, Any], set[Any]] = defaultdict(set)
     supporting: set[tuple[str, str]] = set()
     for row in _values(column_rows):  # in the order of the columns
         index = row["table_name"], row["index_name"]
         leading[index].add(row["column_name"])
-        if leading[index] in by_table.get(index[0], ()):
+        if None not in index and leading[index] in by_table.get(index[0], ()):
             supporting.add(index)
     return supporting, _whole(key_rows) and _whole(column_rows)
 
@@ -255,7 +261,8 @@ def _tables(state: State, schema: str, segments: _Segments) -> None:
     lob_rows = state.rows("tables", "SYS.ALL_LOBS", sql.SCHEMA_LOBS, binds, state.limits.max_tables * 4, SCHEMA)
     lobs: dict[str, list[str]] = defaultdict(list)
     for row in _values(lob_rows):
-        lobs[row["table_name"]] += [row[column] for column in ("segment_name", "index_name") if row[column]]
+        if row["table_name"] is not None:
+            lobs[row["table_name"]] += [row[column] for column in ("segment_name", "index_name") if row[column]]
     all_sizes = segments.read("tables")
     for row in catalog.rows.values:
         name = row["table_name"]

@@ -335,6 +335,26 @@ def _asks(
     return asks, limitations
 
 
+@dataclass(frozen=True, slots=True)
+class _ObservationSlice:
+    observations: list[Row]
+    omitted: int
+    insufficient: int
+    partial: int
+
+
+@dataclass(frozen=True, slots=True)
+class _WindowCoverage:
+    requests: int
+    coverage: list[Row]
+    not_run: list[str]
+    not_exercised: list[str]
+    not_exercised_omitted: int
+    evaluated_checks: list[str]
+    complete_window: bool | None
+    exercised_owner_counts: dict[str, int]
+
+
 def agent_list(report: Row, query: str | None, limit: int | None, steps: Steps) -> Row:
     """The report's observations matching ``query``, at most ``limit`` (``RuntimeInsightsAgentView.list``)."""
     asked = (query or "").strip()
@@ -343,24 +363,18 @@ def agent_list(report: Row, query: str | None, limit: int | None, steps: Steps) 
         unavailable = _Next(steps).ask(
             "get_config", "query", JOURNAL_SETTINGS, "whether the runtime journal is enabled"
         )
-        return _list(
-            False,
-            report["unavailableReason"],
-            asked,
-            0,
-            [],
-            [],
-            [],
-            0,
-            [],
-            0,
-            [],
-            unavailable.rows,
-            incomplete=(0, 0),
+        empty_window = _WindowCoverage(
+            requests=0,
+            coverage=[],
+            not_run=[],
+            not_exercised=[],
+            not_exercised_omitted=0,
             evaluated_checks=[],
             complete_window=None,
             exercised_owner_counts={},
         )
+        empty_slice = _ObservationSlice(observations=[], omitted=0, insufficient=0, partial=0)
+        return _list(False, report["unavailableReason"], asked, empty_window, empty_slice, [], unavailable.rows)
     matching = [o for o in report["observations"] if _matches(o, asked)]
 
     def exact(row: Row) -> bool:  # a subject named exactly lists first, and its lead row is the one followed up
@@ -379,33 +393,54 @@ def agent_list(report: Row, query: str | None, limit: int | None, steps: Steps) 
     steps_out = asks.then(follow) if asked.lower() == "diff" else follow.then(asks)
     counts = Counter(o["status"] for o in matching)
     owners = dict(report.get("exercisedOwnerCounts") or {}) if asked.lower() == ALL else {}
-    return _list(
-        True, None, asked, requests, report["coverage"], _checks_not_run(report["checks"]),
-        [_compact(o) for o in listed], len(matching) - len(listed), report["notExercised"][:shown],
-        len(report["notExercised"]) - shown + report["notExercisedOmitted"], limitations, steps_out,
-        incomplete=(counts["INSUFFICIENT"], counts["PARTIAL"]),
+    window = _WindowCoverage(
+        requests=requests,
+        coverage=report["coverage"],
+        not_run=_checks_not_run(report["checks"]),
+        not_exercised=report["notExercised"][:shown],
+        not_exercised_omitted=len(report["notExercised"]) - shown + report["notExercisedOmitted"],
         evaluated_checks=_evaluated_checks(report["checks"]),
         complete_window=_complete_window(report["window"]),
         exercised_owner_counts=owners,
-    )  # fmt: skip
+    )
+    matched = _ObservationSlice(
+        observations=[_compact(o) for o in listed],
+        omitted=len(matching) - len(listed),
+        insufficient=counts["INSUFFICIENT"],
+        partial=counts["PARTIAL"],
+    )
+    return _list(True, None, asked, window, matched, limitations, steps_out)
 
 
 def _list(
-    available: bool, reason: object, query: str, requests: int, coverage: list[Row], not_run: list[str],
-    observations: list[Row], omitted: int, not_exercised: list[str], not_exercised_omitted: int,
-    limitations: list[str], next_steps: list[Row], *, incomplete: tuple[int, int],
-    evaluated_checks: list[str], complete_window: bool | None, exercised_owner_counts: dict[str, int],
-) -> Row:  # fmt: skip
-    """``incomplete`` is (INSUFFICIENT, PARTIAL) over every matching observation, rows cut by the limit included."""
-    insufficient, partial = incomplete
+    available: bool,
+    reason: object,
+    query: str,
+    window: _WindowCoverage,
+    matched: _ObservationSlice,
+    limitations: list[str],
+    next_steps: list[Row],
+) -> Row:
+    """``matched`` holds the listed rows plus (INSUFFICIENT, PARTIAL) counts over every matching observation."""
     return {
-        "available": available, "unavailableReason": reason, "query": query, "requests": requests,
-        "coverage": coverage, "checksNotRun": not_run, "observations": observations, "omitted": omitted,
-        "notExercised": not_exercised, "notExercisedOmitted": not_exercised_omitted, "limitations": limitations,
-        "next": next_steps, "insufficient": insufficient, "partial": partial,
-        "evaluatedChecks": evaluated_checks, "completeWindow": complete_window,
-        "exercisedOwnerCounts": exercised_owner_counts,
-    }  # fmt: skip
+        "available": available,
+        "unavailableReason": reason,
+        "query": query,
+        "requests": window.requests,
+        "coverage": window.coverage,
+        "checksNotRun": window.not_run,
+        "observations": matched.observations,
+        "omitted": matched.omitted,
+        "notExercised": window.not_exercised,
+        "notExercisedOmitted": window.not_exercised_omitted,
+        "limitations": limitations,
+        "next": next_steps,
+        "insufficient": matched.insufficient,
+        "partial": matched.partial,
+        "evaluatedChecks": window.evaluated_checks,
+        "completeWindow": window.complete_window,
+        "exercisedOwnerCounts": window.exercised_owner_counts,
+    }
 
 
 def unknown_observation(detail: Row) -> bool:

@@ -28,6 +28,7 @@ _MASKER = Masker(Exposure.MASKED, True)
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 _NOT_SENT: tuple[Kind, ...] = ("address", "cleartext", "connect", "tls")
 _REPLACES = "; an upload replaces the project's component list."
+_NOT_ACCEPTED = ", which did not accept them. An upload replaces the project's component list."
 # 4.13.6 answers processing=false for a token it does not know, too, so the end of the analysis cannot be seen
 PROCESSED = (
     " The server accepted the list and reports it as processed; sharpit cannot confirm that its analysis has ended, "
@@ -46,7 +47,7 @@ _POLL_STATUS_CAUSES = {
 
 
 class UploadError(Exception):
-    """Fatal upload or workflow error; ``str()`` names the target when it may have received the package list."""
+    """Fatal upload or workflow error; ``str()`` names the target, which the next scan uploads to again."""
 
 
 def shown_setting(setting: str, credentials: Iterable[str]) -> str:
@@ -145,9 +146,9 @@ def _submit_bom(transport: ProviderTransport, target: UploadTarget, encoded_bom:
         )
     except ProviderHttpError as error:
         if error.kind in _NOT_SENT:
-            note = ""
+            note = f" Nothing was uploaded. {target.announcement()}"
         elif error.kind == "redirect" or (error.kind == "status" and (error.status or 0) < 500):
-            note = target.sent("were sent to", ", which did not accept them.")
+            note = target.sent("were sent to", _NOT_ACCEPTED)
         else:  # the server may have processed the list
             note = target.sent("may have reached")
         raise UploadError(failure_text(error, _upload_status_causes(target)) + note) from None
@@ -174,6 +175,29 @@ def _poll_state(root: dict[str, Any]) -> Literal["done", "processing", "failed",
     return "unknown" if upper in ("PENDING", "IN_PROGRESS") else "done"
 
 
+_PollStep = Literal["done", "processing", "failed", "unknown", "retry_legacy", "expired"]
+
+
+def _poll_once(
+    transport: ProviderTransport,
+    target: UploadTarget,
+    encoded: str,
+    use_legacy: bool,
+    deadline: ScanDeadline,
+) -> _PollStep:
+    prefix = "/api/v1/bom/token/" if use_legacy else "/api/v1/event/token/"
+    what = f"{DISPLAY_NAME} BOM processing poll"
+    try:
+        answer = transport.get_json(prefix + encoded, None, _MAX_RESPONSE_BYTES, what)
+    except ProviderHttpError as error:
+        if error.status == 404 and not use_legacy:
+            return "retry_legacy"
+        if error.kind == "deadline" or deadline.check_expired():
+            return "expired"
+        raise UploadError(failure_text(error, _POLL_STATUS_CAUSES) + target.sent()) from None
+    return _poll_state(as_object(answer))
+
+
 def _await_processing(
     transport: ProviderTransport,
     target: UploadTarget,
@@ -185,19 +209,13 @@ def _await_processing(
     encoded = quote(token, safe="")
     use_legacy = False
     delay = INITIAL_POLL_SECONDS
-    what = f"{DISPLAY_NAME} BOM processing poll"
     while not deadline.check_expired():
-        prefix = "/api/v1/bom/token/" if use_legacy else "/api/v1/event/token/"
-        try:
-            answer = transport.get_json(prefix + encoded, None, _MAX_RESPONSE_BYTES, what)
-        except ProviderHttpError as error:
-            if error.status == 404 and not use_legacy:
-                use_legacy = True
-                continue
-            if error.kind == "deadline" or deadline.check_expired():
-                break
-            raise UploadError(failure_text(error, _POLL_STATUS_CAUSES) + target.sent()) from None
-        state = _poll_state(as_object(answer))
+        state = _poll_once(transport, target, encoded, use_legacy, deadline)
+        if state == "retry_legacy":
+            use_legacy = True
+            continue
+        if state == "expired":
+            break
         if state == "failed":
             raise UploadError(f"{DISPLAY_NAME} BOM analysis workflow reported status FAILED.{target.sent()}")
         if state == "done":

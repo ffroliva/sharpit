@@ -6,7 +6,15 @@ from sharpit.engine.collectors.oracle import sql_sessions as sql
 from sharpit.engine.collectors.oracle.common import CONTAINER, SCHEMA, State
 from sharpit.engine.collectors.oracle.dto import Session
 from sharpit.engine.collectors.oracle.queries import Row
-from sharpit.engine.collectors.oracle.values import client_exposed, counter, integer, micros_to_millis, optional_exposed
+from sharpit.engine.collectors.oracle.values import (
+    client_exposed,
+    counter,
+    integer,
+    micros_to_millis,
+    optional_exposed,
+    withheld,
+)
+from sharpit.engine.masking import MASK
 
 _MAX_OBJECTS = 25
 _MAX_BLOCKERS = 10
@@ -16,6 +24,14 @@ _STATNAME = "SYS.V_$STATNAME"
 _SESSTAT = "SYS.V_$SESSTAT"
 _LOCK = "SYS.V_$LOCK"
 _NO_TRANSACTIONS = f"{_TRANSACTION} is inaccessible; open transaction ages and undo blocks are unknown."
+_NO_AGES = (
+    "Transaction ages are unknown: TIME_AT_DBTIMEZONE, SYSDATE_AT_DBTIMEZONE or FIXED_DATE gives SYSDATE another time "
+    "than START_DATE, or these parameters could not be read."
+)
+_CUT_NAMES = (
+    "A name of a client that is about as long as its column is withheld: the server may have cut it, and a secret "
+    "without its end is not recognised."
+)
 _NO_CURSORS = "is inaccessible; per-session open cursor counts are unknown."
 _NO_LOCKS = f"{_LOCK} is inaccessible; enqueue lock modes (TX/TM) could not be read."
 _MORE_OBJECTS = f"Only {_MAX_OBJECTS} objects are looked up by their id; the names of the others are unknown."
@@ -81,6 +97,9 @@ def _beside(state: State, source: str, statement: str, binds: Row, cap: int, den
 def _transactions(state: State) -> dict[str, Row]:
     cap = state.limits.max_sessions
     rows = _beside(state, _TRANSACTION, sql.TRANSACTIONS, {}, cap, _NO_TRANSACTIONS)
+    if rows and not state.one_clock:
+        state.sections["sessions"].reason(_NO_AGES)
+        rows = [row | {"age_seconds": None} for row in rows]
     return {address: row for row in rows if (address := _address(row["addr"])) is not None}
 
 
@@ -90,14 +109,14 @@ def _address(value: object) -> str | None:
     return text.upper() or None
 
 
-def _open_cursors(state: State) -> dict[str | None, str | None]:
+def _open_cursors(state: State) -> dict[str, str | None]:
     found = _beside(state, _STATNAME, sql.OPEN_CURSORS_STAT_ID, {}, 1, f"{_STATNAME} {_NO_CURSORS}")
     statistic = integer(found[0]["stat_id"]) if found else None
     if statistic is None:
         return {}
     binds, cap = {"stat_id": statistic}, max(state.limits.max_sessions, 200)
     rows = _beside(state, _SESSTAT, sql.SESSION_OPEN_CURSORS, binds, cap, f"{_SESSTAT} {_NO_CURSORS}")
-    return {counter(row["sid"]): counter(row["open_cursors"]) for row in rows}
+    return {sid: counter(row["open_cursors"]) for row in rows if (sid := counter(row["sid"])) is not None}
 
 
 class _Objects:
@@ -134,7 +153,7 @@ def _is(value: object, *names: str) -> bool:
 
 
 def _session(
-    state: State, row: Row, transaction: Row | None, cursors: dict[str | None, str | None], objects: _Objects
+    state: State, row: Row, transaction: Row | None, cursors: dict[str, str | None], objects: _Objects
 ) -> Session:
     sid, used = counter(row["sid"]), transaction or {}
     waiting = _is(row["state"], "WAITING")
@@ -155,13 +174,13 @@ def _session(
         "waitTimeMs": micros_to_millis(state.micros(row["wait_time_micro"]), waiting),
         "lastCallSeconds": integer(row["last_call_et"]),
         "sqlId": state.text(row["sql_id"]),
-        "module": _optional(state, "oracle.session.module", row["module"]),
-        "action": _optional(state, "oracle.session.action", row["action"]),
-        "clientIdentifier": _optional(state, "oracle.session.client_id", row["client_identifier"]),
-        "program": client_exposed("oracle.session.program", row["program"], state.masker, state.exposure, program=True),
-        "machine": state.exposed("oracle.session.machine", row["machine"]),
+        "module": _client(state, row, "module"),
+        "action": _client(state, row, "action"),
+        "clientIdentifier": _client(state, row, "client_identifier"),
+        "program": _client(state, row, "program"),
+        "machine": _client(state, row, "machine"),
         "serviceName": state.exposed("oracle.session.service", row["service_name"]),
-        "openCursors": cursors.get(sid),
+        "openCursors": cursors.get(sid or ""),
         "transactionStatus": state.text(used["status"]) if transaction else opened,
         "transactionAgeSeconds": integer(used.get("age_seconds")),
         "undoBlocks": counter(used.get("used_ublk")),
@@ -176,8 +195,17 @@ def _session(
     }
 
 
-def _optional(state: State, key: str, value: object) -> str | None:
-    """What the application says about its own work, often a user's id: METADATA_ONLY does not say that there is one."""
+def _client(state: State, row: Row, column: str) -> str | None:
+    """What a client says of itself. The module, the action and the client identifier are often a user's id:
+    METADATA_ONLY does not say that there is one."""
+    key, value = f"oracle.session.{column}", row[column]
+    if withheld(column, value, state.exposure):
+        state.sections["sessions"].reason(_CUT_NAMES)
+        return MASK
+    if column == "machine":
+        return state.exposed(key, value)
+    if column == "program":
+        return client_exposed(key, value, state.masker, state.exposure, program=True)
     return optional_exposed(key, value, state.masker, state.exposure)
 
 

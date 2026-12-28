@@ -628,8 +628,9 @@ async def _run_broken_final_send(app: FastAPI, path: str) -> None:
         if message["type"] == "http.response.body":
             raise ConnectionResetError("client closed socket")
 
+    scope = _http_scope("GET", path)
     with pytest.raises(ConnectionResetError):
-        await app(_http_scope("GET", path), _recv_empty, send_broken)
+        await app(scope, _recv_empty, send_broken)
 
 
 def _disconnect_app(engine: Any) -> FastAPI:

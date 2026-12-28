@@ -367,6 +367,11 @@ def _live_leg_filters() -> dict[str, str]:
     return result
 
 
+def _oracledb_job() -> str:
+    """The nightly's Oracle job: its live tests have no leg in ci.yml, where they would slow every pull request."""
+    return NIGHTLY_LIVE.split("\n  oracledb:\n", 1)[1]
+
+
 # One collection of tests/live, then each leg's CI ``-k`` filter applied to those items by pytest's own
 # ``deselect_by_keyword`` (what ``-k`` runs), instead of one nested collection per leg.
 _LIVE_LEG_COLLECTOR = """
@@ -407,7 +412,7 @@ def test_the_live_legs_partition_the_live_tests(tmp_path: Path) -> None:
             sys.executable,
             "-c",
             _LIVE_LEG_COLLECTOR,
-            json.dumps(_live_leg_filters()),
+            json.dumps({**_live_leg_filters(), "oracledb": re.search(r"-n 0\s+-k (\w+)", _oracledb_job())[1]}),
             str(result_file),
             "--collect-only",
             "-q",
@@ -1155,6 +1160,40 @@ def test_the_nightly_pins_the_oracle_legs_ci_pins() -> None:
     # The SQLite leg needs no server, so only CI runs it (in its mysql84 job).
     ci = {key: legs.replace(" sqlite-default=2817", "") for key, _, legs in _live_rows(CI)}
     assert _live_rows(NIGHTLY_LIVE) == [(key, image, ci[key]) for key, image in NIGHTLY_IMAGES]
+
+
+def _panel_source() -> str:
+    return (Path(__file__).parent / "live" / "test_oracledb_panel.py").read_text(encoding="utf-8")
+
+
+def test_the_oracledb_job_requires_every_test_of_the_panel() -> None:
+    required = _oracledb_job().split("scripts/ci/check_live_tests.py oracledb.xml --require", 1)[1].split()
+    defined = re.findall(r"^def (test_\w+)", _panel_source(), re.MULTILINE)
+    assert [spec.partition("=")[0] for spec in required] == ["test_a_server_answers", *defined]
+    assert [spec for spec in required if not re.fullmatch(r"\w+=[1-9]\d*", spec)] == []
+
+
+def test_the_oracledb_job_starts_the_image_of_the_live_fixture() -> None:
+    fixture = (Path(__file__).parent / "live" / "conftest.py").read_text(encoding="utf-8")
+    image = "".join(re.search(r'"(gvenzl/oracle-free:[\w.-]+)"\s+"(@sha256:[0-9a-f]{64})"', fixture).groups())
+    assert f"IMAGE: {image}\n" in _oracledb_job()
+
+
+def test_the_oracledb_job_makes_and_masks_its_password() -> None:
+    made, masked, used = (
+        _oracledb_job().find(text) for text in ("$(openssl rand", '"::add-mask::$password"', "docker run")
+    )
+    assert 0 < made < masked < used
+
+
+def test_a_push_runs_only_the_oracledb_job_of_the_nightly() -> None:
+    push = NIGHTLY_LIVE.split("  push:\n", 1)[1].split("  schedule:\n", 1)[0]
+    server = NIGHTLY_LIVE.split("\n  server:\n", 1)[1].split("\n  oracledb:\n", 1)[0]
+    assert 'branches: [main, mvp, "release/**"]' in push
+    for path in ("src/sharpit/engine/collectors/oracle/**", "src/sharpit/engine/masking.py", "uv.lock"):
+        assert f'- "{path}"' in push
+    assert "if: ${{ github.event_name != 'push' && !inputs.oracledb_only }}" in server
+    assert "    if:" not in _oracledb_job().split("    steps:", 1)[0]
 
 
 RELEASE = (Path(__file__).parent.parent / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")

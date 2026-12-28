@@ -491,7 +491,7 @@ class RuntimeJournal:
         with self._lock:
             try:
                 if flagged is None:
-                    flagged = _flagged(cast("Mapping[str, object]", prepared[0]))
+                    flagged = _flagged(cast("Event", prepared[0]))
                 return self._append((*prepared, flagged), source)
             except Exception:  # noqa: BLE001 - as above
                 self._dropped[FAILED] += 1
@@ -503,17 +503,15 @@ class RuntimeJournal:
             self._dropped[source] += 1  # suspended, or a source not configured: counted, never silently lost
             return False
         if source == "http":
-            self._route_totals.record_event(cast("Mapping[str, object]", stored))  # kept or not: counted, as BootUI
+            self._route_totals.record_event(cast("Event", stored))  # kept or not: counted, as BootUI
         stamp = time.time_ns() // 1_000_000
         max_bytes = self.max_bytes
         if size > max_bytes:
             self._dropped[source] += 1  # one event larger than the whole byte bound
-            self._lose(cast("Mapping[str, object]", stored), stamp, stamp)  # EvidenceRing.add (v2.3.0): lost too
+            self._lose(cast("Event", stored), stamp, stamp)  # EvidenceRing.add (v2.3.0): lost too
             return False
         if started < 0:  # a producer that did not say where this event starts
-            started = (
-                _lost_start(cast("Mapping[str, object]", stored), stamp, sys.maxsize) or 0
-            )  # uncapped: now is later
+            started = _lost_start(cast("Event", stored), stamp, sys.maxsize) or 0  # uncapped: now is later
         self._events.append((cast("dict[str, object]", stored), size, stamp, started, flagged))
         self._bytes += size
         self._flagged += flagged

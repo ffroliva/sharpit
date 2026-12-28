@@ -528,7 +528,8 @@ def test_severity_and_score(
 ) -> None:
     server = serve(NexusIq([component("lib", "1.0.0", issue(**listed))], [detail(**answered)]))
     found = only(scan(server))
-    assert (found.get("severity"), found.get("score"), found.get("cvssVersion")) == expected
+    shown = (found.get("severity"), found.get("score"), found.get("cvssVersion"))
+    assert shown == expected
 
 
 @pytest.mark.parametrize(

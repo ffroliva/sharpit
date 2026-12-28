@@ -130,16 +130,53 @@ test.describe('§10.6 vulnerabilities states', () => {
     await expect(panel(page)).toHaveAttribute('data-phase', 'results');
     await expect(page.locator('main')).toContainText(`1 of ${base.total} packages have 1 known vulnerability`);
     await expect(page.locator('main tbody tr', { hasText: ADVISORY })).toContainText('HIGH');
-    await expect(scanButton(page)).toHaveText('Scan again');
+    await expect(scanButton(page)).toHaveText('Scan again with OSV.dev');
+    await expect(scanButton(page)).toBeFocused(); // the browser took the focus while the button was disabled
+  });
+
+  /** The server's answer to a scan while `activeOperation` holds the lock that every scan shares. */
+  const busyWith = (activeOperation: string) => ({
+    error: 'sharpit action already in progress',
+    operation: 'vulnerabilities-scan',
+    activeOperation,
+    message: `Operation 'vulnerabilities-scan' cannot start while '${activeOperation}' is in progress.`,
+  });
+
+  test('settings changed under an open page: the new text first, the scan after a second press', async ({ page }) => {
+    const base = await serverReport(page);
+    const posts: string[] = [];
+    await page.route('**/api/vulnerabilities/scan', (route) => {
+      posts.push(route.request().url());
+      return route.fulfill({ json: scanned(base) });
+    });
+    await openPanel(page, 'vulnerabilities');
+    await expect(panel(page)).toHaveAttribute('data-phase', 'never-scanned');
+    const message = 'A scan uploads the package list to dt.test.';
+    await stubReport(page, (report) => ({ ...report, scan: { ...report.scan, scanner: 'OWASP Dependency-Track', message } }));
+    await scanButton(page).dblclick();
+    await expect(page.locator('main')).toContainText('No scan was started');
+    await expect(page.locator('main')).toContainText(message);
+    await expect(scanButton(page)).toHaveText('Scan with OWASP Dependency-Track');
+    expect(posts).toEqual([]);
+    await scanButton(page).click();
+    await expect(panel(page)).toHaveAttribute('data-phase', 'results');
+    expect(posts).toHaveLength(1);
+  });
+
+  test('a scan that another tab started: its result appears without a reload', async ({ page }) => {
+    const busy = busyWith('vulnerabilities-scan');
+    await page.route('**/api/vulnerabilities/scan', (route) => route.fulfill({ status: 409, json: busy }));
+    await openPanel(page, 'vulnerabilities');
+    await scanButton(page).click();
+    await expect(page.locator('main')).toContainText('Another scan is already running.');
+    await expect(panel(page)).toHaveAttribute('data-phase', 'scanning');
+    await stubReport(page, (base) => scanned(base));
+    await expect(panel(page)).toHaveAttribute('data-phase', 'results');
+    await expect(page.locator('main tbody tr', { hasText: ADVISORY })).toContainText('HIGH');
   });
 
   test('busy: a 409 shows the server text and keeps the inventory', async ({ page }) => {
-    const busy = {
-      error: 'sharpit action already in progress',
-      operation: 'vulnerabilities.scan',
-      activeOperation: 'vulnerabilities.scan',
-      message: "Operation 'vulnerabilities.scan' cannot start while 'vulnerabilities.scan' is in progress.",
-    };
+    const busy = busyWith('architecture-scan');
     await page.route('**/api/vulnerabilities/scan', (route) => route.fulfill({ status: 409, json: busy }));
     await openPanel(page, 'vulnerabilities');
     await scanButton(page).click();
@@ -159,7 +196,7 @@ test.describe('§10.6 vulnerabilities states', () => {
     await expect(panel(page)).toHaveAttribute('data-phase', 'failed');
     await expect(page.getByRole('alert')).toContainText('Scan failed');
     await expect(page.getByRole('alert')).toContainText('OSV scan failed: connection refused');
-    await expect(scanButton(page)).toHaveText('Scan again');
+    await expect(scanButton(page)).toHaveText('Scan again with OSV.dev');
   });
 
   test('results, triaged, cleared', async ({ page }) => {
@@ -198,7 +235,7 @@ test.describe('§10.6 vulnerabilities states', () => {
     expect(calls).toEqual([
       { method: 'POST', body: { key: `${ADVISORY}::pypi:${pkg}`, state: 'FALSE_POSITIVE', justification: null } },
     ]);
-    await expect(page.locator('main')).toContainText('No known vulnerabilities');
+    await expect(page.locator('main')).toContainText('No open vulnerabilities');
 
     await row.getByRole('button', { name: new RegExp(`^Edit triage ${ADVISORY} in `) }).click();
     await page.getByRole('form', { name: 'Vulnerability triage' }).getByRole('button', { name: 'Clear triage' }).click();
@@ -226,7 +263,7 @@ test.describe('§10.6 vulnerabilities states', () => {
     await expect(row).toHaveClass(/dismissed/);
     await expect(row.locator('.tag', { hasText: 'Dismissed' })).toBeVisible();
     await expect(row.getByRole('button', { name: /^(Dismiss|Restore)\b/ })).toHaveCount(0);
-    await expect(page.locator('main')).toContainText('No known vulnerabilities');
+    await expect(page.locator('main')).toContainText('No open vulnerabilities');
 
     await row.getByRole('button', { name: new RegExp(`^Edit triage ${ADVISORY} in `) }).click();
     await page.getByRole('form', { name: 'Vulnerability triage' }).getByRole('button', { name: 'Clear triage' }).click();

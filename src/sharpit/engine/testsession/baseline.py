@@ -239,6 +239,35 @@ def unproved(
     return None
 
 
+def _annotate_findings(findings: Sequence[Finding], entries: Mapping[str, Entry]) -> tuple[list[Finding], set[str]]:
+    seen: set[str] = set()
+    compared: list[Finding] = []
+    for finding in findings:
+        if finding.advisor.lower() in {"vulnerability", "vulns"} or finding.rule_id.startswith("VULN-"):
+            compared.append(finding)
+            continue
+        entry = entries.get(finding.fingerprint)
+        seen.add(finding.fingerprint)
+        existing = entry is not None and not (
+            finding.observed is not None and entry.observed is not None and finding.observed > entry.observed
+        )
+        compared.append(replace(finding, baseline_state="existing" if existing else "new"))
+    return compared, seen
+
+
+def _carried_reason(carried: Sequence[Entry], in_part: Collection[str]) -> str:
+    names = {e.fingerprint.split(":", 1)[0] for e in carried}
+    why = [
+        f"{text}: {', '.join(sorted(group))}"
+        for text, group in (
+            ("advisor did not run", names - set(in_part)),
+            ("advisor assessed part of the app", names & set(in_part)),
+        )
+        if group
+    ]
+    return "; ".join(why)
+
+
 def compare(
     findings: Sequence[Finding],
     baseline: Baseline | None,
@@ -254,18 +283,7 @@ def compare(
     if baseline is None:
         return Comparison(tuple(findings), None, None)
     entries = baseline.entries
-    seen: set[str] = set()
-    compared: list[Finding] = []
-    for finding in findings:
-        if finding.advisor.lower() in {"vulnerability", "vulns"} or finding.rule_id.startswith("VULN-"):
-            compared.append(finding)
-            continue
-        entry = entries.get(finding.fingerprint)
-        seen.add(finding.fingerprint)
-        existing = entry is not None and not (
-            finding.observed is not None and entry.observed is not None and finding.observed > entry.observed
-        )
-        compared.append(replace(finding, baseline_state="existing" if existing else "new"))
+    compared, seen = _annotate_findings(findings, entries)
     unseen = [entry for fingerprint, entry in entries.items() if fingerprint not in seen]
     carried = tuple(e for e in unseen if ran is not None and e.fingerprint.split(":", 1)[0] not in ran)
     if partial:
@@ -284,16 +302,7 @@ def compare(
     )
     kept = tuple(e for e, _ in inconclusive)
     if carried:  # an advisor that did not read the whole app cannot say an entry is gone: neither fixed nor dropped
-        names = {e.fingerprint.split(":", 1)[0] for e in carried}
-        why = [
-            f"{text}: {', '.join(sorted(group))}"
-            for text, group in (
-                ("advisor did not run", names - set(in_part)),
-                ("advisor assessed part of the app", names & set(in_part)),
-            )
-            if group
-        ]
-        return Comparison(tuple(compared), None, "; ".join(why), carried + kept, inconclusive)
+        return Comparison(tuple(compared), None, _carried_reason(carried, in_part), carried + kept, inconclusive)
     fixed = tuple(e for e in unseen if not e.rule_id.startswith("VULN-") and e.fingerprint not in reasons)
     return Comparison(tuple(compared), fixed, None, kept, inconclusive)
 
