@@ -9,6 +9,7 @@ or wording, this test fails so the UI tests cannot drift from the server.
 from __future__ import annotations
 
 import collections
+import itertools
 import json
 import os
 import re
@@ -82,6 +83,19 @@ def _forget_earlier_pools(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(leases, name, collections.deque[leases.PoolMarks]())
     for name in ("_left_out", "_lost", "_leaks_lost"):
         monkeypatch.setattr(leases, name, False)
+
+
+def _each_reading_moves_the_clocks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The feed sorts by wall-clock milliseconds, and a request ends at its wall-clock start plus its
+    ``perf_counter_ns`` duration. Both clocks read one counter, so the speed of the machine changes neither."""
+    readings = itertools.count()
+
+    def now_ns() -> int:
+        return 1_700_000_000_000_000_000 + next(readings) * 1_000_000
+
+    monkeypatch.setattr(time, "time_ns", now_ns)
+    monkeypatch.setattr(time, "time", lambda: now_ns() / 1e9)
+    monkeypatch.setattr(time, "perf_counter_ns", now_ns)
 
 
 def _no_route_counts_as_slow(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -258,7 +272,6 @@ def _make_app(
 
     @app.get("/fail")
     def fail() -> None:  # pyright: ignore[reportUnusedFunction]
-        time.sleep(0.06)
         raise HTTPException(503, detail="upstream down")
 
     @app.get("/handled")
@@ -421,6 +434,7 @@ def test_the_sampling_pages_are_tested_with_the_answers_of_the_server(
     _forget_watched_libraries(monkeypatch)
     _forget_earlier_pools(monkeypatch)
     _no_route_counts_as_slow(monkeypatch)
+    _each_reading_moves_the_clocks(monkeypatch)
     actual = capture_scenarios(tmp_path)
     if os.environ.get("SHARPIT_WRITE_UI_FIXTURES"):  # writes the file again after an intended change of an answer
         FIXTURE_PATH.write_text(json.dumps(actual, indent=2) + "\n", encoding="utf-8", newline="\n")
