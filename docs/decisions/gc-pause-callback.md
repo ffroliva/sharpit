@@ -12,7 +12,8 @@ collection held the process, so that `gc-inflated-latency` can compare the slowe
 - Only `engine/sensors/gc_pauses.py` registers it, with `gc.callbacks.append` and `gc.callbacks.remove`. It changes no
   other setting of the collector, and the collector settings of the host stay the host's.
 - The function takes no lock, writes no journal event, creates no object that the collector tracks and never raises. It
-  writes four integers into a ring of 256 pauses. The end of the next recorded request reads the ring.
+  writes four integers into a ring of 256 pauses. The end of a recorded request reads the ring only when a pause is new
+  or ended after the request began.
 - A collection of 1 ms or more is a pause. A shorter one is only counted.
 - A pause is charged to every request it overlapped, with the time of the overlap. The `http` event of a request has
   `gcPauses`, and with at least one pause also `gcPauseNanos` and `gcOldestGeneration`. `gcPausesTruncated` is there
