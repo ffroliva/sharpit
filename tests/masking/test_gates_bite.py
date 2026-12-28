@@ -29,7 +29,7 @@ from typing import NamedTuple
 import pytest
 from tests.masking import mutant_worker, sql_corpus
 from tests.masking import test_statement_surfaces as gates
-from tests.masking.scratch_tree import compiled, copied, restored, sources
+from tests.masking.scratch_tree import compiled, copied, forget_bytecode, restored, sources
 
 from sharpit.engine import sqltext
 from sharpit.engine.capture import sqlscan, sqltrace
@@ -285,6 +285,7 @@ def _mutate(copy: Path, mutant: Mutant) -> Path:
     source = target.read_text(encoding="utf-8")
     assert source.count(mutant.anchor) == 1, f"anchor not found exactly once in {relative}: {mutant.anchor!r}"
     target.write_text(source.replace(mutant.anchor, mutant.replacement), encoding="utf-8")
+    forget_bytecode(target)
     return target
 
 
@@ -353,6 +354,8 @@ def test_the_mutated_module_is_never_loaded_from_cached_bytecode(
     target = _mutate(copy, mutant)
     module = ".".join(target.relative_to(copy).with_suffix("").parts)
     marker = mutant.replacement
+    bytecode = sorted(copy.rglob("*.pyc"))  # of the modules that stay as they are
+    assert not [path for path in bytecode if path.parent.parent / f"{path.name.partition('.')[0]}.py" == target]
     prefix = tmp_path / "pycache"
     monkeypatch.setenv("PYTHONPYCACHEPREFIX", str(prefix))
     env = _worker_env(copy.parent)
@@ -369,7 +372,7 @@ def test_the_mutated_module_is_never_loaded_from_cached_bytecode(
     loaded = json.loads(done.stdout.strip().splitlines()[-1])
     assert Path(loaded["file"]).resolve() == target.resolve(), "mutated module did not load from scratch source"
     assert loaded["marker"], "loaded source does not contain the mutation marker"
-    assert not list(copy.parent.rglob("*.pyc")), "bytecode was written under the scratch tree"
+    assert sorted(copy.rglob("*.pyc")) == bytecode, "bytecode was written under the scratch tree"
     assert loaded["prefix"] == str(prefix), "probe did not use the worker's pycache prefix"
     assert not list(prefix.rglob("*.pyc")), "bytecode was written under pycache prefix"
 

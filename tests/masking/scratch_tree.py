@@ -60,15 +60,16 @@ def restored(target: Path) -> Iterator[None]:
     Its bytecode goes before the run and after it, so neither the pristine nor the planted one is ever read instead.
     """
     pristine = target.read_bytes()
-    _forget_bytecode(target)
+    forget_bytecode(target)
     try:
         yield
     finally:
         target.write_bytes(pristine)
-        _forget_bytecode(target)
+        forget_bytecode(target)
 
 
-def _forget_bytecode(target: Path) -> None:
+def forget_bytecode(target: Path) -> None:
+    """No run may read the bytecode of a module as it was before its source changed."""
     for cached in (target.parent / "__pycache__").glob(f"{target.stem}.*.pyc"):
         cached.unlink()
 
