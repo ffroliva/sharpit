@@ -149,6 +149,12 @@ def _indexes(state: State, schema: str, segments: _Segments) -> None:
         own = (name if row["schema_name"] == schema else None) or ""  # no name is empty
         used = usage.get(own, {})
         known = all_keys and None not in (table, name)
+        if (table, name) in supporting:
+            supports_foreign_key: bool | None = True
+        elif known:
+            supports_foreign_key = False
+        else:
+            supports_foreign_key = None
         state.indexes.append(
             {
                 "schemaName": state.exposed("oracle.schema", schema),
@@ -161,7 +167,7 @@ def _indexes(state: State, schema: str, segments: _Segments) -> None:
                 "partitioned": partitioned,
                 "unusablePartitions": broken,
                 "orphanedEntries": _flag(row["orphaned_entries"]),
-                "supportsForeignKey": True if (table, name) in supporting else False if known else None,
+                "supportsForeignKey": supports_foreign_key,
                 "blevel": integer(row["blevel"]),
                 "leafBlocks": counter(row["leaf_blocks"]),
                 "distinctKeys": counter(row["distinct_keys"]),

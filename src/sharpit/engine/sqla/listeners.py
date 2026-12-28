@@ -52,6 +52,7 @@ DISCOVERY_PANELS = (
     "sqlalchemy-statistics",
 )  # panels that read the registered engines
 START_KEY = "sharpit_sql_start"
+_ORM_MODULE = "sqlalchemy.orm"
 
 _discovery_contexts: weakref.WeakValueDictionary[str, SharpitContext] = weakref.WeakValueDictionary()
 # what the listener reads per event: a plain tuple, refreshed on every change (iterating the dict is slow)
@@ -341,7 +342,7 @@ def attach_session() -> bool:
         _session = True
         _sync_listeners()
         sa = _sqla.sqlalchemy_module()
-        orm = sys.modules.get("sqlalchemy.orm")
+        orm = sys.modules.get(_ORM_MODULE)
         if sa is not None and orm is not None and not sa.event.contains(orm.Mapper, "load", _mapper_load):
             sa.event.listen(orm.Mapper, "load", _mapper_load)
     return True
@@ -352,7 +353,7 @@ def detach_session() -> None:
     with _lock:
         _session = False
         sa = _sqla.sqlalchemy_module()
-        orm = sys.modules.get("sqlalchemy.orm")
+        orm = sys.modules.get(_ORM_MODULE)
         if sa is not None and orm is not None and sa.event.contains(orm.Mapper, "load", _mapper_load):
             sa.event.remove(orm.Mapper, "load", _mapper_load)
         _unbounded_read_missing_capture.clear()
@@ -393,7 +394,7 @@ def sessions_unavailable_reason(ctx: SharpitContext) -> str | None:
         return f"{_sqla.tracing_unavailable_reason(ctx) or 'The SQL Trace panel is disabled'}."
     if _sqla.sqlalchemy_module() is None or _sqla.SQLALCHEMY in ctx.capture.suspended_sources:
         return None
-    if "sqlalchemy.orm" not in sys.modules:
+    if _ORM_MODULE not in sys.modules:
         return "sqlalchemy.orm is not imported by this application."
     return None if following_sessions(ctx) else "sqlalchemy.orm was imported after the listeners were attached."
 

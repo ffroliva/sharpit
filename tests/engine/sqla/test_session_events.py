@@ -999,12 +999,14 @@ def test_an_after_begin_listener_of_the_application_that_raises_is_not_affected(
     def refuse(session: Any, transaction: Any, connection: Any) -> None:
         raise error
 
+    query = sa.text("select 1")
     with _after_begin(orm.Session, refuse):
         handle = _install()
         with _request(handle), handle.engine.connect() as connection:
-            with pytest.raises(RuntimeError) as raised, orm.Session(connection) as session:
-                session.execute(sa.text("select 1"))
-            assert raised.value is error
+            with orm.Session(connection) as session:
+                with pytest.raises(RuntimeError) as raised:
+                    session.execute(query)
+                assert raised.value is error
             assert not hasattr(connection, session_events.OWNER)
     with _request(handle, "later"), orm.Session(handle.engine) as session:
         session.execute(sa.text("select 1"))
