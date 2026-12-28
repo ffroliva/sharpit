@@ -164,6 +164,8 @@ def test_the_callback_is_there_while_the_insights_panel_is_off(
     world: Callable[..., tuple[TestClient, Any]],
 ) -> None:
     client, handle = world(panels={"runtime-insights": {"enabled": False}})
+    local = TestClient(client.app, base_url="http://localhost", client=("127.0.0.1", 50000))
+    assert local.get("/sharpit/api/runtime-insights").status_code == 403
     assert gc_pauses.installed()
     client.get("/pause")
     assert _http(handle)[0].get("gcPauses") == 1
