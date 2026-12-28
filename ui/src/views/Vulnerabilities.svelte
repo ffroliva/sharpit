@@ -203,7 +203,7 @@
     setReport(next);
     notice = announcement =
       'No scan was started: the application was restarted, its scan settings were changed, or another scan ended. ' +
-      'The page now shows the current state. Press the button again to scan.';
+      `The page now shows the current state.${next.scanningEnabled ? ' Press the button again to scan.' : ''}`;
   }
 
   function showResult(next: VulnReport) {

@@ -329,6 +329,19 @@ describe('a page that is out of date', () => {
     expect(visible()).not.toContain('No scan was started');
   });
 
+  it('asks for no other press when the new settings switch scanning off', async () => {
+    await show(upload(), 'never-scanned');
+    const off = inventory(TRACK, { message: `${TRACK} scanning requires an API key.` });
+    off.scanningEnabled = false;
+    server.report = off;
+    scanButton().click();
+    await until(() => expect(visible()).toContain('No scan was started'));
+    expect(visible()).toContain(off.scan.message);
+    expect(visible()).not.toContain('Press the button again');
+    expect(scanButton().disabled).toBe(true);
+    expect(posts()).toBe(0);
+  });
+
   it('does not scan when the report cannot be read again', async () => {
     await show(upload(), 'never-scanned');
     server.report = json(500, { error: 'Internal Server Error' });
