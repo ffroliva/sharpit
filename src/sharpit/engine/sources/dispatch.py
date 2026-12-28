@@ -288,6 +288,7 @@ def _check_sql_sinks(
     try:
         matcher.check_sql(event.sql, dialect, info)
     except Exception as exc:  # noqa: BLE001
+        matcher.failed()
         _context_failed(ctx, exc, "security-sinks")
 
 
@@ -323,6 +324,8 @@ def _record(  # NOSONAR - per-statement hot path; splitting shifts call_site's f
                 continue
             text = _trace_text(recorder, event, dialect, info, thread, site)
         except Exception as exc:  # noqa: BLE001
+            if (matcher := ctx.capture.sink_matcher) is not None:
+                matcher.failed()
             _context_failed(ctx, exc)
             continue
         # the guard stays inline: a statement with no journal takes no extra call on the per-statement path

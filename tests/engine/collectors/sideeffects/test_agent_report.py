@@ -270,6 +270,9 @@ _COUNTERS = (
 )
 
 
+_MORE = ("late", "notReported", "credentialsNotCompared")  # gaps BootUI does not count
+
+
 def _matching_service(
     status: dict[str, int], *, on: bool = True, interrupted: bool = False, sinks: tuple[GroupStatus, ...] = ()
 ) -> tuple[SideEffectsService, SensorRows]:
@@ -283,16 +286,54 @@ def _matching_service(
 
 
 def _status(**counts: int) -> dict[str, int]:
-    return {"requests": 1, "values": 3, "checks": 5, "dropped": 0, **dict.fromkeys(_COUNTERS, 0), **counts}
+    zeros = dict.fromkeys((*_COUNTERS, *_MORE, "valuesTooShort"), 0)
+    return {"requests": 1, "values": 3, "checks": 5, "sqlChecks": 4, "dropped": 0, **zeros, **counts}
 
 
 def _values(report: dict[str, object]) -> list[object]:
-    return [report[key] for key in REQUEST_VALUE_KEYS]
+    """BootUI's five figures."""
+    return [report[key] for key in REQUEST_VALUE_KEYS[:5]]
 
 
 def test_agent_report_defaults_when_unavailable() -> None:
     # adapted from: SideEffectsAgentReport's short constructor (:53-63)
     assert _values(SideEffectsService(None).agent_report(None, None)) == [None, 0, -1, -1, -1]
+
+
+@pytest.mark.parametrize("service", [SideEffectsService(None), _service()[0]], ids=["no lane", "matching off"])
+def test_what_sharpit_adds_is_unknown_never_zero(service: SideEffectsService) -> None:
+    report = service.agent_report(None, None)
+    assert report["requestValueSqlChecks"] == -1
+    assert report["requestValuesTooShort"] == -1
+    assert set((report["requestValueGaps"] or {"none": -1}).values()) - {0} == {-1}
+    assert report["sqlNotRecorded"] is None
+
+
+def test_the_report_states_the_statements_compared_and_the_short_values() -> None:
+    service, _rows = _matching_service(_status(valuesTooShort=2))
+    report = service.agent_report(None, None)
+    assert report["requestValueSqlChecks"] == 4
+    assert report["requestValuesTooShort"] == 2
+    assert set(report["requestValueGaps"].values()) == {0}
+
+
+@pytest.mark.parametrize("counter", _MORE)
+def test_a_gap_bootui_does_not_count_is_told_apart(counter: str) -> None:
+    service, _rows = _matching_service(_status(**{counter: 2}))
+    report = service.agent_report(None, None)
+    assert report["requestValueChecksSkipped"] == 0
+    assert {name: count for name, count in report["requestValueGaps"].items() if count} == {counter: 2}
+
+
+def test_every_gap_is_told_by_its_cause() -> None:
+    sinks = (
+        GroupStatus("templates", None, (), errors=1, runtime_calls=9, unread=2),
+        GroupStatus("urls", "it was renamed", (), errors=0, runtime_calls=0, unread=0),
+    )
+    service, _rows = _matching_service(_status(expired=3), interrupted=True, sinks=sinks)
+    gaps = service.agent_report(None, None)["requestValueGaps"]
+    told = {name: count for name, count in gaps.items() if count}
+    assert told == {"expired": 3, "sinksOff": 1, "unread": 3, "interrupted": 1}
 
 
 def test_with_matching_off_the_counts_are_unknown_never_zero() -> None:
@@ -318,7 +359,7 @@ def test_a_sensor_switched_off_matches_nothing() -> None:
     assert service.agent_report(None, None)["requestValueMatching"] is False
 
 
-_NOTHING_YET = {"requests": 0, "values": 0, "checks": 0}
+_NOTHING_YET = {"requests": 0, "values": 0, "checks": 0, "sqlChecks": 0}
 
 
 def test_figures_no_sensor_could_measure_are_unknown_never_zero() -> None:

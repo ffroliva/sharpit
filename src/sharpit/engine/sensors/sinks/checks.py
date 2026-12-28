@@ -15,7 +15,7 @@ import weakref
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import CodeType, FrameType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.frames import (
@@ -28,6 +28,9 @@ from sharpit.engine.capture.frames import (
 from sharpit.engine.sensors.rows import HandOver
 from sharpit.engine.sensors.sinks.libraries import CRYPTO, CRYPTODOME, CRYPTOGRAPHY, DIGESTS, XML_PARSERS
 from sharpit.engine.sensors.sinks.watch import Watch, WatchHub, find, hub, module_name
+
+if TYPE_CHECKING:
+    from sharpit.engine.sensors.sinks.drivers import DriverGroup
 
 SECURITY_SINKS = "security-sinks"
 APPLICATION = "application"
@@ -254,6 +257,7 @@ class SecurityChecks:
         specs: tuple[GroupSpec, ...] | None = None,
         watch_hub: WatchHub = hub,
         text_sinks: tuple[CheckGroup, ...] = (),
+        drivers: tuple[DriverGroup, ...] = (),
     ) -> None:
         self._hub = watch_hub
         self._rows = rows
@@ -263,7 +267,8 @@ class SecurityChecks:
             for spec in (CHECK_GROUPS if specs is None else specs)
         }
         self._text_sinks = text_sinks  # watched and switched as a group is, but they match request values
-        self._watchers = (*self._groups.values(), *text_sinks)
+        self._drivers = drivers
+        self._watchers = (*self._groups.values(), *text_sinks, *drivers)
 
     @property
     def groups(self) -> dict[str, GroupStatus]:
@@ -272,6 +277,10 @@ class SecurityChecks:
     @property
     def text_sinks(self) -> tuple[GroupStatus, ...]:
         return tuple(sink.status for sink in self._text_sinks)
+
+    @property
+    def unrecorded_drivers(self) -> tuple[str, ...]:
+        return tuple(driver.name for driver in self._drivers if driver.unrecorded)
 
     def switch(self, on: bool) -> None:
         if on is self._on:

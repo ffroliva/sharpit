@@ -28,12 +28,17 @@ LIMITATION_SENSORS: Mapping[str, frozenset[str]] = {
     LIMITATION_FILES: frozenset({"files"}),
 }
 # SideEffectsAgentReport's last five keys, and what its short constructor gives them: not known, never zero
-REQUEST_VALUES_UNKNOWN: Mapping[str, int | None] = {
+# and the keys sharpit adds after them
+REQUEST_VALUES_UNKNOWN: Mapping[str, Any] = {
     "requestValueMatching": None,
     "unconfirmedSinkMatches": 0,
     "requestValuesHeld": -1,
     "requestValueChecksSkipped": -1,
     "requestValueChecks": -1,
+    "requestValueSqlChecks": -1,
+    "requestValuesTooShort": -1,
+    "requestValueGaps": None,
+    "sqlNotRecorded": None,
 }
 REQUEST_VALUE_KEYS = tuple(REQUEST_VALUES_UNKNOWN)
 # SideEffectsService.agentReport (:1171-1187): the counters of what matching left out
@@ -53,6 +58,8 @@ _SKIPPED = (
     "errors",
     "requestsNotSampled",  # BootUI adds AgentRequestValues.adapterSkipped
 )
+# what requestValueChecksSkipped does not count, as BootUI's does not: a gap all the same
+_MORE_GAPS = ("late", "notReported", "credentialsNotCompared")
 DEFAULT_LIMIT, MAX_LIMIT = 20, 500  # SideEffectsAgentReport.DEFAULT_LIMIT, SideEffectsService.MAX_LIMIT
 _REQUEST_ID = re.compile(r"[0-9a-f]{16}")
 # SideEffectsService.matches: the fields of a built row DTO a query is compared with, never ``detail``
@@ -98,21 +105,33 @@ def _count(holder: Mapping[str, int], *keys: str) -> int:
 
 
 def request_values(
-    holder: Mapping[str, int] | None, on: bool, unconfirmed: int, sinks: Sequence[GroupStatus], interrupted: bool
-) -> dict[str, int | None]:
+    holder: Mapping[str, int] | None,
+    on: bool,
+    unconfirmed: int,
+    sinks: Sequence[GroupStatus],
+    interrupted: bool,
+    sql_not_recorded: list[str] | None = None,
+) -> dict[str, Any]:
     """How far request values were matched, for a reader that must tell "nothing reached a sink" from "not checked"."""
     counters = holder or {}
     skipped = _count(counters, *_SKIPPED)
-    if any(sink.reason is not None for sink in sinks):  # off: the calls it did not see are not counted anywhere
+    off = sum(sink.reason is not None for sink in sinks)
+    unread = sum(sink.errors + sink.unread for sink in sinks)
+    if off:  # the calls it did not see are not counted anywhere
         skipped = -1
     if skipped >= 0:
-        skipped += sum(sink.errors + sink.unread for sink in sinks) + interrupted
+        skipped += unread + interrupted
+    gaps = {key: _count(counters, key) for key in (*_SKIPPED, *_MORE_GAPS)}
     return {
         "requestValueMatching": on and holder is not None,
         "unconfirmedSinkMatches": unconfirmed,
         "requestValuesHeld": _count(counters, "values"),
         "requestValueChecksSkipped": skipped,
         "requestValueChecks": _count(counters, "checks"),
+        "requestValueSqlChecks": _count(counters, "sqlChecks"),
+        "requestValuesTooShort": _count(counters, "valuesTooShort"),
+        "requestValueGaps": {**gaps, "sinksOff": off, "unread": unread, "interrupted": int(interrupted)},
+        "sqlNotRecorded": sql_not_recorded,
     }
 
 
@@ -124,9 +143,9 @@ def agent_dto(
     listed: Sequence[Mapping[str, Any]],
     matched: int,
     limitations: list[str],
-    values: Mapping[str, int | None] = REQUEST_VALUES_UNKNOWN,
+    values: Mapping[str, Any] = REQUEST_VALUES_UNKNOWN,
 ) -> dict[str, Any]:
-    """``SideEffectsAgentReport``, keys in BootUI's order."""
+    """``SideEffectsAgentReport``, keys in BootUI's order, then sharpit's."""
     return {
         "available": available,
         "unavailableReason": reason,

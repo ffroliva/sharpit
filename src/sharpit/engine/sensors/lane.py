@@ -20,6 +20,7 @@ from sharpit.engine.sensors.rows import RINGED, HandOver, SensorRows, TeeSink
 from sharpit.engine.sensors.sinks import SecuritySinksSensor, SinkMatcher
 from sharpit.engine.sensors.sinks.checks import CheckGroup, GroupStatus, SecurityChecks
 from sharpit.engine.sensors.sinks.clients import CLIENTS, ClientSink
+from sharpit.engine.sensors.sinks.drivers import DRIVERS, DriverGroup
 from sharpit.engine.sensors.sinks.text import TemplateSink
 
 if TYPE_CHECKING:
@@ -69,22 +70,33 @@ class SensorLane:
         self._hub = audit
         self._paused: set[str] = set()
         # off by the action or by configuration (a switchable sensor nobody asked for starts off): kept across restarts
-        self._off = {name for name in self._sensors if name in SWITCHABLE and name not in self._configured}
+        self._switched_off = {name for name in self._sensors if name in SWITCHABLE and name not in self._configured}
         self._matcher: SinkMatcher | None = getattr(self._sensors.get("security-sinks"), "matcher", None)
         self._on_matcher = on_matcher
         self._checks = checks
         self.attached = False
-        self.interrupted = False  # the sinks were off for a time since the start: what they missed is not known
-        self._sinks_on: bool | None = None  # None until the lane is attached
+        self._sinks_switched = False  # the sinks were paused or switched off for a time since the start
+        self._sinks_wanted: bool | None = None  # None until the lane is attached
+        self._on: frozenset[str] = frozenset()
+        self._was_on: frozenset[str] = frozenset()
+        self._off_now: frozenset[str] = frozenset()  # per request: read once, never computed
+        self._missed: frozenset[str] = frozenset()  # sensors that were off while a request ran
+        # shortcut: two event loops counting at once may lose one count, which can only add a gap; a lock when it does
+        self._running = 0
         self.rows = rows or SensorRows()
         self._sync_sinks()
 
     def _sync_sinks(self) -> None:
         """The sensor's two halves: request-value matching only where it was built, the checks always."""
         on = self.is_on("security-sinks")
-        if self.attached or self._sinks_on is not None:
-            self.interrupted |= self._sinks_on not in (None, on)
-            self._sinks_on = on
+        wanted = "security-sinks" not in self._paused | self._switched_off
+        if self.attached or self._sinks_wanted is not None:
+            self._sinks_switched |= self._sinks_wanted not in (None, wanted)
+            self._sinks_wanted = wanted
+        now = frozenset(name for name in self._sensors if self.is_on(name))
+        if self._running:
+            self._missed |= self._on - now
+        self._on, self._was_on, self._off_now = now, self._was_on | now, frozenset(self._sensors) - now
         if self._checks is not None:
             self._checks.switch(on)
         if self._matcher is not None:
@@ -97,7 +109,14 @@ class SensorLane:
         return tuple(self._sensors)
 
     def is_on(self, name: str) -> bool:
-        return self.attached and name in self._sensors and name not in self._paused and name not in self._off
+        return self.attached and name in self._sensors and name not in self._paused and name not in self._switched_off
+
+    @property
+    def interrupted(self) -> bool:
+        """Whether something was not compared while a sensor that also was on was off: a request ran, or the sinks
+        were paused or switched, which BootUI counts without one. A lane detached and attached again with no request
+        in between (an application started twice) missed nothing."""
+        return self._sinks_switched or not self._missed.isdisjoint(self._was_on)
 
     def holder_status(self) -> dict[str, int] | None:
         """The request-value holder's counters; None while the setting is off (the lane then has no matcher)."""
@@ -112,8 +131,19 @@ class SensorLane:
 
     def request_started(self) -> None:
         """At the start of a host request, never of a console read."""
+        self._running += 1
+        if self._off_now:
+            self._missed |= self._off_now
         if self._checks is not None:
             self._checks.request_started()
+
+    def request_missed(self) -> None:
+        """A host request ran while the capture of this application was detached or suspended."""
+        self._missed = frozenset(self._sensors)
+
+    def unrecorded_drivers(self) -> tuple[str, ...]:
+        """The database drivers whose statements were not compared; none while the setting is off."""
+        return () if self._checks is None else self._checks.unrecorded_drivers
 
     def hooks(self) -> list[SensorHook]:
         return [SensorHook(name, self) for name in self._sensors]
@@ -123,13 +153,14 @@ class SensorLane:
         self.attached = True
         for name, sensor in self._sensors.items():
             # a sensor without events needs no audit hook
-            if sensor.events and name not in self._paused | self._off and not self._hub.is_on(sensor):
+            if sensor.events and name not in self._paused | self._switched_off and not self._hub.is_on(sensor):
                 self._hub.enable(sensor, self._sink)
         self._sync_sinks()
 
     def detach(self) -> None:
         self.attached = False
         self._sync_sinks()
+        self._running = 0
         for sensor in self._sensors.values():
             self._hub.release(sensor)
             _wipe(sensor)
@@ -149,6 +180,7 @@ class SensorLane:
             self._sync_sinks()
 
     def request_ended(self, request_id: str) -> None:
+        self._running = max(0, self._running - 1)
         if self._matcher is not None:
             self._matcher.request_ended(request_id)
         if self._checks is not None:
@@ -160,7 +192,7 @@ class SensorLane:
             {
                 "id": name,
                 "configured": name in self._configured,
-                "enabled": (on := name not in self._off),
+                "enabled": (on := name not in self._switched_off),
                 "overridden": on != (name in self._configured),
                 "state": "installed" if on else "off",
                 "optInReason": DEFAULT_REASONS[name],
@@ -177,13 +209,13 @@ class SensorLane:
         if name not in self._sensors or name not in SWITCHABLE:
             return False
         if enabled:
-            self._off.discard(name)
+            self._switched_off.discard(name)
             if self.attached:
                 self.attach()
             else:
                 self._sync_sinks()
         else:
-            self._off.add(name)
+            self._switched_off.add(name)
             self._sync_sinks()
             sensor = self._sensors[name]
             self._hub.disable(sensor)
@@ -231,9 +263,11 @@ def build_lane(
         else None
     )
     text_sinks: tuple[CheckGroup, ...] = ()
+    drivers: tuple[DriverGroup, ...] = ()
     if matcher is not None:
+        drivers = tuple(DriverGroup(spec, context_id, hand_over) for spec in DRIVERS)
         text_sinks = TemplateSink(matcher, hand_over), *(ClientSink(spec, matcher, hand_over) for spec in CLIENTS)
-    checks = SecurityChecks(context_id, hand_over, text_sinks=text_sinks)
+    checks = SecurityChecks(context_id, hand_over, text_sinks=text_sinks, drivers=drivers)
     built: dict[str, Any] = {
         "processes": lambda: ProcessesSensor(matcher=matcher, context_id=context_id),
         "files": lambda: FilesSensor(mask_path, own=own, matcher=matcher, context_id=context_id),

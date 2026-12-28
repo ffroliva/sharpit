@@ -158,6 +158,7 @@ class SinkMatcher:
         self._refused = 0
         self._errors = 0
         self._not_sampled = 0
+        self._not_reported = 0
 
     @property
     def context_id(self) -> str:
@@ -186,6 +187,8 @@ class SinkMatcher:
         if match.flags & F_SEEN or not match.names:
             return None
         silent = match.redact_only.issuperset(match.names)
+        if match.redact_only:
+            self.not_reported()
         if (resolved := self._resolve_request_and_owner(request)) is None:
             self._refused += not silent
             return None
@@ -215,6 +218,14 @@ class SinkMatcher:
         except Exception:  # noqa: BLE001
             self._errors += 1
             return _BUSY
+
+    def not_reported(self) -> None:
+        """Count a text that held the value of a parameter named like a credential: no row says so."""
+        self._not_reported += 1
+
+    def failed(self) -> None:
+        """Count a check that an error of sharpit ended."""
+        self._errors += 1
 
     def skipped(self, request: RequestInfo) -> None:
         """Count ``request`` once: it is not sampled, and a text of it was not checked (BootUI
@@ -337,6 +348,7 @@ class SinkMatcher:
             "refusedHandoff": self._refused,
             "errors": self._errors,
             "requestsNotSampled": self._not_sampled,
+            "notReported": self._not_reported,
         }
 
     def request_ended(self, request_id: str) -> None:
@@ -389,7 +401,7 @@ class SecuritySinksSensor:
         if not matcher.enabled:
             return ()
         req = _REQUEST_GET()
-        if req is None or req.context_id != self._context_id or req.finished_ns is not None or _INTERNAL_GET():
+        if req is None or req.context_id != self._context_id or _INTERNAL_GET():
             return ()
         # the literal, not the module constant: a global lookup per event on a budgeted path
         if event == "http.client.send" and len(args) >= 2:

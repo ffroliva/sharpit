@@ -17,6 +17,7 @@ import pytest
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.collectors.sideeffects.service import _sinks_reason
+from sharpit.engine.sensors import lane as lane_module
 from sharpit.engine.sensors.allocator import TOOL_IDS
 from sharpit.engine.sensors.audit import AuditHub
 from sharpit.engine.sensors.lane import SensorLane, build_lane
@@ -63,6 +64,7 @@ class Host(SimpleNamespace):
 @pytest.fixture
 def host(monkeypatch: pytest.MonkeyPatch) -> Iterator[Host]:
     monkeypatch.setattr(checks, "CHECK_GROUPS", ())  # they hold the same tool id
+    monkeypatch.setattr(lane_module, "DRIVERS", ())  # and so does a database driver another test imported
     monkeypatch.delitem(sys.modules, "jinja2.environment", raising=False)
     for name in CLIENTS[1:]:
         monkeypatch.delitem(sys.modules, name, raising=False)

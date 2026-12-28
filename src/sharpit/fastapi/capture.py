@@ -199,6 +199,13 @@ def _start_request_sensors(ctx: SharpitContext) -> None:
         ctx.capture.sensors.request_started()
 
 
+def _miss_request_sensors(ctx: SharpitContext, scope: Scope) -> None:
+    """A host request passes the capture by: what it does is compared with nothing."""
+    with contextlib.suppress(Exception):
+        if ctx.capture.sensors is not None and not under(route_path(scope), ctx.settings.path):
+            ctx.capture.sensors.request_missed()
+
+
 def _end_request_sensors(ctx: SharpitContext, request_id: str) -> None:
     if ctx.capture.sensors is not None:
         ctx.capture.sensors.request_ended(request_id)
@@ -649,6 +656,7 @@ class CaptureMiddleware:
             return
 
         if wiring is None or wiring.detached or HOOK_CAPTURE_MIDDLEWARE in wiring.suspended_hooks:
+            _miss_request_sensors(self.ctx, scope)
             await self.app(scope, receive, send)
             return
         # the loop serving the host now runs the MCP/CLI scan; a trio host has none, so the old loop stays

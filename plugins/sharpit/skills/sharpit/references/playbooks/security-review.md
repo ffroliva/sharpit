@@ -92,9 +92,11 @@ Check both the `toggles` of `get_agent_status` and `requestValueMatching` on `ge
 security checks while request-value matching is off, which must be reported as unavailable input-to-sink coverage rather
 than a clean result. With matching on, no row is evidence only when `requestValueChecks` is above 0,
 `requestValueChecksSkipped` is 0 and `unconfirmedSinkMatches` is 0; `-1` means the figure is not known. A parameter named
-exactly like a credential (`password`, `token`, `api_key`) never gives a row. A value shorter than 4 characters is
-never matched, and no figure counts it: `q=../` can reach a file path and leave `requestValueChecksSkipped` at 0, so
-send values of 4 characters or more, such as `../x`.
+exactly like a credential (`password`, `token`, `api_key`) never gives a row; `notReported` in `requestValueGaps` counts
+the texts that held its value. A value shorter than 4 characters is never matched, and only `requestValuesTooShort`
+counts it: `q=../` can reach a file path and leave `requestValueChecksSkipped` at 0, so send values of 4 characters or
+more, such as `../x`. For SQL, `requestValueSqlChecks` must be above 0 and `sqlNotRecorded` empty: a name in it is a
+source or driver whose statements were not compared.
 
 These figures do not say which sinks were watched: with the `files` sensor off, `../../etc/passwd` reaches a file path
 and leaves every one of them as it was. No row is evidence for one sink only, and only when that sink was watched while

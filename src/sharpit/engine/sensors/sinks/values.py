@@ -168,21 +168,21 @@ class _Entry:
 
     def add(self, name: str | None, value: str) -> str | None:
         """The counter of what was not held, or None."""
-        # ported: RequestValues.add (:561-590); a credential's value that is not held is no gap in matching: it stays
-        # in a process or file row, so it is counted on its own
+        # ported: RequestValues.add (:561-590); a credential's value that is not held is counted on its own: it can be
+        # shown in a process or file row
         vlen = len(value)
         if vlen < MIN_LENGTH:
-            return "credentialsNotHeld" if vlen and _redact_only(name) else None
+            return ("credentialsTooShort" if _redact_only(name) else "valuesTooShort") if vlen else None
         redact_only = _redact_only(name)
         if vlen > MAX_LENGTH:
-            return "credentialsNotHeld" if redact_only else "valuesTooLong"
+            return "credentialsNotCompared" if redact_only else "valuesTooLong"
         shown = name if name is not None and valid_name(name) else fallback_name(name)
         if value in self.values:
             if not redact_only:
                 self._give_name(self.values.index(value), shown, name)
             return None
         if len(self.values) >= MAX_VALUES:
-            return "credentialsNotHeld" if redact_only else "valuesOverCount"
+            return "credentialsNotCompared" if redact_only else "valuesOverCount"
         self.values.append(value)
         self.names.append(shown)
         self.raw_names.append(name)
@@ -362,8 +362,16 @@ class RequestValues:
         self._expired = 0
         self._overflow = 0
         self._table_full = 0
-        self._not_held = {"valuesTooLong": 0, "valuesOverCount": 0, "credentialsNotHeld": 0}
+        self._not_held = {
+            "valuesTooShort": 0,
+            "valuesTooLong": 0,
+            "valuesOverCount": 0,
+            "credentialsTooShort": 0,
+            "credentialsNotCompared": 0,
+        }
         self._checks = 0
+        self._sql_checks = 0
+        self._late = 0  # texts of a request that had ended
         self._partial = 0
         self._stopped = 0
         self._busy = 0
@@ -372,7 +380,7 @@ class RequestValues:
         """The answer for an entry that is not live, holds no value or was stopped; None for one to compare with. Path
         values are pulled only for a live entry (BootUI order)."""
         if entry.generation != self._generation or info.finished_ns is not None:
-            return _EMPTY
+            return self._too_late(info)
         if entry.path_pending:
             self._pull_path(entry, info.scope)
         if not entry.values:
@@ -404,6 +412,8 @@ class RequestValues:
                 self._stopped += 1
                 return _STOPPED
             self._checks += entry.matchable
+            if kind == "sql":
+                self._sql_checks += entry.matchable
             values, prefix = entry.values, entry.prefix
             if kind == "file" and entry.file_values is not None:
                 # ported: RequestValues.indexOfSink (:1169-1186): every length stays, so a span is one of ``text``
@@ -424,12 +434,19 @@ class RequestValues:
 
     def _partial_miss(self, info: RequestInfo, entry: _Entry) -> Match:
         self._partial += 1
-        return _PARTIAL if self._live(info, entry) else _EMPTY
+        return _PARTIAL if self._live(info, entry) else self._too_late(info)
+
+    def _too_late(self, info: RequestInfo) -> Match:
+        """Nothing is compared; counted when the request had ended and brought anything that could have been."""
+        if info.finished_ns is not None:
+            scope = info.scope
+            self._late += bool(_scope_value(scope, "path_params") or _scope_value(scope, "query_string"))
+        return _EMPTY
 
     def _insert(self, info: RequestInfo) -> _Entry | Match:
         generation = self._generation
         if info.finished_ns is not None or info.id in self._swept:
-            return _EMPTY
+            return self._too_late(info)
         pairs, skipped, path_pending = _read_values(info.scope)
         if not pairs and not skipped:
             return _EMPTY
@@ -455,7 +472,7 @@ class RequestValues:
             self._table.release()
         if info.finished_ns is not None or generation != self._generation:
             self._drop(info.id, entry)
-            return _EMPTY
+            return self._too_late(info)
         return entry
 
     def _add_pairs(self, entry: _Entry, pairs: list[_Pair], skipped: int) -> None:
@@ -531,7 +548,7 @@ class RequestValues:
             tuple((raw := entry.raw_names[i]) is None or is_credential_name(raw) for i in matched),
             redact_only,
         )
-        return result if self._live(info, entry) else _EMPTY
+        return result if self._live(info, entry) else self._too_late(info)
 
     def _pull_path(self, entry: _Entry, scope: object) -> None:
         """Path values routing set after the first check: added once, and remembered texts checked again."""
@@ -609,11 +626,18 @@ class RequestValues:
         return len(self._entries)
 
     def status(self) -> dict[str, int]:
+        not_held = self._not_held
         return {
             "requests": self._requests,
             "tableFull": self._table_full,
-            **self._not_held,
+            "valuesTooShort": not_held["valuesTooShort"] + not_held["credentialsTooShort"],
+            "valuesTooLong": not_held["valuesTooLong"],
+            "valuesOverCount": not_held["valuesOverCount"],
+            "credentialsNotHeld": not_held["credentialsTooShort"] + not_held["credentialsNotCompared"],
+            "credentialsNotCompared": not_held["credentialsNotCompared"],
             "checks": self._checks,
+            "sqlChecks": self._sql_checks,
+            "late": self._late,
             "partial": self._partial,
             "stopped": self._stopped,
             "busy": self._busy,

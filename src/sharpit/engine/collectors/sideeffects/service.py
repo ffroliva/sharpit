@@ -120,10 +120,12 @@ class SideEffectsService:
         masker: Any = None,
         ready_at: Any = None,
         exchanges_enabled: Callable[[], bool] = lambda: True,
+        sql_not_recorded: Callable[[], list[str] | None] = lambda: None,
     ) -> None:
         self.capture = capture
         self._ready_at = ready_at or (lambda: None)
         self._exchanges_enabled = exchanges_enabled
+        self._sql_not_recorded = sql_not_recorded
         self.masker = masker
         self.lock = threading.Lock()
         lane = getattr(capture, "sensors", None)
@@ -400,10 +402,17 @@ class SideEffectsService:
             limitations.append(no_match_line(asked))
         return agent_dto(True, None, asked, sensors, listed, len(found), limitations, values)
 
-    def _request_values(self, store: SideEffectsStore) -> dict[str, int | None]:
+    def _request_values(self, store: SideEffectsStore) -> dict[str, Any]:
         lane = self.capture.sensors
         if (holder := self._holder()) is None:
             return request_values(None, False, store.unconfirmed(), (), False)
         holder["dropped"] += store.dropped("security-sinks")
         interrupted = lane.interrupted or store.clears() > 0
-        return request_values(holder, lane.is_on("security-sinks"), store.unconfirmed(), lane.text_sinks(), interrupted)
+        return request_values(
+            holder,
+            lane.is_on("security-sinks"),
+            store.unconfirmed(),
+            lane.text_sinks(),
+            interrupted,
+            self._sql_not_recorded(),
+        )

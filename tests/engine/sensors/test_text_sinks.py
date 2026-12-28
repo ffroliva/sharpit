@@ -12,6 +12,7 @@ import pytest
 
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST, RequestInfo
 from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.sensors import lane as lane_module
 from sharpit.engine.sensors.allocator import TOOL_IDS
 from sharpit.engine.sensors.audit import AuditHub
 from sharpit.engine.sensors.lane import SensorLane, build_lane
@@ -50,6 +51,7 @@ class Host(SimpleNamespace):
 @pytest.fixture
 def host(monkeypatch: pytest.MonkeyPatch) -> Iterator[Host]:
     monkeypatch.setattr(checks, "CHECK_GROUPS", ())  # they hold the same tool id
+    monkeypatch.setattr(lane_module, "DRIVERS", ())  # and so does a database driver another test imported
     for watch in (watch for sink in (TEMPLATES, *CLIENTS) for watch in sink.watches):
         monkeypatch.delitem(sys.modules, watch.module, raising=False)  # else it would hold a tool id before the test
     before = _tools()

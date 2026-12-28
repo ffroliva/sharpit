@@ -176,6 +176,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
   reached a sink" can be told from "not checked". A figure that is not known is `-1`, also while matching is set
   but the sensor has not been on. The sensor's reason names four more
   causes of a check that was not made.
+- `get_side_effects` and `sharpit side-effects` also answer `requestValueSqlChecks` (SQL statements compared with a
+  value of their own request), `requestValuesTooShort`, `requestValueGaps` (the skipped checks by cause) and
+  `sqlNotRecorded`: the sources and drivers whose SQL statements were not compared, such as `aiosqlite` or `psycopg`
+  called beside SQLAlchemy.
 
 ### Changed
 

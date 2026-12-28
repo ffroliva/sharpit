@@ -511,10 +511,14 @@ def test_status_keys_are_exactly_the_ones_an_output_reads() -> None:
     assert tuple(RequestValues().status()) == (
         "requests",
         "tableFull",
+        "valuesTooShort",
         "valuesTooLong",
         "valuesOverCount",
         "credentialsNotHeld",
+        "credentialsNotCompared",
         "checks",
+        "sqlChecks",
+        "late",
         "partial",
         "stopped",
         "busy",
@@ -525,6 +529,43 @@ def test_status_keys_are_exactly_the_ones_an_output_reads() -> None:
         "notKept",
         "dropped",
     )
+
+
+@pytest.mark.parametrize(
+    ("query", "counter", "count"),
+    [
+        ("a=1&b=ab&c=&d=needle", "valuesTooShort", 2),  # an empty value is none
+        ("token=abc&d=needle", "valuesTooShort", 1),
+        ("token=abc&d=needle", "credentialsNotCompared", 0),
+        (f"token={'x' * 257}&d=needle", "credentialsNotCompared", 1),
+        ("&".join(f"p{i}=value-{i:02d}" for i in range(32)) + "&token=secret-word", "credentialsNotCompared", 1),
+    ],
+)
+def test_a_value_that_is_not_compared_is_counted(query: str, counter: str, count: int) -> None:
+    # ported: RequestValues.add (RequestValues.java:567-569), which also counts an empty value
+    held = RequestValues()
+    held.match(info(query), "text", "file")
+    assert held.status()[counter] == count
+
+
+@pytest.mark.parametrize(("query", "count"), [("v=needle", 1), ("v=ab", 0), ("token=needle", 0), ("", 0)])
+def test_only_a_statement_compared_with_a_value_counts_as_one(query: str, count: int) -> None:
+    held, request = RequestValues(), info(query)
+    held.match(request, "SELECT 1", "sql")
+    held.match(request, "SELECT 1", "sql")  # a text of the request that was compared already
+    held.match(request, "app/views.py", "file")
+    assert held.status()["sqlChecks"] == count
+
+
+@pytest.mark.parametrize("before", [True, False])
+@pytest.mark.parametrize(("query", "count"), [("v=needle", 1), ("", 0)])
+def test_a_text_that_comes_after_the_response_is_counted(before: bool, query: str, count: int) -> None:
+    held, request = RequestValues(), info(query)
+    if before:
+        held.match(request, "SELECT 1", "sql")
+    request.finished_ns = 1
+    assert held.match(request, "SELECT needle", "sql").names == ()
+    assert held.status()["late"] == count
 
 
 def test_a_fixed_event_sequence_pins_the_holder_counters() -> None:
@@ -555,10 +596,14 @@ def test_a_fixed_event_sequence_pins_the_holder_counters() -> None:
     assert held.status() == {
         "requests": 1,
         "tableFull": 0,
+        "valuesTooShort": 0,
         "valuesTooLong": 0,
         "valuesOverCount": 0,
         "credentialsNotHeld": 0,
+        "credentialsNotCompared": 0,
         "checks": MAX_CHECKS + 1,
+        "sqlChecks": 0,
+        "late": 0,
         "partial": 3,
         "stopped": 1,
         "busy": 0,
