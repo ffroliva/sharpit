@@ -3,6 +3,7 @@
 import ast
 import asyncio
 import builtins
+import contextlib
 import functools
 import gc
 import importlib.util
@@ -49,6 +50,25 @@ _REPO_STATE_SNAPSHOT: dict[str, tuple[int, int] | None] = {}
 # once is seen again, and a slow runner is not a failure (design section 8).
 settings.register_profile("sharpit", derandomize=True, deadline=None, database=None, print_blob=False)
 settings.load_profile("sharpit")
+
+
+def _read_until_closed(self: Any, connection: socket.socket) -> str:
+    received = b""
+    while (byte := connection.recv(1)) != self.delim:
+        if not byte:
+            raise ConnectionError("the worker closed its connection")
+        received += byte
+    return received.decode()
+
+
+# The oldest pytest-rerunfailures the `lowest` jobs install (14.0) reads a closed connection for ever: every worker of a
+# run nested in a test left a thread at full load, and the tests after it took up to eight times as long. Later versions
+# read with `_sock_recv_bytes` and stop as this does.
+with contextlib.suppress(ImportError):
+    from pytest_rerunfailures import SocketDB
+
+    if not hasattr(SocketDB, "_sock_recv_bytes"):
+        SocketDB._sock_recv = _read_until_closed
 
 
 @pytest.fixture(autouse=True, scope="module")
