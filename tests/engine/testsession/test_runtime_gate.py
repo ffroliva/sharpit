@@ -295,7 +295,7 @@ def test_texts_compared_without_a_statement_among_them_prove_nothing() -> None:
 
 @pytest.mark.parametrize("value", [None, "safe-method-dml", [1], [None], {}])
 def test_evaluated_checks_that_are_no_list_of_names_are_unsupported(value: object) -> None:
-    # ported: CiRuntimeGate.java:347-349
+    # as BootUI (CiRuntimeGate.java:347-349)
     assert _judge(_sinks(), _view(evaluatedChecks=value)) == _not_assessed("UNSUPPORTED")
 
 

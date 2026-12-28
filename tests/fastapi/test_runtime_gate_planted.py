@@ -27,6 +27,8 @@ from _gate_reports import sinks as sinks_report
 from fastapi import FastAPI
 from sharpit import install
 from sharpit.engine.sensors import audit
+from sharpit.engine.sensors.sinks.matcher import SinkMatcher
+from sharpit.engine.sources import dispatch
 from sharpit.engine.testsession.runtime_gate import SINK_KIND, Evidence, GateResult, evaluate, judge, merge, read
 
 pytestmark = [pytest.mark.needs_sqlalchemy, pytest.mark.usefixtures("no_early_sqlite")]
@@ -315,6 +317,29 @@ def test_a_request_while_a_sensor_was_off_never_passes(planted: Callable[..., Pl
         lane.unpause(sensor)
         answers = clinic.answers(client)
     assert _judge(answers).status != "PASS"
+
+
+@pytest.mark.parametrize("broken", ["check_sql", "event_dialect"])
+def test_a_check_that_fails_inside_sharpit_never_passes(
+    planted: Callable[..., Planted], monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
+    clinic = planted()
+    holder: Any = SinkMatcher if broken == "check_sql" else dispatch
+    check = getattr(holder, broken)
+
+    def fails_for_one_route(*args: Any, **kwargs: Any) -> Any:
+        event = args[1] if broken == "check_sql" else args[0].sql
+        if "name LIKE" in event:
+            raise RuntimeError
+        return check(*args, **kwargs)
+
+    with clinic.client() as client:
+        assert client.get("/owners/1234").status_code == 200
+        with monkeypatch.context() as patched:
+            patched.setattr(holder, broken, fails_for_one_route)
+            assert client.get("/owners", params={"name": "Franklin"}).status_code == 200
+        result = _judge(clinic.answers(client))
+    assert (result.status, result.reason) == ("NOT_ASSESSED", "PARTIAL_CAPTURE")
 
 
 def test_a_violation_outlives_a_key_the_gate_does_not_know(planted: Callable[..., Planted]) -> None:

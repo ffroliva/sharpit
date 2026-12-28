@@ -542,7 +542,7 @@ def test_status_keys_are_exactly_the_ones_an_output_reads() -> None:
     ],
 )
 def test_a_value_that_is_not_compared_is_counted(query: str, counter: str, count: int) -> None:
-    # ported: RequestValues.add (RequestValues.java:567-569), which also counts an empty value
+    # as RequestValues.add of BootUI (RequestValues.java:567-569), which also counts an empty value
     held = RequestValues()
     held.match(info(query), "text", "file")
     assert held.status()[counter] == count
