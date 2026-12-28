@@ -477,6 +477,31 @@ def test_a_scan_with_an_upload_names_the_server_and_the_project(
     assert scan["message"] == f"Scan completed against {NAME}.{_sent(server)}{FINISHED}"
 
 
+PAGE_TEXTS = Path(__file__).parents[2] / "fixtures" / "dependency_track_upload_texts.json"
+
+
+# new: the tests of the Dependencies page read these texts, so a changed wording must reach them
+def test_the_page_is_tested_with_the_texts_of_the_server(
+    serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    server = _upload_server(serve)
+    refusing = _upload_server(serve, accept=_json_reply({}, 500))
+    settings = _by_name() | {"UPLOAD_BOM": "true"}
+    environ = {"BASE_URI": server.base_uri, "API_KEY": api_key, **settings}
+    before = _service(tmp_state_dir, monkeypatch, **{PREFIX + name: value for name, value in environ.items()}).report()
+    texts = {
+        "scanner": before["scan"]["scanner"],
+        "announcement": _announced(server, "project 'orders' version '1.0'"),
+        "before": before["scan"]["message"],
+        "scanned": _scan(tmp_state_dir, monkeypatch, api_key, server, **settings)["scan"]["message"],
+        "failed": _scan(tmp_state_dir, monkeypatch, api_key, refusing, **settings)["scan"]["message"],
+    }
+    assert before["scan"]["message"].endswith(texts["announcement"])
+    hosts = [urlsplit(each.base_uri).netloc for each in (server, refusing)]
+    shown = {name: text.replace(hosts[0], "dt.test").replace(hosts[1], "dt.test") for name, text in texts.items()}
+    assert shown == json.loads(PAGE_TEXTS.read_text(encoding="utf-8"))
+
+
 UNCONFIRMED = (
     "The package list was uploaded to Dependency-Track, and sharpit cannot confirm that the analysis on the server has "
     "ended: findings may be missing."

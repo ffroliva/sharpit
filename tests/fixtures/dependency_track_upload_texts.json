@@ -1,0 +1,7 @@
+{
+  "scanner": "OWASP Dependency-Track",
+  "announcement": "A scan uploads the names and versions of all installed packages to dt.test (project 'orders' version '1.0'), which replaces the project's component list.",
+  "before": "Dependency inventory loaded. Click Scan with OWASP Dependency-Track to check for known vulnerabilities. A scan uploads the names and versions of all installed packages to dt.test (project 'orders' version '1.0'), which replaces the project's component list.",
+  "scanned": "Scan completed against OWASP Dependency-Track. The names and versions of all installed packages were uploaded to dt.test (project 'orders' version '1.0'); an upload replaces the project's component list. The server accepted the list and reports it as processed; sharpit cannot confirm that its analysis has ended, so findings may be missing.",
+  "failed": "OWASP Dependency-Track scan failed: OWASP Dependency-Track BOM upload returned HTTP 500. The names and versions of all installed packages may have reached dt.test (project 'orders' version '1.0'); an upload replaces the project's component list."
+}

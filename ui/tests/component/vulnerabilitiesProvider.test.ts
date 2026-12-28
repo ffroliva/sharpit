@@ -6,6 +6,8 @@ import Vulnerabilities from '../../src/views/Vulnerabilities.svelte';
 import { scannedWhen } from '../../src/lib/format';
 import type { Dependency, Panel, VulnReport } from '../../src/lib/types';
 import golden from '../../../tests/fixtures/bootui/vulnerabilities.json';
+// tests/engine/vulns/test_dependency_track_upload.py compares these texts with the server's
+import texts from '../../../tests/fixtures/dependency_track_upload_texts.json';
 
 const fetchMock = vi.fn<typeof fetch>();
 const panel: Panel = {
@@ -13,11 +15,11 @@ const panel: Panel = {
   enabled: true, readOnly: false, readOnlyReason: null,
 };
 const NEXUS = 'Sonatype Nexus IQ';
-const TRACK = 'OWASP Dependency-Track';
+const TRACK = texts.scanner;
 const SCANNED_AT = 1761811200000;
-const UPLOAD =
-  "A scan uploads the names and versions of all installed packages to dt.test (project 'orders' version '1.0'), " +
-  "which replaces the project's component list.";
+const UPLOAD = texts.announcement;
+/** The same text for a server that was started with another project. */
+const billing = (message: string) => message.replaceAll("'orders'", "'billing'");
 const invite = (scanner: string) => `Dependency inventory loaded. Click Scan with ${scanner} to check for known vulnerabilities.`;
 
 const json = (status: number, body: unknown) =>
@@ -80,8 +82,23 @@ const times = (part: string) => visible().split(part).length - 1;
 const row = () => plain([...target.querySelectorAll('table')].at(-1)?.querySelector('tbody tr'));
 const posts = () => fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST').length;
 
+type Answer = VulnReport | Response | Promise<Response>;
+/** The server: every read answers `report`, a scan answers the next of `scans`; a report among them is the new `report`. */
+const server = { report: null as Answer | null, scans: [] as Answer[] };
+const answer = (value: Answer) => (value instanceof Response || value instanceof Promise ? value : json(200, value));
+const never = () => new Promise<Response>(() => {});
+
 beforeEach(() => {
+  server.report = null;
+  server.scans = [];
   fetchMock.mockReset();
+  fetchMock.mockImplementation(async (url, init) => {
+    if (String(url).endsWith('/triage')) return new Response(null, { status: 204 });
+    if (init?.method !== 'POST') return (await answer(server.report!)).clone();
+    const next = server.scans.shift()!;
+    if (!(next instanceof Response || next instanceof Promise)) server.report = next;
+    return answer(next);
+  });
   vi.stubGlobal('fetch', fetchMock);
   target = document.createElement('div');
   document.body.append(target);
@@ -95,9 +112,17 @@ afterEach(() => {
 });
 
 async function show(report: VulnReport, name = 'results', p: Panel = panel) {
-  fetchMock.mockResolvedValueOnce(json(200, report));
+  server.report = report;
   render(p);
   await reaches(name);
+}
+
+/** Shows `report`, then answers one press of Scan with `result`. */
+async function scanFrom(report: VulnReport, from: string, result: Answer, to: string) {
+  await show(report, from);
+  server.scans = [result];
+  scanButton().click();
+  await reaches(to);
 }
 
 // ported: Dependencies.test.js "adapts button, privacy, truncation, candidate, and fix copy to a non-OSV scanner name"
@@ -108,11 +133,7 @@ describe('the scanner of the report', () => {
   });
 
   it('is named while the scan runs', async () => {
-    fetchMock.mockResolvedValueOnce(json(200, inventory(NEXUS))).mockReturnValueOnce(new Promise<Response>(() => {}));
-    render();
-    await reaches('never-scanned');
-    scanButton().click();
-    await reaches('scanning');
+    await scanFrom(inventory(NEXUS), 'never-scanned', never(), 'scanning');
     expect(plain(target.querySelector('header [aria-live]'))).toContain(`packages with ${NEXUS}`);
   });
 
@@ -167,11 +188,7 @@ describe('what a scan sends', () => {
   });
 
   it('is not claimed for Dependency-Track while it scans', async () => {
-    fetchMock.mockResolvedValueOnce(json(200, inventory(TRACK))).mockReturnValueOnce(new Promise<Response>(() => {}));
-    render();
-    await reaches('never-scanned');
-    scanButton().click();
-    await reaches('scanning');
+    await scanFrom(inventory(TRACK), 'never-scanned', never(), 'scanning');
     expect(text()).not.toMatch(/names and versions/);
   });
 
@@ -193,7 +210,7 @@ describe('what a scan sends', () => {
 });
 
 describe('a scan that uploads', () => {
-  const announced = () => inventory(TRACK, { message: `${invite(TRACK)} ${UPLOAD}` });
+  const announced = () => inventory(TRACK, { message: texts.before });
 
   it("shows the server's text with the server, the project and the replacement before the scan", async () => {
     await show(announced(), 'never-scanned');
@@ -202,7 +219,7 @@ describe('a scan that uploads', () => {
   });
 
   it('cannot start while the text is still loading', () => {
-    fetchMock.mockReturnValue(new Promise<Response>(() => {}));
+    server.report = never();
     render();
     expect(phase()).toBe('loading');
     scanButton().disabled = false; // a click that comes before the text must not count either
@@ -211,7 +228,7 @@ describe('a scan that uploads', () => {
   });
 
   it('cannot start when the report could not be loaded', async () => {
-    fetchMock.mockResolvedValueOnce(json(500, { error: 'Internal Server Error' }));
+    server.report = json(500, { error: 'Internal Server Error' });
     render();
     await reaches('load-failed');
     expect(scanButton().disabled).toBe(true);
@@ -224,31 +241,26 @@ describe('a scan that uploads', () => {
   });
 
   it('keeps the text on the screen when the request for a scan fails', async () => {
-    fetchMock.mockResolvedValueOnce(json(200, announced())).mockResolvedValueOnce(json(500, { error: 'Internal Server Error' }));
-    render();
-    await reaches('never-scanned');
-    scanButton().click();
-    await reaches('failed');
+    await scanFrom(announced(), 'never-scanned', json(500, { error: 'Internal Server Error' }), 'failed');
     expect(visible()).toContain('Internal Server Error');
     expect(visible()).toContain(UPLOAD);
   });
 
   it('shows the text of a failed scan once when another scan is running', async () => {
-    await show(scanned(TRACK, { status: 'ERROR', message: `${TRACK} scan failed. ${UPLOAD}` }), 'failed');
-    fetchMock.mockResolvedValueOnce(json(409, { message: 'Already running.' }));
+    await show(scanned(TRACK, { status: 'ERROR', message: texts.failed }), 'failed');
+    server.scans = [json(409, { message: 'Already running.' })];
     scanButton().click();
     await until(() => expect(visible()).toContain('Already running.'));
-    expect(times(UPLOAD)).toBe(1);
+    expect(times(texts.failed)).toBe(1);
   });
 
   it('keeps the text of a failed scan when the next request fails', async () => {
-    const message = `${TRACK} scan failed. Nothing was uploaded. ${UPLOAD}`;
-    await show(scanned(TRACK, { status: 'ERROR', message }), 'failed');
-    expect(times(UPLOAD)).toBe(1);
-    fetchMock.mockResolvedValueOnce(json(500, { error: 'Internal Server Error' }));
+    await show(scanned(TRACK, { status: 'ERROR', message: texts.failed }), 'failed');
+    expect(times(texts.failed)).toBe(1);
+    server.scans = [json(500, { error: 'Internal Server Error' })];
     scanButton().click();
     await until(() => expect(visible()).toContain('Internal Server Error'));
-    expect(visible()).toContain(UPLOAD);
+    expect(times(texts.failed)).toBe(1);
   });
 
   it('shows the text beside the reason of a read-only panel', async () => {
@@ -351,13 +363,7 @@ describe('a failed scan', () => {
   const failed = () => scanned(NEXUS, { status: 'ERROR', message: `${NEXUS} scan failed: rate limit exceeded.`, scannedAt: SCANNED_AT + 60_000 });
   const heading = `Previous result, scanned ${scannedWhen(SCANNED_AT)}`;
 
-  async function failAfterResult() {
-    fetchMock.mockResolvedValueOnce(json(200, scanned(NEXUS, {}, vulnerable('sonatype-1')))).mockResolvedValueOnce(json(200, failed()));
-    render();
-    await reaches('results');
-    scanButton().click();
-    await reaches('failed');
-  }
+  const failAfterResult = () => scanFrom(scanned(NEXUS, {}, vulnerable('sonatype-1')), 'results', failed(), 'failed');
 
   it('keeps the previous result with its time below the reason', async () => {
     await failAfterResult();
@@ -370,7 +376,7 @@ describe('a failed scan', () => {
     await failAfterResult();
     const again = failed();
     again.scan.message = 'The second reason.';
-    fetchMock.mockResolvedValueOnce(json(200, again));
+    server.scans = [again];
     scanButton().click();
     await until(() => expect(plain(target.querySelector('[role="alert"]'))).toContain('The second reason.'));
     expect(text()).toContain('sonatype-1');
@@ -385,7 +391,7 @@ describe('a failed scan', () => {
 
   it('is replaced by the next result', async () => {
     await failAfterResult();
-    fetchMock.mockResolvedValueOnce(json(200, scanned(NEXUS)));
+    server.scans = [scanned(NEXUS)];
     scanButton().click();
     await reaches('results');
     expect(text()).not.toContain('sonatype-1');
@@ -398,20 +404,12 @@ describe('a failed scan', () => {
   });
 
   it('drops a result of another scanner, which the page would name wrongly', async () => {
-    fetchMock.mockResolvedValueOnce(json(200, scanned('Snyk', {}, vulnerable('SNYK-1')))).mockResolvedValueOnce(json(200, failed()));
-    render();
-    await reaches('results');
-    scanButton().click();
-    await reaches('failed');
+    await scanFrom(scanned('Snyk', {}, vulnerable('SNYK-1')), 'results', failed(), 'failed');
     expect(text()).not.toContain('SNYK-1');
   });
 
   it('keeps the result when the request itself fails', async () => {
-    fetchMock.mockResolvedValueOnce(json(200, scanned(NEXUS, {}, vulnerable('sonatype-1')))).mockResolvedValueOnce(json(500, { error: 'boom' }));
-    render();
-    await reaches('results');
-    scanButton().click();
-    await reaches('failed');
+    await scanFrom(scanned(NEXUS, {}, vulnerable('sonatype-1')), 'results', json(500, { error: 'boom' }), 'failed');
     expect([...target.querySelectorAll('h2')].map(plain)).toContain(heading);
   });
 });
@@ -419,9 +417,8 @@ describe('a failed scan', () => {
 describe('a long scan', () => {
   it('shows the elapsed time outside the announced status and keeps the button locked', async () => {
     let finish!: (r: Response) => void;
-    fetchMock.mockResolvedValueOnce(json(200, inventory(NEXUS))).mockReturnValueOnce(new Promise<Response>((r) => (finish = r)));
-    render();
-    await reaches('never-scanned');
+    await show(inventory(NEXUS), 'never-scanned');
+    server.scans = [new Promise<Response>((r) => (finish = r))];
     vi.useFakeTimers();
     scanButton().click();
     flushSync();
@@ -437,9 +434,8 @@ describe('a long scan', () => {
   });
 
   it('stops the clock when the page is left', async () => {
-    fetchMock.mockResolvedValueOnce(json(200, inventory(NEXUS))).mockReturnValueOnce(new Promise<Response>(() => {}));
-    render();
-    await reaches('never-scanned');
+    await show(inventory(NEXUS), 'never-scanned');
+    server.scans = [never()];
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     scanButton().click();
     flushSync();
@@ -451,9 +447,8 @@ describe('a long scan', () => {
 
   it('that another tab started is refused there, and its result is what the tab loads next', async () => {
     const message = "Operation 'vulnerabilities-scan' cannot start while 'vulnerabilities-scan' is in progress.";
-    fetchMock.mockResolvedValueOnce(json(200, inventory(NEXUS))).mockResolvedValueOnce(json(409, { message }));
-    render();
-    await reaches('never-scanned');
+    await show(inventory(NEXUS), 'never-scanned');
+    server.scans = [json(409, { message })];
     scanButton().click();
     await until(() => expect(plain(target.querySelector('header [role="status"]'))).toBe(message));
     unmount(component!);
@@ -463,9 +458,8 @@ describe('a long scan', () => {
   });
 
   it("announces the server's message when it ends", async () => {
-    fetchMock.mockResolvedValueOnce(json(200, inventory(NEXUS))).mockResolvedValueOnce(json(200, scanned(NEXUS)));
-    render();
-    await reaches('never-scanned');
+    await show(inventory(NEXUS), 'never-scanned');
+    server.scans = [scanned(NEXUS)];
     const region = target.querySelector('p.visually-hidden[aria-live="polite"]');
     expect(plain(region)).toBe('');
     scanButton().click();
