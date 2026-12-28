@@ -14,13 +14,16 @@ Deviations (see ``docs/reference/matrix-updates/0.13.0-transaction-across-remote
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Sequence
+from bisect import bisect_left, bisect_right
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
+from heapq import heappop, heappush
+from itertools import accumulate
 
 from sharpit.engine.capture import outbound
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
-from sharpit.engine.collectors.insights.remote_calls import ai_label, completed_span, rest_label
+from sharpit.engine.collectors.insights.remote_calls import Span, ai_label, completed_span, rest_label
 from sharpit.engine.collectors.insights.requests import (
     Request,
     count,
@@ -85,6 +88,7 @@ PLACED_BY_TIME = (
 UNKNOWN = "unknown"
 
 _Event = dict[str, object]
+_Relation = Callable[[int, int], bool]  # of the span between two instants to others
 
 
 class _Write(Enum):
@@ -172,76 +176,110 @@ def not_applicable(snapshot: Snapshot) -> str | None:
     return ids_withheld(snapshot, "calls cannot be placed in the transactions of a request")
 
 
-def _outermost(windows: Iterable[Window], at: int) -> Window | None:
-    open_now = [window for window in windows if window.start_nanos <= at < window.end_nanos]
-    return max(open_now, key=Window.span, default=None)
+def _first_open(spans: Sequence[Span], instants: Iterable[int]) -> dict[int, int]:
+    """The place in ``spans`` of the first one that is open at an instant, for each of ``instants`` that has one. Both
+    are walked once in time order; a span that ended is dropped once it comes first."""
+    ahead = sorted(range(len(spans)), key=lambda place: spans[place][0], reverse=True)
+    open_now: list[int] = []
+    found: dict[int, int] = {}
+    for at in sorted(set(instants)):
+        while ahead and spans[ahead[-1]][0] <= at:
+            heappush(open_now, ahead.pop())
+        while open_now and spans[open_now[0]][1] <= at:
+            heappop(open_now)
+        if open_now:
+            found[at] = open_now[0]
+    return found
 
 
-class _RequestWork:
-    """What one request ran beside its transactions; each connection and transaction is judged once."""
+def _inside_one_of(spans: Iterable[Span]) -> _Relation:
+    """Whether one of ``spans`` covers all of a span."""
+    ordered = sorted(spans)
+    starts, reach = [start for start, _ in ordered], list(accumulate((end for _, end in ordered), max))
 
-    def __init__(self, snapshot: Snapshot, connections: list[_Event], statements: list[_Event]) -> None:
-        self._sql_complete = (
-            snapshot.available("sql") and snapshot.dropped("sql") == 0 and snapshot.sql_capture_complete
-        )
-        self._statements = [event for event in statements if event.get("failed") is not True]
-        self._connections = [
-            (start, held, event)
-            for event in connections
-            if (start := count(event.get("checkoutNanos"))) is not None
-            and start >= 0
-            and (held := count(event.get("durationNanos"))) is not None
-            and held > 0
-        ]
-        self._held: dict[int, _Held] = {}
-        self._writes: dict[Window, _Write] = {}
+    def inside(start: int, end: int) -> bool:
+        before = bisect_right(starts, start)
+        return before > 0 and end <= reach[before - 1]
 
-    def held_at(self, at: int) -> _Held | None:
-        for number, (start, held, event) in enumerate(self._connections):
-            if start <= at < start + held:
-                if number not in self._held:
-                    self._held[number] = self._describe(held, event)
-                return self._held[number]
-        return None
+    return inside
 
-    def _describe(self, held: int, event: _Event) -> _Held:
+
+def _around_one_of(spans: Iterable[Span]) -> _Relation:
+    """Whether a span covers all of one of ``spans``."""
+    ordered = sorted(spans)
+    starts, first_end = [start for start, _ in ordered], list(accumulate((end for _, end in ordered[::-1]), min))[::-1]
+
+    def around(start: int, end: int) -> bool:
+        after = bisect_left(starts, start)
+        return after < len(starts) and first_end[after] <= end
+
+    return around
+
+
+def _held_at(connections: list[_Event], instants: Iterable[int]) -> dict[int, _Held]:
+    """The first recorded connection of one request that was out at each instant, for those that have one."""
+    timed = [
+        ((start, start + held), event)
+        for event in connections
+        if (start := count(event.get("checkoutNanos"))) is not None
+        and start >= 0
+        and (held := count(event.get("durationNanos"))) is not None
+        and held > 0
+    ]
+    by_source: dict[object, list[Span]] = {}
+    for span, event in timed:
+        by_source.setdefault(event.get("dataSource"), []).append(span)
+    use = {name: (sum(end - start for start, end in of), most_at_once(of)) for name, of in by_source.items()}
+
+    def describe(place: int) -> _Held:
+        (start, end), event = timed[place]
         name = event.get("dataSource")
-        spans = [(s, s + h) for s, h, other in self._connections if other.get("dataSource") == name]
-        return _Held(
-            text_or_none(name),
-            held,
-            count(event.get("waitNanos")),
-            sum(end - start for start, end in spans),
-            most_at_once(spans),
+        return _Held(text_or_none(name), end - start, count(event.get("waitNanos")), *use[name])
+
+    return {at: describe(place) for at, place in _first_open([span for span, _ in timed], instants).items()}
+
+
+class _Statements:
+    """``writeStateInWindow`` over the statements of one request, put in order once for all its transactions."""
+
+    def __init__(self, snapshot: Snapshot, statements: list[_Event]) -> None:
+        self._complete = snapshot.available("sql") and snapshot.dropped("sql") == 0 and snapshot.sql_capture_complete
+        succeeded = [event for event in statements if event.get("failed") is not True]
+        self._executed = any(event.get("provenance") == "EXECUTION" for event in succeeded)
+        self._unplaced: set[object] = set()  # what those did that may have run in any transaction
+        placed: dict[object, list[Span]] = {}
+        for event in succeeded:
+            effect, span = _effect_of(event)
+            if span is None:
+                self._unplaced.add(effect)
+            else:
+                placed.setdefault(effect, []).append(span)
+        self._wrote = _around_one_of(placed.pop("write", ()))
+        self._unknown = _around_one_of(
+            span for effect, spans in placed.items() if effect not in (None, "read") for span in spans
         )
 
     def write_state(self, window: Window) -> _Write:
-        if window not in self._writes:
-            self._writes[window] = self._judge(window)
-        return self._writes[window]
-
-    def _judge(self, window: Window) -> _Write:
-        """``writeStateInWindow``: a write that has no time may be this transaction's, so it counts as its own."""
         if window.event.get("readOnly") is True:
             return _Write.READ_ONLY
-        if not self._sql_complete:
+        if not self._complete:
             return _Write.UNKNOWN
-        effects = [effect for event in self._statements if (effect := _effect_in(event, window)) is not None]
-        if "write" in effects:
+        within = window.start_nanos, window.end_nanos
+        if "write" in self._unplaced or self._wrote(*within):
             return _Write.WROTE
-        executed = any(event.get("provenance") == "EXECUTION" for event in self._statements)
-        return _Write.READ_ONLY if executed and set(effects) <= {"read"} else _Write.UNKNOWN
+        only_read = self._executed and not self._unplaced and not self._unknown(*within)
+        return _Write.READ_ONLY if only_read else _Write.UNKNOWN
 
 
-def _effect_in(event: _Event, window: Window) -> object:
-    """What ``event`` did in ``window``: ``None`` when it ran outside, unknown when it may not have run there."""
+def _effect_of(event: _Event) -> tuple[object, Span | None]:
+    """What a statement did and when. One that has no time may be any transaction's: a write then counts as its own, and
+    anything else is unknown."""
     if event.get("provenance") != "EXECUTION":
-        return UNKNOWN
+        return UNKNOWN, None
     effect, span = event.get("sqlEffect", UNKNOWN), completed_span(event)
-    if span is None:
-        return effect if effect == "write" else UNKNOWN
-    inside = window.start_nanos <= span[0] and span[1] <= window.end_nanos
-    return effect if inside else None
+    if span is None and effect != "write":
+        return UNKNOWN, None
+    return effect, span
 
 
 def _timed(events: Iterable[_Event]) -> Iterator[tuple[_Event, int, int]]:
@@ -255,16 +293,16 @@ def _calls_in_transactions(
 ) -> Iterator[tuple[str, int, int, Window]]:
     """Each call that started in a transaction: its label, its span and the outermost transaction. An HTTP call inside
     an AI call that is counted is the same wait, so it is left out."""
-    counted_ai: list[tuple[int, int]] = []
-    for event, start, end in ai:
-        if (window := _outermost(windows, start)) is not None:
-            counted_ai.append((start, end))
-            yield ai_label(event), start, end, window
+    longest_first = sorted(windows, key=Window.span, reverse=True)
+    spans = [(window.start_nanos, window.end_nanos) for window in longest_first]
+    outermost = _first_open(spans, (start for _, start, _ in (*ai, *rest)))
+    counted_ai = [(event, start, end) for event, start, end in ai if start in outermost]
+    for event, start, end in counted_ai:
+        yield ai_label(event), start, end, longest_first[outermost[start]]
+    in_ai_call = _inside_one_of((start, end) for _, start, end in counted_ai)
     for event, start, end in rest:
-        if (window := _outermost(windows, start)) is not None and not any(
-            low <= start and end <= high for low, high in counted_ai
-        ):
-            yield rest_label(event), start, end, window
+        if start in outermost and not in_ai_call(start, end):
+            yield rest_label(event), start, end, longest_first[outermost[start]]
 
 
 def _hold_text(method: _Method) -> str:
@@ -382,9 +420,11 @@ class _Sources:
         ai, rest = (list(_timed(calls.get(request_id, ()))) for calls in (self.ai, self.rest))
         if not windows or not (ai or rest):
             return False
-        work = _RequestWork(self.snapshot, self.connections.get(request_id, []), self.statements.get(request_id, []))
-        for label, start, end, window in _calls_in_transactions(windows, ai, rest):
-            call = _Call(request_id, label, start, end, window, work.held_at(start), work.write_state(window))
+        calls = list(_calls_in_transactions(windows, ai, rest))
+        held = _held_at(self.connections.get(request_id, []), (start for _, start, _, _ in calls))
+        statements = _Statements(self.snapshot, self.statements.get(request_id, []))
+        for label, start, end, window in calls:
+            call = _Call(request_id, label, start, end, window, held.get(start), statements.write_state(window))
             methods.setdefault(_name(window), _Method()).add(call)
         return True
 
