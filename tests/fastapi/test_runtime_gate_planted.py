@@ -363,7 +363,7 @@ def test_a_sql_source_that_was_suspended_stays_in_the_ledger(planted: Callable[.
     assert after == {"sqlalchemy" if listeners == HOOK_SQLA_LISTENERS else "sqlite3": 1}
 
 
-@pytest.mark.parametrize("broken", ["check_sql", "event_dialect"])
+@pytest.mark.parametrize("broken", ["check_sql", "event_dialect", "_record"])
 def test_a_check_that_fails_inside_sharpit_never_passes(
     planted: Callable[..., Planted], monkeypatch: pytest.MonkeyPatch, broken: str
 ) -> None:
