@@ -778,17 +778,25 @@ def test_the_pools_own_timeout_has_the_same_reason(monkeypatch: pytest.MonkeyPat
 
 
 def test_the_wall_timeout_while_waiting_for_a_connection_blames_the_pool(
-    driver: str, monkeypatch: pytest.MonkeyPatch
+    ticks: Any, driver: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(service, "READ_BUDGET", 0.15)
+    monkeypatch.setattr(service, "READ_BUDGET", 0.5)
     monkeypatch.setattr(service, "STATEMENT_TIMEOUT", 0.05)
     monkeypatch.setattr(dbread, "WALL_MARGIN", 0.05)
     monkeypatch.setattr(sqla, "maximum_pool_size", lambda _pool: None)
     server = _server()
     ctx, engine = _one(server, driver, pool_timeout=10.0)
+    sync = getattr(engine, "sync_engine", engine)
 
     async def run() -> tuple[Any, bool]:
         held = await engine.connect() if driver == "oracledb_async" else engine.connect()
+        original_connect = sync.pool.connect
+
+        def slow_connect(*args: Any, **kwargs: Any) -> Any:
+            ticks.s = 1.0
+            return original_connect(*args, **kwargs)
+
+        monkeypatch.setattr(sync.pool, "connect", slow_connect)
         try:
             report = await read_oracle(ctx)
         finally:
