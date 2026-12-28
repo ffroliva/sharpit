@@ -247,11 +247,18 @@ STILL_SHOWN = "its test still shows it outside the gate"
 INCOMPLETE = "the run's evidence is incomplete"
 
 
+_first_baseline: list[str] = []  # what the one run of a worker wrote: ten tests start from the same file
+
+
 def _write_first_baseline(pytester: pytest.Pytester) -> str:
-    """Run the suite once with the finding present; return the fingerprint written for it."""
-    pytester.makepyfile(test_a=_N1_TEST)
-    pytester.runpytest_inprocess(*_RUN, "--sharpit-write-baseline=baseline.json")
-    rows = json.loads((pytester.path / "baseline.json").read_text(encoding="utf-8"))["findings"]
+    """The baseline of a suite with the finding present, from a run of it; return the fingerprint written for it."""
+    written = pytester.path / "baseline.json"
+    if not _first_baseline:
+        pytester.makepyfile(test_a=_N1_TEST)
+        pytester.runpytest_inprocess(*_RUN, "--sharpit-write-baseline=baseline.json")
+        _first_baseline.append(written.read_text(encoding="utf-8"))
+    written.write_text(_first_baseline[0], encoding="utf-8")
+    rows = json.loads(_first_baseline[0])["findings"]
     assert len(rows) == 1, "the first run must baseline exactly the one N+1 finding"
     return rows[0]["fingerprint"]
 
