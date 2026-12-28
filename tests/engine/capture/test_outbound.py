@@ -45,7 +45,8 @@ from sharpit.engine.collectors.vulns.epss import EpssClient
 from sharpit.engine.collectors.vulns.osv import OsvClient
 from sharpit.engine.collectors.vulns.provider_transport import ProviderTransport
 
-BODY_DELAY = 0.15
+HEAD_READ = threading.Event()  # the answer of ``/held`` sends its body only after this
+BODY_SENT_NS: list[int] = []
 SHORT_SECRET = "abcd" + "efghij"  # no rule tells it from a name
 SLACK = "T0" + "AB12CD3/B0" + "EF45GH6/" + "x1Y2z3W4v5U6t7S8r9Q0p1O2"
 TELEGRAM = "bot12" + "3456789:AA" + "Hk5-sdfGHJkl_876"
@@ -65,8 +66,9 @@ def _answer(handler: BaseHTTPRequestHandler) -> None:
     handler.send_header("Content-Length", str(len(body)))
     handler.end_headers()
     handler.wfile.flush()
-    if handler.path.startswith("/slow"):
-        time.sleep(BODY_DELAY)
+    if handler.path.startswith("/held"):
+        HEAD_READ.wait(10)
+        BODY_SENT_NS.append(time.perf_counter_ns())
     handler.wfile.write(body)
 
 
@@ -315,24 +317,39 @@ def test_a_method_is_one_of_the_standard_ones(method: object, shown: str) -> Non
 # --- the end of a call and its outcome --------------------------------------------------------------------------------
 
 
-def _millis(app: Installed) -> float:
-    return app.events[0]["durationNanos"] / 1_000_000
+@pytest.fixture
+def held() -> Iterator[None]:
+    HEAD_READ.clear()
+    BODY_SENT_NS.clear()
+    yield
+    HEAD_READ.set()
 
 
+@pytest.mark.usefixtures("held")
 @pytest.mark.parametrize("client", ["requests", "urllib3", "urllib3-pool"])
 def test_a_client_that_reads_the_body_ends_at_the_head(app: Installed, server: Server, client: str) -> None:
-    started = time.perf_counter()
-    CLIENTS[client](f"{server.base_uri}/slow")
-    assert (time.perf_counter() - started) * 1000 >= BODY_DELAY * 900
-    assert _millis(app) < BODY_DELAY * 900
+    observed = http.client.HTTPConnection.getresponse
+
+    def getresponse(connection: http.client.HTTPConnection) -> http.client.HTTPResponse:
+        response = observed(connection)
+        HEAD_READ.set()
+        return response
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(http.client.HTTPConnection, "getresponse", getresponse)
+        CLIENTS[client](f"{server.base_uri}/held")
+    (event,) = app.events
+    assert event["completedNanos"] < BODY_SENT_NS[0]
 
 
+@pytest.mark.usefixtures("held")
 def test_a_streamed_body_is_not_read_and_not_counted(app: Installed, server: Server) -> None:
-    with httpx.Client() as client, client.stream("GET", f"{server.base_uri}/slow") as response:
+    with httpx.Client() as client, client.stream("GET", f"{server.base_uri}/held") as response:
         assert not response.is_stream_consumed
-        assert len(app.events) == 1
+        assert len(app.events) == 1  # the event is there before the body exists
+        assert BODY_SENT_NS == []
+        HEAD_READ.set()
         assert response.read() == b"ok"
-    assert _millis(app) < BODY_DELAY * 900
 
 
 @every_client
