@@ -12,11 +12,13 @@ import http.client
 import importlib
 import inspect
 import json
+import socket
 import ssl
 import sys
 import threading
 import time
 import types
+import unicodedata
 import urllib.error
 import urllib.request
 import weakref
@@ -206,6 +208,19 @@ def test_an_aiohttp_call_is_one_event(monkeypatch: pytest.MonkeyPatch) -> None:
         app.handle.uninstall_capture()
 
 
+@pytest.mark.parametrize("url", ["/us\ters", f" //{SHORT_SECRET}/users", f"/\t/{SHORT_SECRET}/users"])
+def test_an_odd_address_is_seen_before_it_is_joined_to_the_base_of_a_session(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    aiohttp = _aiohttp(monkeypatch)
+    app = Installed()
+    try:
+        asyncio.run(aiohttp.ClientSession("https://api.example.test").get(url))
+        assert [(e["scheme"], e["host"], e["path"]) for e in app.events] == [("https", "{…}", "/{…}")]
+    finally:
+        app.handle.uninstall_capture()
+
+
 # --- what an event holds ----------------------------------------------------------------------------------------------
 
 
@@ -301,17 +316,94 @@ def test_the_text_of_an_exception_is_not_stored(app: Installed) -> None:
         (f"https://{TOKEN}.example.test/", ("https", "{…}.example.test", "/")),
         ("https://hook-9f86d081884c7d65.example.test/", ("https", "{…}.example.test", "/")),
         ("https://ec2-10-0-0-12.example.test/", ("https", "ec2-10-0-0-12.example.test", "/")),
-        ("http+unix://%2Fvar%2Frun%2Fdocker.sock/v1.44/images/json", ("http+unix", "{…}.sock", "/v1.44/images/json")),
+        ("http+unix://%2Fvar%2Frun%2Fdocker.sock/v1.44/images/json", ("http+unix", "{…}", "/{…}")),
         ("https://h/v1beta1/models/gpt-4o:chat;key=x", ("https", "h", "/v1beta1/models/{…}")),
         ("https://h/" + "users/" * 20, ("https", "h", "/users" * 12 + "/{…}")),
         ("file:///etc/passwd", None),
         ("data:text/plain,x", None),
+        ("https://user:word@h.test/caf\u00e9/users?q=%20#%5c", ("https", "h.test", "/{…}/users")),
+        ("https://h.test/a%20b%5c/users", ("https", "h.test", "/{…}/users")),
     ],
 )
 def test_the_address_is_kept_as_its_host_and_the_shape_of_its_path(
     url: str, target: tuple[str, str, str] | None
 ) -> None:
     assert target_of(url) == target
+
+
+HIDDEN_ADDRESS = ("{…}", "/{…}")
+ODD_CHARACTERS = {
+    "backslash": "\\",
+    "white-space": "".join(c for c in map(chr, range(sys.maxunicode + 1)) if c.isspace()),
+    "control": "".join(c for c in map(chr, range(sys.maxunicode + 1)) if unicodedata.category(c) == "Cc"),
+    "format": "\u00ad\u200b\u200e\u2060\ufeff",  # a client may drop them from a host name
+}
+
+
+@pytest.mark.parametrize("characters", ODD_CHARACTERS.values(), ids=ODD_CHARACTERS)
+@pytest.mark.parametrize(
+    "address",
+    [
+        "{}https://h.test/users",
+        "https:/{}/h.test/users",
+        "https://{}h.test/users",
+        "https://h.{}test/users",
+        "https://user{}@h.test/users",
+        "https://h.test{}/users",
+        "https://h.test/us{}ers",
+        "https://h.test/users{}",
+        "https://h.test/users?q={}x",
+        "https://h.test/users#{}x",
+        "https://h.test/" + "users/" * MAX_URL + "{}",
+    ],
+    ids=["start", "slashes", "host", "label", "user", "authority", "path", "end", "query", "fragment", "long"],
+)
+def test_nothing_of_an_address_with_an_odd_character_is_shown(address: str, characters: str) -> None:
+    targets = {character: target_of(address.replace("{}", character)) for character in characters}
+    assert {c: target for c, target in targets.items() if target is None or target[1:] != HIDDEN_ADDRESS} == {}
+
+
+@pytest.mark.parametrize(
+    ("url", "scheme"),
+    [
+        ("https://jane.smith%40h.test/users", "https"),
+        ("http://user:wo%72d@h.test/users", "http"),
+        ("http://user%40x@[fe80::1%25zone]/users", "http"),
+        (" WSS://h.test/users", "wss"),
+        ("/\\h.test/users", "http"),
+        ("h.test:80/a b", "http"),
+    ],
+)
+def test_an_odd_address_keeps_a_known_scheme_and_nothing_else(url: str, scheme: str) -> None:
+    assert target_of(url) == (scheme, *HIDDEN_ADDRESS)
+
+
+@pytest.mark.parametrize("url", ["file:///a b", " file:///x", "file:///C:\\x", "file://a%20b/x", "data:text/plain,a b"])
+def test_an_odd_address_of_another_protocol_is_no_call(url: str) -> None:
+    assert target_of(url) is None
+
+
+@pytest.mark.parametrize(
+    ("url", "scheme"),
+    [
+        (f"/\\{SHORT_SECRET}/users", "http"),
+        (f"\\\\{SHORT_SECRET}/users", "http"),
+        (f"http:/\t/{SHORT_SECRET}/users", "http"),
+        ("https://jane.smith%40h.invalid/", "https"),
+        (f"http://h.invalid\\@{SHORT_SECRET}/users", "http"),
+    ],
+    ids=["slash-backslash", "backslashes", "tab", "percent", "backslash-user"],
+)
+def test_an_odd_address_that_urllib3_takes_is_recorded_without_its_text(
+    app: Installed, monkeypatch: pytest.MonkeyPatch, url: str, scheme: str
+) -> None:
+    def no_server(*_args: object, **_options: object) -> None:
+        raise socket.gaierror
+
+    monkeypatch.setattr(socket, "getaddrinfo", no_server)
+    with pytest.raises(urllib3.exceptions.HTTPError):  # urllib3 finds no host in some of them
+        urllib3.PoolManager(retries=False, timeout=0.5).request("GET", url)
+    assert [(e["scheme"], e["host"], e["path"]) for e in app.events] == [(scheme, *HIDDEN_ADDRESS)]
 
 
 @pytest.mark.parametrize(
@@ -391,7 +483,6 @@ MANAGER_ADDRESSES = [
     "h.test:81/users",
     "//h.test/users",
     "HTTP://h.test/users",
-    f"http://h.test\\@{SHORT_SECRET}/users",
     f"{SHORT_SECRET}:8080/users",
     f"user:{SHORT_SECRET}@h.test/users",
     f"/{SHORT_SECRET}/users",

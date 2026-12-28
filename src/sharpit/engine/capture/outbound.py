@@ -36,7 +36,6 @@ from asyncio import _get_running_loop  # pyright: ignore[reportPrivateUsage] - a
 from collections.abc import Callable
 from contextvars import ContextVar, Token
 from typing import TYPE_CHECKING, Any, NamedTuple
-from urllib.parse import urljoin
 
 from sharpit.engine import otel
 from sharpit.engine.capture import wraps
@@ -79,7 +78,7 @@ def _of_request(args: Args, kwargs: Kwargs) -> tuple[object, str]:
 
 
 def _of_pool_manager(args: Args, kwargs: Kwargs) -> tuple[object, str]:
-    url = str(_argument(args, kwargs, 2, "url")).replace("\\", "/")  # as urllib3 reads it: a backslash ends the host
+    url = str(_argument(args, kwargs, 2, "url"))
     if not _WHOLE_ADDRESS.match(url):
         url = f"//{url}"
     return _argument(args, kwargs, 1, "method"), f"http:{url}" if url.startswith("//") else url
@@ -103,9 +102,9 @@ def _of_opener(args: Args, kwargs: Kwargs) -> tuple[object, str]:
     return "GET" if data is None else "POST", url
 
 
-def _of_session(args: Args, kwargs: Kwargs) -> tuple[object, str]:
+def _of_session(args: Args, kwargs: Kwargs) -> tuple[object, str, str]:
     url, base = str(_argument(args, kwargs, 2, "str_or_url")), getattr(args[0], "_base_url", None)
-    return _argument(args, kwargs, 1, "method"), url if base is None else urljoin(str(base), url)
+    return _argument(args, kwargs, 1, "method"), url, "" if base is None else str(base)
 
 
 def _leaves_process(args: Args, kwargs: Kwargs) -> bool:
@@ -125,7 +124,8 @@ class _Client(NamedTuple):
     module: str
     owner: str
     method: str
-    describe: Callable[[Args, Kwargs], tuple[object, str]]
+    # the method and the address, as the client got them, and the base the address is relative to
+    describe: Callable[[Args, Kwargs], tuple[object, str] | tuple[object, str, str]]
     is_async: bool = False
     leaves: Callable[[Args, Kwargs], bool] = _always
     goes_through: frozenset[str] = frozenset()  # the clients that are this call, not another one
@@ -346,8 +346,8 @@ def _record(call: _Call, args: Args, kwargs: Kwargs, outcome: _Outcome, ended_ns
     takers = [r for r in _targets(info) if r.takes(info, flagged)]
     if not takers:
         return
-    method, url = call.client.describe(args, kwargs)
-    target = target_of(url)
+    method, url, *base = call.client.describe(args, kwargs)
+    target = target_of(url, *base)
     if target is None:
         if not is_other_protocol(url):
             for recorder in takers:

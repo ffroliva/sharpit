@@ -18,6 +18,9 @@ runtime journal for each call. The clients are httpx, requests, urllib3, `urllib
   information, header, body or exception text.
 - The shape of a path keeps the words of a fixed list and versions such as `v1`. Every other segment is `{…}` before
   the event is stored. A label of a host that looks like an identifier is `{…}` too.
+- An address with a backslash, a control character or white space anywhere, or with `%` in its authority, is recorded with
+  the host `{…}` and the path `/{…}`. Its scheme is kept when it is a known one and is `http` otherwise. The rule reads the
+  address as the wrapped method got it. The zone of an IPv6 address is the one exception: it hides the host alone.
 - A call ends with the head of its response. The time to read a body is not counted.
 - A call to a model that the `ai` source records is that event alone. The two are matched by the OpenTelemetry span the
   call runs in.
@@ -31,6 +34,9 @@ runtime journal for each call. The clients are httpx, requests, urllib3, `urllib
 The address of a webhook is its credential. No rule tells a short secret such as `abcdefghij` from the name of a
 resource, so a list of what to hide would miss one. A list of what to show can only hide too much.
 
+The clients and `urllib.parse` read an odd address differently: urllib3 takes `/\abcdefghij/users` for a host and a path,
+another parser for a path alone. What one of them reads as the host can be a secret to the other, so no part is shown.
+
 The wrapped methods hold the whole call: `Client._send_handling_auth` of httpx, `Session.send` of requests, `urlopen` of
 urllib3, `OpenerDirector.open` and `ClientSession._request` of aiohttp. `Client.send` of httpx stays the original, because
 the outbound URL check of the `security-sinks` sensor finds that function by its code.
@@ -43,6 +49,11 @@ the outbound URL check of the `security-sinks` sensor finds that function by its
 - Ordinary host names of that form are hidden too: `server01`, `worker12`, `ec2-203-0-113-25`, the names of a Cloud Run
   service, a CloudFront distribution, an API Gateway, a load balancer, a managed database and a Kubernetes pod. Two such
   hosts under one domain read alike.
+- An ordinary address that the rule for odd addresses meets is hidden whole: one with a space in its query, one with an
+  escaped character in its user name or password, and the socket path of `http+unix://%2Fvar%2Frun%2Fdocker.sock/`. The
+  characters that Unicode calls format characters, such as a zero-width space, and unassigned ones count as control
+  characters. requests and httpx escape an address before the wrapped method gets it, so a space in a path is an ordinary
+  hidden segment there.
 - What is below those limits cannot be recognized as a secret and is shown: a part of up to 7 characters, one of up to 20
   with at most one digit, and a number of 8 or 9 digits. A label of several such parts is shown whole, so an identifier
   in short groups with a letter that is not hexadecimal, such as `a1b2-c3d4-e5g6`, is shown.
