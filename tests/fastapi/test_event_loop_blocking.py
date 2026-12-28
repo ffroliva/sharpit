@@ -147,6 +147,50 @@ def test_an_async_engine_never_holds_the_loop(tmp_path: Path) -> None:
         assert _check(ctx)["eligibleRequests"] == 3
 
 
+def _mapped(engine: Any) -> Any:
+    """A mapped class whose table exists in the database of ``engine``."""
+    orm = pytest.importorskip("sqlalchemy.orm")
+    base = orm.declarative_base()
+    note = type("Note", (base,), {"__tablename__": "note", "id": sa.Column(sa.Integer, primary_key=True)})
+    base.metadata.create_all(engine)
+    return note
+
+
+def test_a_synchronous_orm_session_holds_the_loop(engine: Any) -> None:
+    note = _mapped(engine)
+    app = FastAPI()
+
+    @app.get("/x")
+    async def handler() -> int:
+        with sa.orm.Session(engine) as session:
+            return len(session.scalars(sa.select(note)).all())
+
+    with _client(app, engine) as (client, ctx):
+        for _ in range(3):
+            assert client.get("/x").status_code == 200
+        assert _on_loop(ctx) == [True] * 3
+        assert [(row["subject"], row["affected"]) for row in _found(ctx)] == [("GET /x", 3)]
+
+
+def test_an_async_orm_session_never_holds_the_loop(engine: Any, tmp_path: Path) -> None:
+    pytest.importorskip("aiosqlite")
+    asyncio_ext = pytest.importorskip("sqlalchemy.ext.asyncio")
+    note = _mapped(engine)
+    async_engine = asyncio_ext.create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'loop.db'}")
+    app = FastAPI()
+
+    @app.get("/x")
+    async def handler() -> int:
+        async with asyncio_ext.AsyncSession(async_engine) as session:
+            return len((await session.scalars(sa.select(note))).all())
+
+    with _client(app, async_engine.sync_engine) as (client, ctx):
+        for _ in range(3):
+            assert client.get("/x").status_code == 200
+        assert _on_loop(ctx) == [False] * 3
+        assert _found(ctx) == []
+
+
 @pytest.mark.parametrize(
     ("url", "expected"),
     [
