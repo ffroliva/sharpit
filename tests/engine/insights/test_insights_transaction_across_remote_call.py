@@ -258,6 +258,24 @@ def test_a_rest_call_nested_in_an_ai_call_is_not_counted_again_but_an_independen
     assert calls == ["AI chat (gpt-4o)"] * 4 + ["GET stock:8080/independent"]
 
 
+@pytest.mark.parametrize(
+    ("completed_ms", "duration_ms", "counted"),
+    [(130, 100, False), (120, 95, True), (135, 30, True), (140, 120, True)],
+    ids=["the same time", "started before the AI call", "ended after the AI call", "around the AI call"],
+)
+def test_only_an_http_call_that_an_ai_call_contains_whole_is_the_same_wait(
+    completed_ms: int, duration_ms: int, counted: bool
+) -> None:
+    run = Run()
+    for _ in range(3):
+        run.request(
+            "POST /api/generate",
+            transaction(GENERATE, 0, 150), ai(130, 100), call("/models", completed_ms, duration_ms),
+        )  # fmt: skip
+    calls = [row[1] for row in run.cells()]
+    assert ("GET stock:8080/models" in calls) is counted
+
+
 # ported: TransactionAcrossRemoteCallTests.restCallInsideTransactionStillCountsWhenEnclosingAiCallStartedBeforeIt
 def test_a_rest_call_in_a_transaction_still_counts_when_the_ai_call_around_it_started_before() -> None:
     run = Run()
