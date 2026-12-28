@@ -19,7 +19,7 @@ from sharpit.engine.collectors.oracle import queries
 from sharpit.engine.collectors.oracle.common import State, data_source, empty_data_source, insight_report, now_ms
 from sharpit.engine.collectors.oracle.comparisons import Comparisons
 from sharpit.engine.collectors.oracle.dto import DataSource, Diagnostic, InsightReport
-from sharpit.engine.collectors.oracle.identity import NO_SESSION, identify
+from sharpit.engine.collectors.oracle.identity import IdentityError, identify
 from sharpit.engine.collectors.oracle.limits import RowLimits
 from sharpit.engine.collectors.oracle.sections import collect_all
 from sharpit.engine.collectors.oracle.values import text
@@ -270,11 +270,9 @@ class _Reader:
 
 def _reason(exc: Exception) -> str:
     """Why an engine was not read, in sharpit's own words: the text of an error can hold addresses, names and SQL."""
-    if isinstance(exc, sqla.ReadOnlyUnavailable):
+    if isinstance(exc, sqla.ReadOnlyUnavailable | IdentityError):
         return exc.reason
     module = sqla.sqlalchemy_module()
     if module is not None and isinstance(exc, module.exc.TimeoutError):
         return POOL_FULL
-    if (known := str(exc)) in (NO_SESSION, queries.UNDECODED):  # the fixed texts of ``identify``
-        return known
     return queries.reason_of(exc, "datasource metadata") if oracle_code(exc) else WITHHELD

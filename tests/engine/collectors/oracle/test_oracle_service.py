@@ -988,13 +988,23 @@ def test_one_engine_that_fails_does_not_hide_another_and_says_nothing_of_the_err
 @pytest.mark.parametrize(
     ("sql", "answer", "message"),
     [
-        (queries.SESSION_CONTEXT, (["sid"], []), "Required Oracle metadata was not reported; no safety or identity"),
+        (queries.SESSION_CONTEXT, (["sid"], []), identity.NO_SESSION),
         (queries.VERSION_V_DOLLAR, undecodable("hunter2"), queries.UNDECODED),
         (queries.VERSION_V_DOLLAR, (["scott"], [("tiger",)]), WITHHELD),
         (queries.VERSION_V_DOLLAR, LookupError("unknown encoding: hunter2"), WITHHELD),
+        (queries.VERSION_V_DOLLAR, LookupError(identity.NO_SESSION), WITHHELD),
+        (queries.VERSION_V_DOLLAR, RuntimeError(queries.UNDECODED), WITHHELD),
         (sql_sessions.SESSIONS, (["scott"], [("tiger",)]), WITHHELD),
     ],
-    ids=["no session", "not decoded", "missing column", "unknown encoding", "defect in a collector"],
+    ids=[
+        "no session",
+        "not decoded",
+        "missing column",
+        "unknown encoding",
+        "foreign lookup error with known text",
+        "foreign runtime error with known text",
+        "defect in a collector",
+    ],
 )
 def test_a_server_that_answers_something_else_has_a_fixed_reason(sql: str, answer: Any, message: str) -> None:
     server = _server()
@@ -1002,6 +1012,6 @@ def test_a_server_that_answers_something_else_has_a_fixed_reason(sql: str, answe
     server.answers[sql] = answer
     report = _read(ctx)
     source = report["dataSources"][0]
-    assert (source["status"], source["message"][: len(message)]) == ("ERROR", message)
+    assert (source["status"], source["message"]) == ("ERROR", message)
     assert [secret for secret in SECRETS if secret in json.dumps(report)] == []
     assert engine.pool.checkedout() == 0

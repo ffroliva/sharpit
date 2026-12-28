@@ -24,6 +24,14 @@ _VERSION = re.compile(r"(?<![\d.])(\d+)(?:\.\d+){1,4}", re.ASCII)
 _METADATA = "datasource metadata"
 
 
+class IdentityError(LookupError):
+    """The server's version or session could not be read; ``reason`` is safe to show."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 @dataclass(frozen=True)
 class Server:
     """``refused`` says why the server is not read; the version and the session are then not to be used."""
@@ -45,7 +53,7 @@ def identify(conn: Any, budget: ReadBudget, masker: Masker) -> Server:
 
     These statements go out before there is a report with sections, so an error is raised, not noted: a lost connection
     or a timeout as the driver's error, the end of the time budget as ``TimeoutError``, no session or a text that the
-    driver could not decode as ``LookupError``.
+    driver could not decode as ``IdentityError``.
     """
     banner, version = _from_banner(conn, budget, masker) or _from_component(conn, budget, masker) or (None, None)
     if banner is None:
@@ -58,7 +66,7 @@ def identify(conn: Any, budget: ReadBudget, masker: Masker) -> Server:
         return Server(BEFORE_19C, version, banner)
     rows = _read(conn, budget, queries.SESSION_CONTEXT, 1)
     if len(rows.values) != 1 or rows.truncated:
-        raise LookupError(NO_SESSION)
+        raise IdentityError(NO_SESSION)
     return Server(None, version, banner, rows.values[0])
 
 
@@ -67,7 +75,7 @@ def _read(conn: Any, budget: ReadBudget, sql: str, cap: int) -> queries.Rows:
         raise TimeoutError(queries.out_of_time(_METADATA))
     rows = queries.read(conn, sql, {}, cap, budget)
     if rows.reason == queries.UNDECODED:
-        raise LookupError(rows.reason)
+        raise IdentityError(rows.reason)
     if rows.reason:
         raise TimeoutError(queries.out_of_time(_METADATA))
     return rows
