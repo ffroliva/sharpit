@@ -501,20 +501,20 @@ def test_a_long_statement_is_cut_by_its_bytes_and_keeps_its_numbers(app: App, si
 
 def test_a_client_name_cut_inside_a_character_leaves_the_other_sessions_in_the_report(app: App) -> None:
     engine = app.engine("sharpit_reader", OWNER_SCHEMA)
-    names = ("module", "action")  # a client identifier of more than 64 bytes is refused with ORA-28264
+    names = ("module", "action")  # a client identifier of this length is refused with ORA-28264
     with app.database.login("sharpit_owner") as owner, app.database.login("sys") as sys:
         for name in names:
             setattr(owner.connection, name, "a" + "é" * 100)
         owner.do("SELECT 1 FROM dual")
         sid = owner.one("SELECT TO_NUMBER(SYS_CONTEXT('USERENV', 'SID')) FROM dual")
+        kept = "a" + "é" * 31 + "?"  # 64 bytes: the server puts the sign for the half of a character
         for name in names:
             raw = sys.one(f"SELECT UTL_RAW.CAST_TO_RAW({name}) FROM v$session WHERE sid = :sid", sid=sid)
-            answer(f"a long {name}", f"{len(raw)} bytes, last {raw[-2:].hex()}")
+            assert raw == kept.encode()
         source = app.read_one(engine)
     session = _named(source["sessions"], "sid", str(sid))
-    answer("in the panel", {key: session[key] for key in names})
-    answer("the section", _sections(source)["sessions"])
-    assert session["username"] == "SHARPIT_OWNER"
+    assert [session[name] for name in names] == [kept, kept]
+    assert _sections(source)["sessions"]["status"] == "AVAILABLE"
     assert [one for one in source["sessions"] if one["bootUiProbe"]]
 
 
