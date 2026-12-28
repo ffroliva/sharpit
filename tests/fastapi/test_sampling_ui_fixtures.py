@@ -9,6 +9,7 @@ or wording, this test fails so the UI tests cannot drift from the server.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import time
@@ -117,16 +118,6 @@ class _Normalizer:
                 kpis[key] = fixed
         return {**report, "entries": [self._activity_entry(e) for e in report["entries"]], "kpis": kpis}
 
-    def journal(self, status: dict[str, Any]) -> dict[str, Any]:
-        out = dict(status)
-        if isinstance(out.get("runId"), str):
-            out["runId"] = self._run_id(out["runId"])
-        if isinstance(out.get("oldestRetainedAt"), int):
-            out["oldestRetainedAt"] = 1_700_000_000_000
-        if isinstance(out.get("retainedBytes"), int) and out["retainedBytes"] > 0:
-            out["retainedBytes"] = 1024
-        return out
-
     def _profile_request(self, raw: dict[str, Any]) -> dict[str, Any]:
         req = dict(raw)
         for key in ("id", "traceId", "requestId"):
@@ -203,15 +194,20 @@ class _Normalizer:
                 if isinstance(win.get(key), int):
                     win[key] = 1_700_000_000_000
             out["window"] = win
-        out["observations"] = [
-            {
-                **obs,
-                "sentence": _TIMING_NUM.sub("5", str(obs["sentence"])),
-                "exemplarRequestIds": [f"{i + 1:016x}" for i in range(len(obs["exemplarRequestIds"]))],
-            }
-            for obs in out["observations"]
-        ]
+        out["observations"] = [self._observation(obs) for obs in out["observations"]]
         return out
+
+    def _observation(self, obs: dict[str, Any]) -> dict[str, Any]:
+        return {
+            **obs,
+            "sentence": _TIMING_NUM.sub("5", str(obs["sentence"])),
+            "exemplarRequestIds": [f"{i + 1:016x}" for i in range(len(obs["exemplarRequestIds"]))],
+        }
+
+    def evidence(self, data: dict[str, Any]) -> dict[str, Any]:
+        """The cells hold request ids and measured times, in the order of the times: only their number is kept."""
+        rows = [{**row, "cells": ["5"] * len(row["cells"])} for row in data["rows"]]
+        return {**data, "observation": self._observation(data["observation"]), "rows": rows}
 
 
 def _make_app(
@@ -286,13 +282,23 @@ def _make_app(
     return client, journal
 
 
-def _side_effects_pair(client: TestClient) -> dict[str, Any]:
+def _side_effects(client: TestClient) -> dict[str, Any]:
+    def sensor(sensor_id: str) -> Any:
+        params: dict[str, str | int] = {"sensor": sensor_id, "offset": 0, "limit": 50}
+        return client.get(f"{API}/side-effects/sensor", params=params).json()
+
     return {
         "sideEffects": client.get(f"{API}/side-effects").json(),
-        "sideEffectsSecuritySinks": client.get(
-            f"{API}/side-effects/sensor", params={"sensor": "security-sinks", "offset": 0, "limit": 50}
-        ).json(),
+        "sideEffectsProcesses": sensor("processes"),
+        "sideEffectsFiles": sensor("files"),
+        "sideEffectsSecuritySinks": sensor("security-sinks"),
     }
+
+
+def _insights(client: TestClient, norm: _Normalizer) -> dict[str, Any]:
+    report = client.get(f"{API}/runtime-insights").json()
+    evidence = client.get(f"{API}/runtime-insights/insights/{report['observations'][0]['id']}").json()
+    return {"runtimeInsights": norm.runtime_insights(report), "runtimeInsightsEvidence": norm.evidence(evidence)}
 
 
 def _capture_off(root: Path) -> dict[str, Any]:
@@ -304,11 +310,10 @@ def _capture_off(root: Path) -> dict[str, Any]:
         return {
             "activity": norm.activity(client.get(f"{API}/activity").json()),
             "activityEmpty": norm.activity(client.get(f"{API}/activity", params={"q": "nomatch"}).json()),
-            "journal": norm.journal(client.get(f"{API}/activity/journal").json()),
             "profileSampled": norm.profile(client.get(f"{API}/activity/request/{owner1_id}").json()),
             "profileEvicted": norm.profile(client.get(f"{API}/activity/request/ffffffffffffffff").json()),
-            "runtimeInsights": norm.runtime_insights(client.get(f"{API}/runtime-insights").json()),
-            **_side_effects_pair(client),
+            **_insights(client, norm),
+            **_side_effects(client),
         }
 
 
@@ -323,10 +328,9 @@ def _capture_quiet(root: Path) -> dict[str, Any]:
         return {
             "activity": norm.activity(client.get(f"{API}/activity").json()),
             "activityEmpty": norm.activity(client.get(f"{API}/activity", params={"q": "nomatch"}).json()),
-            "journal": norm.journal(client.get(f"{API}/activity/journal").json()),
             "profileSampled": norm.profile(client.get(f"{API}/activity/request/{owner1_id}").json()),
-            "runtimeInsights": norm.runtime_insights(client.get(f"{API}/runtime-insights").json()),
-            **_side_effects_pair(client),
+            **_insights(client, norm),
+            **_side_effects(client),
         }
 
 
@@ -353,28 +357,24 @@ def _capture_load_and_fall(root: Path) -> tuple[dict[str, Any], dict[str, Any]]:
             "leftOutRequestId": norm.req_id(left_out_id),
             "activity": norm.activity(client.get(f"{API}/activity").json()),
             "activityEmpty": norm.activity(client.get(f"{API}/activity", params={"q": "nomatch"}).json()),
-            "journal": norm.journal(client.get(f"{API}/activity/journal").json()),
             "profileRescuedNoSql": norm.profile(client.get(f"{API}/activity/request/{fail_id}").json()),
             "profileRescuedWithSql": norm.profile(client.get(f"{API}/activity/request/{handled_id}").json()),
             "profileLeftOut": norm.profile(client.get(f"{API}/activity/request/{left_out_id}").json()),
             "profileEvicted": norm.profile(client.get(f"{API}/activity/request/ffffffffffffffff").json()),
-            "runtimeInsights": norm.runtime_insights(client.get(f"{API}/runtime-insights").json()),
-            **_side_effects_pair(client),
+            **_insights(client, norm),
+            **_side_effects(client),
         }
 
         clock[0] += 2_000_000_000  # idle past the rolling second: load has fallen back below threshold
         activity_idle = norm.activity(client.get(f"{API}/activity").json())
-        journal_idle = norm.journal(client.get(f"{API}/activity/journal").json())
 
         clock[0] += 10_000_000
         client.get("/owners/1")
         after_load_fell = {
             "activityIdle": activity_idle,
-            "journalIdle": journal_idle,
             "activityAfterQuietRequest": norm.activity(client.get(f"{API}/activity").json()),
-            "journalAfterQuietRequest": norm.journal(client.get(f"{API}/activity/journal").json()),
-            "runtimeInsights": norm.runtime_insights(client.get(f"{API}/runtime-insights").json()),
-            **_side_effects_pair(client),
+            **_insights(client, norm),
+            **_side_effects(client),
         }
         return under_load, after_load_fell
 
@@ -395,4 +395,6 @@ def test_the_sampling_pages_are_tested_with_the_answers_of_the_server(
     del recorded_audit_hook
     _forget_watched_libraries(monkeypatch)
     actual = capture_scenarios(tmp_path)
+    if os.environ.get("SHARPIT_WRITE_UI_FIXTURES"):  # writes the file again after an intended change of an answer
+        FIXTURE_PATH.write_text(json.dumps(actual, indent=2) + "\n", encoding="utf-8", newline="\n")
     assert actual == json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
