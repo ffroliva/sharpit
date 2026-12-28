@@ -44,5 +44,6 @@ function currentRoute(): Route {
 export const route = readable(currentRoute(), (set) => {
   const update = () => set(currentRoute());
   addEventListener('hashchange', update);
+  update(); // the hash may have changed since the last read: nobody was listening
   return () => removeEventListener('hashchange', update);
 });
