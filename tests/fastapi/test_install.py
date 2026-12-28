@@ -155,6 +155,7 @@ def test_a_read_creates_no_key(no_side_effects: Any, monkeypatch: pytest.MonkeyP
     with _client(app) as client:
         no_side_effects.block_network()
         statuses = {path: client.get(path).status_code for path in _get_routes(app)}
+        no_side_effects.finish()  # before the shutdown, which is no read
     assert statuses["/sharpit/api/overview"] == 200
     assert no_side_effects.violations == []
     assert True not in calls, "a GET asked to create the key"
@@ -864,6 +865,7 @@ def test_overview_reports_security_advisor_not_scanned_for_starlette_without_sca
         monkeypatch.setattr(SecurityService, "scan", forbid("SecurityService.scan"))
         overview = client.get("/sharpit/api/overview").json()
         security_before = client.get("/sharpit/api/security").json()
+        no_side_effects.finish()  # before the shutdown, which is no read
 
     assert overview.get("securityAdvisorStatus") == "NOT_SCANNED"
     assert overview.get("securityAdvisorReason") == STATIC_ONLY_REASON
