@@ -14,6 +14,8 @@ AFTER_RESPONSE_ERROR_ORIGIN = "afterResponseErrorOrigin"
 ORIGIN_BACKGROUND_TASK = "background-task"
 ORIGIN_YIELD_DEPENDENCY = "yield-dependency"
 ORIGIN_DETACHED_TASK = "detached-task"
+# of a ``sql`` event: whether a synchronous driver held the loop that serves the application; null when not known
+ON_EVENT_LOOP = "onEventLoop"
 
 
 def text_or_none(value: object) -> str | None:

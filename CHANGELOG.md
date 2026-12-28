@@ -25,6 +25,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
   Closing a session is not work. The `http` journal event has the new fields `responseEndedAt` and `callEndedAt`.
   The duration of a request, in that event and in HTTP Exchanges, now includes handing the last body part to the
   server.
+- The `event-loop-blocking` Runtime Insights check, ported from BootUI, reports SQL statements of a synchronous driver
+  that ran on the event loop in at least three requests: a synchronous engine or `sqlite3` used in `async def`. It
+  gives the call site and the time the statements took. The same code in `def`, `run_in_threadpool` or
+  `asyncio.to_thread`, and an asynchronous engine, are not reported. Synchronous HTTP calls are not recorded, so they
+  are not reported. The `sql` journal event has the new field `onEventLoop`, which is null when it is not known.
 - `pytest --sharpit` can fail a test that writes a secret to its output. Declare made-up secrets in `sharpit_canaries`; the new `sharpit.secret-output` gate looks for them in the log records, stdout and stderr pytest captured during a test's setup, call and teardown. Off until a secret is declared (#488).
 - `SHARPIT_RUNTIME_JOURNAL_SAMPLING_ENABLED=true`, ported from BootUI, records only some of the requests while more than
   `SHARPIT_RUNTIME_JOURNAL_SAMPLING_THRESHOLD_PER_SECOND` (100) arrive in a second, down to about
