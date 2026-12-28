@@ -144,9 +144,11 @@ jobs:
           test_the_transaction_and_the_connections_of_the_application_survive_a_read=2
           test_a_read_that_times_out_gives_the_same_connection_back_in_order=2
           test_no_secret_of_another_session_stands_in_the_report=2
-          test_where_the_server_cuts_a_long_statement=4
+          test_a_long_statement_is_cut_by_its_bytes_and_keeps_its_numbers=8
+          test_a_client_name_cut_inside_a_character_leaves_the_other_sessions_in_the_report=2
+          test_how_long_a_program_name_can_be=2
           test_the_marker_stays_in_the_text_and_leaves_sharpits_statements_out=1
-          test_a_wait_for_a_row_lock_and_the_idle_session_after_it=2
+          test_a_wait_for_a_row_lock_and_the_idle_session_after_it=4
           test_an_open_transaction_is_found_by_its_address=2
           test_a_missing_grant_leads_to_the_next_source_of_statements=2
           test_a_statement_has_one_row_and_its_exact_signature=2
