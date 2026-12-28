@@ -324,6 +324,13 @@ def _worked_after_its_response(run: Sampled, _: int) -> None:
     run.journal.offer(http_event(info, [], MS, 200, ITEMS))
 
 
+def _paused_by_a_collection(run: Sampled, _: int) -> None:
+    run.requests += 1
+    info = RequestInfo(f"r{run.requests}", "ctx", "GET", ITEMS, None, 0, 30 * MS)
+    pause = {"gcPauses": 1, "gcPauseNanos": 5 * MS, "gcOldestGeneration": 2}
+    run.journal.offer({**http_event(info, [], MS, 200, ITEMS), **pause})
+
+
 def _orm_work() -> Row:
     return {
         "source": "orm", "persistenceUnit": None, "statementsIncomplete": False, "statements": 4,
@@ -376,6 +383,7 @@ REQUEST_OF: dict[str, Callable[[Sampled, int], object]] = {
     "readonly-candidate-transaction": _readonly_tx,
     "large-result-set": lambda run, _: run.request(f"GET {ITEMS}", _read(1, 900)),
     "event-loop-blocking": lambda run, _: run.request(f"GET {ITEMS}", {**_read(1), "onEventLoop": True}),
+    "gc-inflated-latency": _paused_by_a_collection,
     "ai-usage-by-route": lambda run, _: run.request(f"GET {ITEMS}", _model_call()),
     "framework-warnings-by-route": lambda run, _: run.request(f"GET {ITEMS}", _warned()),
     "work-after-response": _worked_after_its_response,

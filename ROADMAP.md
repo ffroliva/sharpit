@@ -30,7 +30,7 @@ How each row is counted:
   percentage of the work left.
 - **Runtime insights:** sharpit registers all 28 of BootUI's insight kinds; 10 evaluate in 0.7.0; of the other 18, `proxy-bypass` and
   `event-loop-blocking` were recorded as not applicable (sharpit had no evidence source for them) and 16 were not
-  implemented yet. `event-loop-blocking` evaluates since 0.13.0.
+  implemented yet. `event-loop-blocking` and `gc-inflated-latency` evaluate since 0.13.0.
   A kind evaluates when it is implemented and every journal source it requires is one sharpit produces (all 10 do).
   BootUI counts the classes implementing `Observation`.
 - **Routes** count 97 fixture cases at 0.12.0 and 94 at 0.13.0 in `tests/parity/routes_status.json`, including

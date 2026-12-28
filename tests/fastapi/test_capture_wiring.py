@@ -982,6 +982,7 @@ def test_every_capture_hook_is_registered():
         assert names == {
             "capture-middleware",
             "exception-handlers",
+            "gc-pauses",
             "log-handler",
             "mail",
             "runtime-journal",
@@ -1252,6 +1253,7 @@ def _recording(handle: SharpitHandle, client: TestClient) -> dict[str, bool]:
         "sqlite-listeners": traced("raw_probe") > raw,
         "traces": "traces" in armed,
         "transactions": "transactions" in armed,
+        "gc-pauses": capture.gc_pauses is not None and capture.gc_pauses.measuring(),
         "runtime-journal": capture.journal is not None and capture.journal.offer({"source": "http", "probe": True}),
         "mail": _mail_records(capture),
     }

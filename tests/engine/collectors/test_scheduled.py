@@ -385,6 +385,7 @@ def test_scheduled_golden_shape_23(no_side_effects: Any, monkeypatch: pytest.Mon
 
 def test_scheduled_has_no_write_routes(no_side_effects: Any) -> None:
     app = _install(no_side_effects)
+    no_side_effects.rebaseline()  # the installation registers its hooks; as in ``_send``, only what follows is a read
 
     routes = [r for r in _mounted_routes(app) if getattr(r, "path", "").endswith("/api/scheduled")]
     writes = [r for r in routes if set(getattr(r, "methods", None) or ()) - {"GET", "HEAD"}]

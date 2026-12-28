@@ -1,0 +1,288 @@
+"""The garbage-collection callback: what it records, what it may touch, and what a request is charged with."""
+
+from __future__ import annotations
+
+import gc
+import sys
+import threading
+from collections.abc import Callable, Iterator
+from typing import Any
+
+import pytest
+
+from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.sensors import gc_pauses
+from sharpit.engine.sensors.gc_pauses import CAPACITY, GcPauses
+
+MS = 1_000_000
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1_000 * MS
+
+    def __call__(self) -> int:
+        return self.now
+
+    def collection(self, nanos: int, generation: int = 2) -> None:
+        gc_pauses._on_collection("start", {"generation": generation})
+        self.now += nanos
+        gc_pauses._on_collection("stop", {"generation": generation})
+
+    def request(self, pauses: GcPauses, *collections: int, lead: int = 0) -> dict[str, Any]:
+        """A request that starts, runs ``collections`` and ends, ``lead`` ns apart."""
+        start = self.now
+        for nanos in collections:
+            self.now += lead
+            self.collection(nanos)
+        self.now += 1
+        event: dict[str, Any] = {"startNanos": start, "durationNanos": self.now - start}
+        pauses.charge(event)
+        return {key: value for key, value in event.items() if key.startswith("gc")}
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[Clock]:
+    """No real collection runs, so the ring holds only what a test puts there."""
+    enabled = gc.isenabled()
+    gc.disable()
+    fake = Clock()
+    monkeypatch.setattr(gc_pauses, "perf_counter_ns", fake)
+    for name in ("_recorded", "_shorter", "_started"):  # the ring outlives a test, and this clock starts over
+        monkeypatch.setattr(gc_pauses, name, 0)
+    yield fake
+    if enabled:
+        gc.enable()
+
+
+@pytest.fixture
+def make(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[], GcPauses]]:
+    made: list[GcPauses] = []
+    others = gc_pauses.installed()  # an application an earlier test of this process left installed
+    if others:
+        gc.callbacks.remove(gc_pauses._on_collection)
+    monkeypatch.setattr(gc_pauses, "_armed", set())
+
+    def _make() -> GcPauses:
+        made.append(GcPauses())
+        assert made[-1].attach() is not None
+        return made[-1]
+
+    yield _make
+    for pauses in made:
+        pauses.detach()
+    left = gc_pauses.installed()
+    if others:
+        gc.callbacks.append(gc_pauses._on_collection)
+    assert not left
+
+
+def _published(pauses: GcPauses, journal: RuntimeJournal | None = None) -> list[dict[str, Any]]:
+    journal = journal or RuntimeJournal(sources=("gc",))
+    pauses.publish(journal)
+    return [dict(event) for event in journal.records("gc")]
+
+
+def test_a_collection_of_one_millisecond_is_recorded_and_shorter_ones_only_count(
+    clock: Clock, make: Callable[[], GcPauses]
+) -> None:
+    pauses = make()
+    for _ in range(3):
+        clock.collection(MS - 1, generation=0)
+    clock.collection(MS, generation=2)
+    clock.collection(MS - 1, generation=0)
+    clock.collection(130 * MS, generation=1)
+
+    events = _published(pauses)
+    assert [event["durationNanos"] for event in events] == [MS, 130 * MS]
+    assert [event["generation"] for event in events] == [2, 1]
+    assert [event["shorterCollections"] for event in events] == [3, 1]
+
+
+def test_a_real_collection_reaches_the_callback(monkeypatch: pytest.MonkeyPatch, make: Callable[[], GcPauses]) -> None:
+    monkeypatch.setattr(gc_pauses, "THRESHOLD_NS", 0)
+    pauses = make()
+    gc.collect()
+    assert 2 in [event["generation"] for event in _published(pauses)]
+
+
+def test_a_pause_is_published_once_at_its_start_and_belongs_to_no_request(
+    clock: Clock, make: Callable[[], GcPauses]
+) -> None:
+    pauses = make()
+    clock.collection(5 * MS)
+    journal = RuntimeJournal(sources=("gc",))
+    [event] = _published(pauses, journal)
+    assert event["startNanos"] == 1_000 * MS
+    assert "requestId" not in event
+    assert len(_published(pauses, journal)) == 1
+
+
+def test_a_request_is_charged_with_the_time_every_pause_overlapped_it(
+    clock: Clock, make: Callable[[], GcPauses]
+) -> None:
+    pauses = make()
+    clock.collection(9 * MS)
+    assert clock.request(pauses, 5 * MS, 2 * MS, lead=3) == {
+        "gcPauses": 2, "gcPauseNanos": 7 * MS, "gcOldestGeneration": 2,
+    }  # fmt: skip
+
+
+def test_a_request_that_started_inside_a_pause_is_charged_with_the_rest_of_it(
+    clock: Clock, make: Callable[[], GcPauses]
+) -> None:
+    pauses = make()
+    start = clock.now + 4 * MS
+    clock.collection(10 * MS)
+    event: dict[str, Any] = {"startNanos": start, "durationNanos": 20 * MS}
+    pauses.charge(event)
+    assert event["gcPauses"] == 1
+    assert event["gcPauseNanos"] == 6 * MS
+
+
+def test_a_pause_after_the_answer_is_not_charged(clock: Clock, make: Callable[[], GcPauses]) -> None:
+    pauses = make()
+    event: dict[str, Any] = {"startNanos": clock.now, "durationNanos": MS}
+    clock.now += 2 * MS
+    clock.collection(5 * MS)
+    pauses.charge(event)
+    assert event["gcPauses"] == 0
+
+
+def test_a_request_without_a_pause_is_measured_as_none(clock: Clock, make: Callable[[], GcPauses]) -> None:
+    assert clock.request(make(), MS - 1) == {"gcPauses": 0}
+
+
+def test_a_request_that_began_before_the_callback_is_not_measured(clock: Clock, make: Callable[[], GcPauses]) -> None:
+    start = clock.now
+    clock.now += 1
+    pauses = make()
+    clock.collection(5 * MS)
+    event: dict[str, Any] = {"startNanos": start, "durationNanos": 6 * MS}
+    pauses.charge(event)
+    assert "gcPauses" not in event
+    assert clock.request(pauses, 5 * MS)["gcPauses"] == 1
+
+
+@pytest.mark.parametrize("how", ["detached", "removed by the host"])
+def test_nothing_is_measured_without_the_callback(clock: Clock, make: Callable[[], GcPauses], how: str) -> None:
+    pauses = make()
+    if how == "detached":
+        pauses.detach()
+    else:
+        gc.callbacks.remove(gc_pauses._on_collection)
+    assert not pauses.measuring()
+    assert clock.request(pauses, 5 * MS) == {}
+
+
+def test_more_pauses_than_are_kept_are_a_floor_and_the_lost_ones_are_counted(
+    clock: Clock, make: Callable[[], GcPauses]
+) -> None:
+    pauses = make()
+    charged = clock.request(pauses, *([MS] * (CAPACITY + 3)))
+    assert charged["gcPauses"] == CAPACITY
+    assert charged["gcPausesTruncated"] is True
+    journal = RuntimeJournal(sources=("gc",))
+    assert len(_published(pauses, journal)) == CAPACITY
+    assert journal.status()["dropped"]["gc"] == 3
+
+
+def test_the_oldest_generation_is_the_highest_number(clock: Clock, make: Callable[[], GcPauses]) -> None:
+    pauses = make()
+    start = clock.now
+    for generation in (1, 2, 0):
+        clock.collection(MS, generation)
+    event: dict[str, Any] = {"startNanos": start, "durationNanos": 3 * MS}
+    pauses.charge(event)
+    assert event["gcOldestGeneration"] == 2
+
+
+def test_the_callback_creates_no_object_the_collector_tracks(make: Callable[[], GcPauses]) -> None:
+    make()
+    info = {"generation": 2}
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        recorded = gc_pauses._recorded
+        before = gc.get_count()[0]
+        for _ in range(500):
+            gc_pauses._on_collection("start", info)
+            gc_pauses._started -= 2 * MS
+            gc_pauses._on_collection("stop", info)
+        grown = gc.get_count()[0] - before
+    finally:
+        if enabled:
+            gc.enable()
+    assert gc_pauses._recorded == recorded + 500
+    assert grown < 50
+
+
+def test_a_collection_while_another_thread_holds_every_lock_is_recorded(
+    clock: Clock, make: Callable[[], GcPauses]
+) -> None:
+    pauses = make()
+    journal = RuntimeJournal(sources=("gc",))
+    done = threading.Event()
+
+    def _collect() -> None:
+        clock.collection(5 * MS)
+        done.set()
+
+    with journal._lock, gc_pauses._lock, pauses._publishing:
+        thread = threading.Thread(target=_collect, daemon=True)
+        thread.start()
+        finished = done.wait(5)
+    assert finished
+    assert journal.records("gc") == ()
+    assert len(_published(pauses, journal)) == 1
+
+
+def test_a_failure_in_the_callback_never_reaches_the_host(
+    clock: Clock, make: Callable[[], GcPauses], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    del clock
+    make()
+    seen: list[object] = []
+    monkeypatch.setattr(sys, "unraisablehook", seen.append)
+    monkeypatch.setattr(gc_pauses, "perf_counter_ns", None)
+    gc.collect()
+    assert seen == []
+    assert gc_pauses.installed()
+
+
+def test_two_applications_share_one_callback_until_the_last_leaves(make: Callable[[], GcPauses]) -> None:
+    first, second = make(), make()
+    assert gc.callbacks.count(gc_pauses._on_collection) == 1
+    first.detach()
+    first.detach()
+    assert gc_pauses.installed()
+    second.detach()
+    assert not gc_pauses.installed()
+
+
+def test_a_collection_running_when_the_callback_arrives_is_not_measured(
+    clock: Clock, make: Callable[[], GcPauses]
+) -> None:
+    make().detach()
+    gc_pauses._on_collection("start", {"generation": 2})
+    pauses = make()
+    clock.now += 500 * MS
+    gc_pauses._on_collection("stop", {"generation": 2})
+    assert _published(pauses) == []
+
+
+def test_pauses_of_an_earlier_arming_are_not_published(clock: Clock, make: Callable[[], GcPauses]) -> None:
+    make()
+    clock.collection(5 * MS)
+    assert _published(make()) == []
+
+
+def test_a_free_threaded_interpreter_is_not_assessed(
+    monkeypatch: pytest.MonkeyPatch, make: Callable[[], GcPauses]
+) -> None:
+    del make  # for its clean slate
+    monkeypatch.setattr(sys, "_is_gil_enabled", lambda: False, raising=False)
+    pauses = GcPauses()
+    assert pauses.attach() is None
+    assert not gc_pauses.installed()
+    assert not pauses.measuring()

@@ -39,6 +39,7 @@ from sharpit.engine.capture.transactions import TransactionRecorder
 from sharpit.engine.collectors.sideeffects.arming import arm_sensors
 from sharpit.engine.context import application_family
 from sharpit.engine.panels import panel_is_implemented
+from sharpit.engine.sensors import gc_pauses
 from sharpit.engine.sources import dispatch, sqlite
 from sharpit.engine.sqla import SQLA_LISTENERS
 from sharpit.fastapi.request_id_header import with_request_id_header
@@ -110,6 +111,7 @@ HOOK_TRACES = "traces"
 HOOK_TRANSACTIONS = TRANSACTIONS_SOURCE
 HOOK_RUNTIME_JOURNAL = RuntimeJournal.name
 HOOK_MAIL = MAIL_HOOK
+HOOK_GC_PAUSES = "gc-pauses"
 HOOK_NAMES = frozenset(
     {
         HOOK_CAPTURE_MIDDLEWARE,
@@ -122,6 +124,7 @@ HOOK_NAMES = frozenset(
         HOOK_TRANSACTIONS,
         HOOK_RUNTIME_JOURNAL,
         HOOK_MAIL,
+        HOOK_GC_PAUSES,
     }
 )
 
@@ -202,6 +205,12 @@ def _start_request_sensors(ctx: SharpitContext) -> None:
 def _end_request_sensors(ctx: SharpitContext, request_id: str) -> None:
     if ctx.capture.sensors is not None:
         ctx.capture.sensors.request_ended(request_id)
+
+
+def _note_gc_pauses(ctx: SharpitContext, journal: RuntimeJournal, event: dict[str, str | int | bool | None]) -> None:
+    if ctx.capture.gc_pauses is not None:
+        ctx.capture.gc_pauses.charge(event)
+        ctx.capture.gc_pauses.publish(journal)
 
 
 def _needs_log_handler(ctx: SharpitContext, journal: RuntimeJournal | None) -> bool:
@@ -343,6 +352,9 @@ class CaptureWiring:
         if isinstance(ctx.capture.transactions, TransactionRecorder):
             ctx.capture.transactions.attach_journal(journal, ctx)
         self._arm_sensors(ctx, journal)
+        if journal.accepts(gc_pauses.SOURCE) and journal.accepts("http"):  # a pause is read at a request's end
+            ctx.capture.gc_pauses = gc_pauses.GcPauses()
+            self.add_lane(ctx, HOOK_GC_PAUSES, ctx.capture.gc_pauses.attach)
         return journal
 
     def attach_at_install(self, app: Any, ctx: SharpitContext) -> None:
@@ -876,10 +888,10 @@ class CaptureMiddleware:
                             )
                     if journal is not None:
                         with _request_end_guard(wiring, self.ctx):
-                            journal.offer_flat(
-                                http_event(info, scope["headers"], started_epoch_ns, recorded, template, no_route),
-                                flagged=flagged,
-                            )
+                            event = http_event(info, scope["headers"], started_epoch_ns, recorded, template, no_route)
+                            with _request_end_guard(wiring):  # a failure here must not lose the request's event
+                                _note_gc_pauses(self.ctx, journal, event)
+                            journal.offer_flat(event, flagged=flagged)
                             decide_failed(info, failed or cancelled or client_left or (recorded or 0) >= 500)
                 # a failure here comes before the journal offer, the last step: that completion is lost
                 except Exception as exc:  # noqa: BLE001

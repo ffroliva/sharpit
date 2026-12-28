@@ -14,6 +14,7 @@ if TYPE_CHECKING:  # later tasks add these modules; the adapter owns the wiring
     from sharpit.engine.capture.logtail import LogTailBuffer
     from sharpit.engine.capture.sqltrace import SqlTraceRecorder  # pyright: ignore[reportMissingImports, reportUnknownVariableType]
     from sharpit.engine.capture.streams import ChangeStream, StreamSlots
+    from sharpit.engine.sensors.gc_pauses import GcPauses
     from sharpit.engine.sensors.lane import SensorLane
     from sharpit.engine.sensors.sinks.matcher import SinkMatcher
     from sharpit.engine.sqla import EngineRegistry  # pyright: ignore[reportMissingImports, reportUnknownVariableType]
@@ -84,6 +85,7 @@ class CaptureState:
     sensors: SensorLane | None = None  # W6 S3: the process and file sensors, only when agent_sensors names one
     sink_matcher: SinkMatcher | None = None
     side_effects: Any | None = None
+    gc_pauses: GcPauses | None = None  # None while the journal takes no ``gc`` or no ``http`` event
     ready_at_ms: int | None = None
     stream_slots: StreamSlots | None = None
     engine_registry: EngineRegistry | None = None

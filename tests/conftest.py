@@ -244,6 +244,7 @@ TIMING_MODULES = (
     "test_orm_journal_overhead.py",  # the ORM session events: listeners on vs off per session
     "test_mail_overhead.py",  # lane W7 E: the sendmail wrapper, suspended
     "test_request_sampler_overhead.py",  # the request sampler: one decision below and above the threshold
+    "test_gc_pause_overhead.py",  # the garbage-collection callback, per collection and per request end
     "test_live_activity_overhead.py",  # lane L3.13: the Live Activity read over a full journal, wall budget
 )  # every module that times a budget (tests/test_overhead_harness.py keeps this complete)
 

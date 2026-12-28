@@ -647,16 +647,17 @@ class RuntimeJournal:
         """Return the SQL events accepted so far, at connection checkout."""
         return self._accepted.get("sql", 0)
 
-    def count_dropped(self, key: str) -> None:
-        """Count one offer a producer refused itself (a source not accepted, a record raised while it was building an
-        event). Under the lock the other writers hold. A call from a thread that already holds it (a finalizer inside a
-        read) is counted ``reentrant`` whatever its key: it must not add a key to a counter that read is walking."""
+    def count_dropped(self, key: str, count: int = 1) -> None:
+        """Count an offer a producer refused itself (a source not accepted, a record raised while it was building an
+        event), or ``count`` of them. Under the lock the other writers hold. A call from a thread that already holds it
+        (a finalizer inside a read) is counted ``reentrant`` whatever its key: it must not add a key to a counter that
+        read is walking."""
         held = self._owned()  # before taking the (reentrant) lock, which makes every caller its owner
         with self._lock:
             if key == REENTRANT or held:
-                self._reentrant += 1
+                self._reentrant += count
             else:
-                self._dropped[key] += 1
+                self._dropped[key] += count
 
     def records(self, source: str) -> tuple[dict[str, object], ...]:
         self.before_read()
