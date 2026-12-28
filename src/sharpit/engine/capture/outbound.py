@@ -27,6 +27,7 @@ import contextlib
 import functools
 import importlib.abc
 import logging
+import re
 import sys
 import threading
 import time
@@ -35,13 +36,12 @@ from asyncio import _get_running_loop  # pyright: ignore[reportPrivateUsage] - a
 from collections.abc import Callable
 from contextvars import ContextVar, Token
 from typing import TYPE_CHECKING, Any, NamedTuple
-from urllib.parse import urljoin
 
 from sharpit.engine import otel
 from sharpit.engine.capture import wraps
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST, RequestInfo, children_wanted
 from sharpit.engine.capture.journal_events import ON_EVENT_LOOP
-from sharpit.engine.capture.outbound_target import method_of, target_of
+from sharpit.engine.capture.outbound_target import is_other_protocol, method_of, target_of
 from sharpit.engine.capture.traces import span_buffer
 
 if TYPE_CHECKING:
@@ -56,11 +56,13 @@ LIMITATION = (
     "the response: reading the body is not counted, and a call of another client is not recorded."
 )
 logger = logging.getLogger("sharpit")
-_ORIGINAL = "__sharpit_original__"  # wraps.wrap's marker on a wrapper
 _PATCHED = "__sharpit_outbound_import__"
 # httpx transports that call an application in this process: no call leaves it (Starlette's TestClient is an httpx
 # client)
 _IN_PROCESS = frozenset({"starlette.testclient", "httpx._transports.asgi", "httpx._transports.wsgi"})
+
+_WHOLE_ADDRESS = re.compile(r"[a-zA-Z][a-zA-Z0-9+-]*:|/")  # urllib3's ``_SCHEME_RE``: any other text starts with a host
+_WITH_SCHEME = re.compile(r"[a-zA-Z][a-zA-Z0-9+-]*://")
 
 Args = tuple[Any, ...]
 Kwargs = dict[str, Any]
@@ -77,16 +79,19 @@ def _of_request(args: Args, kwargs: Kwargs) -> tuple[object, str]:
 
 def _of_pool_manager(args: Args, kwargs: Kwargs) -> tuple[object, str]:
     url = str(_argument(args, kwargs, 2, "url"))
-    return _argument(args, kwargs, 1, "method"), url if "://" in url else f"http://{url}"  # as urllib3 reads it
+    if not _WHOLE_ADDRESS.match(url):
+        url = f"//{url}"
+    return _argument(args, kwargs, 1, "method"), f"http:{url}" if url.startswith("//") else url
 
 
 def _of_pool(args: Args, kwargs: Kwargs) -> tuple[object, str]:
     pool, url = args[0], str(_argument(args, kwargs, 2, "url"))
-    if not url.startswith("/"):  # through a proxy the whole address
+    if _WITH_SCHEME.match(url):  # through a proxy the whole address
         return _of_pool_manager(args, kwargs)
+    path = url if url.startswith("/") else f"/{url}"  # any other text is sent to the pool's host: never a host itself
     host = f"[{pool.host}]" if ":" in pool.host else pool.host
     port = "" if pool.port in (None, {"http": 80, "https": 443}.get(pool.scheme)) else f":{pool.port}"
-    return _argument(args, kwargs, 1, "method"), f"{pool.scheme}://{host}{port}{url}"
+    return _argument(args, kwargs, 1, "method"), f"{pool.scheme}://{host}{port}{path}"
 
 
 def _of_opener(args: Args, kwargs: Kwargs) -> tuple[object, str]:
@@ -97,9 +102,9 @@ def _of_opener(args: Args, kwargs: Kwargs) -> tuple[object, str]:
     return "GET" if data is None else "POST", url
 
 
-def _of_session(args: Args, kwargs: Kwargs) -> tuple[object, str]:
+def _of_session(args: Args, kwargs: Kwargs) -> tuple[object, str, str]:
     url, base = str(_argument(args, kwargs, 2, "str_or_url")), getattr(args[0], "_base_url", None)
-    return _argument(args, kwargs, 1, "method"), url if base is None else urljoin(str(base), url)
+    return _argument(args, kwargs, 1, "method"), url, "" if base is None else str(base)
 
 
 def _leaves_process(args: Args, kwargs: Kwargs) -> bool:
@@ -119,7 +124,8 @@ class _Client(NamedTuple):
     module: str
     owner: str
     method: str
-    describe: Callable[[Args, Kwargs], tuple[object, str]]
+    # the method and the address, as the client got them, and the base the address is relative to
+    describe: Callable[[Args, Kwargs], tuple[object, str] | tuple[object, str, str]]
     is_async: bool = False
     leaves: Callable[[Args, Kwargs], bool] = _always
     goes_through: frozenset[str] = frozenset()  # the clients that are this call, not another one
@@ -139,6 +145,7 @@ _CLIENTS = (
     _Client("urllib.request", "urllib.request", "OpenerDirector", "open", _of_opener),
     _Client("aiohttp", "aiohttp", "ClientSession", "_request", _of_session, True),
 )
+_POOL = "urllib3.HTTPConnectionPool.urlopen"  # requests and a pool manager go through it
 _HEAD = ("http.client", "HTTPConnection", "getresponse")
 _WATCHED = frozenset({"httpx", "requests", "urllib3", "aiohttp"})  # ``urllib.request`` is loaded with sharpit
 
@@ -265,6 +272,7 @@ class OutboundRecorder:
         global _refs  # noqa: PLW0603 - swapped whole under the lock, read without it by the wrappers
         with _LOCK:
             _prune()
+            _count_displaced()
             if not any(r is self for r in _live()):
                 _refs = (*_refs, weakref.ref(self, _forget))
             if _FINDER not in sys.meta_path:  # before the wrap: an import from here on meets it
@@ -279,9 +287,10 @@ class OutboundRecorder:
 
 
 def observing(ctx: SharpitContext) -> bool:
-    """Whether a call of ``ctx``'s application can be recorded: a read, it wraps nothing."""
+    """Whether the calls of ``ctx``'s application are recorded: a read, it wraps nothing."""
     recorder = ctx.capture.outbound
-    return any(r is recorder for r in _live()) and any(client.key in _WRAPPED for client in _CLIENTS)
+    armed = any(r is recorder for r in _live()) and any(client.key in _WRAPPED for client in _CLIENTS)
+    return armed and not _displaced()
 
 
 # --- one call ---------------------------------------------------------------------------------------------------------
@@ -313,9 +322,10 @@ def _begin(client: _Client, args: Args, kwargs: Kwargs) -> _Call | None:
 def _end(call: _Call, args: Args, kwargs: Kwargs, response: object, error: BaseException | None) -> None:
     ended_ns = time.perf_counter_ns()
     call.ended = True
+    token, call.token, call.owner = call.token, None, None  # a copied context keeps the call, not the host's client
     try:
-        if call.token is not None:
-            _OPEN.reset(call.token)
+        if token is not None:
+            _OPEN.reset(token)
         _record(call, args, kwargs, _outcome(response, error), ended_ns)
     except Exception:  # noqa: BLE001 - as above
         _lose()
@@ -336,9 +346,12 @@ def _record(call: _Call, args: Args, kwargs: Kwargs, outcome: _Outcome, ended_ns
     takers = [r for r in _targets(info) if r.takes(info, flagged)]
     if not takers:
         return
-    method, url = call.client.describe(args, kwargs)
-    target = target_of(url)
-    if target is None:  # ``urllib.request`` also opens files
+    method, url, *base = call.client.describe(args, kwargs)
+    target = target_of(url, *base)
+    if target is None:
+        if not is_other_protocol(url):
+            for recorder in takers:
+                recorder.lost()
         return
     event: dict[str, str | int | bool | None] = {
         "source": SOURCE,
@@ -422,6 +435,21 @@ def _live() -> list[OutboundRecorder]:
     return [r for ref in _refs if (r := ref()) is not None]
 
 
+def _displaced() -> bool:
+    """Whether another tool took the wrapper of a client off, for example with an original it had kept, so that calls
+    pass unseen. Without its own wrapper a call that goes through urllib3 is still seen by the pool."""
+    wrapped = [(client, entry[0]) for client in _CLIENTS if (entry := _WRAPPED.get(client.key)) is not None]
+    seen = {client.key for client, owner in wrapped if wraps.holds(owner, client.method, TAG)}
+    return any(c.key not in seen and not (c.goes_through and _POOL in seen) for c, _ in wrapped)
+
+
+def _count_displaced() -> None:
+    """Before a client is wrapped again: the calls it made in between are missing."""
+    if _displaced():
+        for recorder in _live():
+            recorder.lost()
+
+
 def _prune(*, dead: weakref.ref[OutboundRecorder] | None = None, drop: OutboundRecorder | None = None) -> None:
     """Under ``_LOCK``: forget the collected, ``dead`` and ``drop``; with no recorder left, restore the originals."""
     global _refs  # noqa: PLW0603
@@ -447,15 +475,15 @@ def _wrap(key: str, cls: object, name: str, make: Callable[[Callable[..., Any]],
     owner = next((c for c in getattr(cls, "__mro__", ()) if name in c.__dict__), None)
     if owner is None:
         return False
-    if key in _WRAPPED and _WRAPPED[key][0] is owner:
+    if key in _WRAPPED and _WRAPPED[key][0] is owner and wraps.holds(owner, name, TAG):
         return True
     remove = wraps.wrap(owner, name, make, tag=TAG)
     if remove is None:
-        if _ORIGINAL not in getattr(owner.__dict__[name], "__dict__", {}):
+        if not wraps.holds(owner, name, TAG):
             return False
         remove = _stays  # ours, from an earlier arm: another tool wrapped it since, so it could not be taken off
     if key in _WRAPPED:
-        _WRAPPED[key][1]()  # the class of a module that was loaded again
+        _WRAPPED[key][1]()  # the class of a module that was loaded again; does nothing to a wrapper that was taken off
     _WRAPPED[key] = (owner, remove)
     return True
 
@@ -531,6 +559,7 @@ def _client_loaded(module: Any) -> None:
             return
         try:
             if _refs:
+                _count_displaced()
                 _wrap_loaded(just_loaded=module.__name__)
         finally:
             _LOCK.release()

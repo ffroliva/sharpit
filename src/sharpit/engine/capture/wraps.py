@@ -30,6 +30,7 @@ from typing import Any
 _TAG = "__sharpit_tag__"
 _SELF = "__sharpit_wrapper__"  # the wrapper itself: functools.wraps copies the attribute, not the identity
 _LOCK = threading.RLock()
+_MAX_LAYERS = 32
 
 
 def _descriptor(entry: Any) -> bool:
@@ -46,6 +47,21 @@ def _inner(entry: Any) -> types.FunctionType | None:
 def _ours(func: types.FunctionType, tag: str) -> bool:
     attrs = func.__dict__
     return attrs.get(_SELF) is func and attrs.get(_TAG) == tag
+
+
+def holds(owner: type, name: str, tag: str) -> bool:
+    """Whether a wrapper of ``tag`` is ``owner.name`` or is reached from it through ``__wrapped__``. A copied marker is
+    none; behind a layer that does not name what it wraps the answer is ``False``."""
+    try:
+        entry: Any = owner.__dict__.get(name)
+        for _ in range(_MAX_LAYERS):
+            func = _inner(entry)
+            if func is not None and _ours(func, tag):
+                return True
+            entry = entry.__wrapped__
+    except Exception:  # noqa: BLE001 - the last layer has no such attribute, and a host object can raise anything
+        return False
+    return False
 
 
 def wrap(

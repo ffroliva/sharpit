@@ -4,24 +4,33 @@ A webhook's URL is its credential (``/services/T…/B…/…``, ``/bot<token>/se
 rule tells a short alphabetic secret from a resource name. So the path keeps the words of a fixed list, and a version
 such as ``v1``; every other segment is ``{…}``, before anything is stored. A name that is not on the list is hidden too:
 that costs a label, never a secret. The query, the fragment and the user information are never read.
+
+The clients and ``urlsplit`` read an odd address differently, so what one takes for the host is a secret to another.
+Of an address with a backslash, a control character or white space anywhere, or with ``%`` in its authority, only the
+scheme is kept.
 """
 
 from __future__ import annotations
 
 import re
 from typing import NamedTuple
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 HIDDEN = "{…}"
 MAX_URL, MAX_SEGMENTS = 8192, 12
 _SCHEMES = frozenset({"http", "https", "ws", "wss", "http+unix"})
+_OTHER_PROTOCOLS = frozenset({"file", "data", "ftp"})  # ``urllib.request`` opens them too
 _METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT", "QUERY"})
 _VERSION = re.compile(r"v\d{1,2}(?:\.\d{1,2})?(?:(?:alpha|beta)\d{0,2})?")
 _IPV6 = re.compile(r"[0-9a-f:.]+")
+# the authority of an IPv6 address with a zone: the one place where ``%`` is ordinary
+_WITH_ZONE = re.compile(r"(?:[^@%]*@)?\[[0-9a-fA-F:.]+%[^\]@]*\](?::\d*)?")
 _LABEL = re.compile(r"[a-z0-9_-]+")
 _LABEL_PART = re.compile(r"[-_]")
 _MANY_DIGITS = re.compile(r"\d\D*\d")
-_LONG_PART, _LONGEST_PART = 10, 20  # a part of a host label: an identifier from 10 with digits, whatever it is from 20
+# a part of a host label is an identifier from 8 characters with digits (a number from 10), whatever it is over 20
+_LONG_PART, _LONG_NUMBER, _LONGEST_PART = 8, 10, 20
+_HEXADECIMAL = re.compile(r"(?=.*\d)[0-9a-f]{12,}")  # the parts of a label together
 
 # fmt: off
 _WORDS = frozenset(
@@ -126,13 +135,16 @@ def path_shape(path: str) -> str:
 
 
 def _opaque(part: str) -> bool:
-    return len(part) > _LONGEST_PART or (len(part) >= _LONG_PART and _MANY_DIGITS.search(part) is not None)
+    if len(part) > _LONGEST_PART:
+        return True
+    return len(part) >= (_LONG_NUMBER if part.isdigit() else _LONG_PART) and _MANY_DIGITS.search(part) is not None
 
 
 def _host_label(label: str) -> str:
-    if _LABEL.fullmatch(label) and not any(_opaque(part) for part in _LABEL_PART.split(label)):
-        return label
-    return HIDDEN
+    parts = _LABEL_PART.split(label)
+    if not _LABEL.fullmatch(label) or _HEXADECIMAL.fullmatch("".join(parts)) or any(_opaque(part) for part in parts):
+        return HIDDEN
+    return label
 
 
 def _host(host: str) -> str:
@@ -141,10 +153,45 @@ def _host(host: str) -> str:
     return ".".join(_host_label(label) for label in host.split("."))
 
 
-def target_of(url: str) -> Target | None:
-    """What is kept of ``url``; ``None`` when it is not the address of an HTTP call (``file:``, ``data:``)."""
+def _scheme(url: str) -> str:
+    return url.partition(":")[0].strip().lower()
+
+
+def is_other_protocol(url: str) -> bool:
+    """Whether ``url`` is the address of no HTTP call, so that nothing is lost when it is not recorded."""
+    return _scheme(url) in _OTHER_PROTOCOLS
+
+
+def _has_odd_character(url: str) -> bool:
+    # ``isprintable`` refuses every control, format and white-space character of Unicode but the space
+    return "\\" in url or " " in url or not url.isprintable()
+
+
+def _hidden(url: str) -> Target | None:
+    if is_other_protocol(url):
+        return None
+    scheme = _scheme(url)
+    return Target(scheme if scheme in _SCHEMES else "http", HIDDEN, f"/{HIDDEN}")
+
+
+def target_of(url: str, base: str = "") -> Target | None:
+    """What is kept of ``url``, the text the client got, relative to ``base``; ``None`` when it does not name the host
+    of an HTTP call."""
+    odd = _has_odd_character(base + url)  # before ``urljoin``, which drops some of them, as ``urlsplit`` does
+    url = urljoin(base, url)
+    if odd:
+        return _hidden(url)
     parts = urlsplit(url[:MAX_URL])
-    if parts.scheme not in _SCHEMES or not parts.hostname:
+    if "%" in parts.netloc and not _WITH_ZONE.fullmatch(parts.netloc):
+        return _hidden(url)
+    if parts.scheme not in _SCHEMES:
+        return None
+    path = parts.path
+    if len(url) > MAX_URL and not (parts.query or parts.fragment):  # cut in the host or the path: that part is hidden
+        if not path:  # the text before the cut can be a user name or a password
+            return _hidden(url)
+        path = f"{path.rpartition('/')[0]}/{HIDDEN}"
+    if not parts.hostname:
         return None
     port = "" if parts.port is None else f":{parts.port}"
-    return Target(parts.scheme, _host(parts.hostname) + port, path_shape(parts.path))
+    return Target(parts.scheme, _host(parts.hostname) + port, path_shape(path))

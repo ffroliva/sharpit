@@ -12,13 +12,16 @@ import http.client
 import importlib
 import inspect
 import json
+import socket
 import ssl
 import sys
 import threading
 import time
 import types
+import unicodedata
 import urllib.error
 import urllib.request
+import weakref
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -39,7 +42,7 @@ from sharpit import install
 from sharpit.engine.capture import outbound
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo
 from sharpit.engine.capture.outbound import OutboundRecorder
-from sharpit.engine.capture.outbound_target import method_of, target_of
+from sharpit.engine.capture.outbound_target import MAX_URL, method_of, target_of
 from sharpit.engine.collectors.vulns.deadline import ScanDeadline
 from sharpit.engine.collectors.vulns.epss import EpssClient
 from sharpit.engine.collectors.vulns.osv import OsvClient
@@ -205,6 +208,19 @@ def test_an_aiohttp_call_is_one_event(monkeypatch: pytest.MonkeyPatch) -> None:
         app.handle.uninstall_capture()
 
 
+@pytest.mark.parametrize("url", ["/us\ters", f" //{SHORT_SECRET}/users", f"/\t/{SHORT_SECRET}/users"])
+def test_an_odd_address_is_seen_before_it_is_joined_to_the_base_of_a_session(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    aiohttp = _aiohttp(monkeypatch)
+    app = Installed()
+    try:
+        asyncio.run(aiohttp.ClientSession("https://api.example.test").get(url))
+        assert [(e["scheme"], e["host"], e["path"]) for e in app.events] == [("https", "{…}", "/{…}")]
+    finally:
+        app.handle.uninstall_capture()
+
+
 # --- what an event holds ----------------------------------------------------------------------------------------------
 
 
@@ -300,11 +316,13 @@ def test_the_text_of_an_exception_is_not_stored(app: Installed) -> None:
         (f"https://{TOKEN}.example.test/", ("https", "{…}.example.test", "/")),
         ("https://hook-9f86d081884c7d65.example.test/", ("https", "{…}.example.test", "/")),
         ("https://ec2-10-0-0-12.example.test/", ("https", "ec2-10-0-0-12.example.test", "/")),
-        ("http+unix://%2Fvar%2Frun%2Fdocker.sock/v1.44/images/json", ("http+unix", "{…}.sock", "/v1.44/images/json")),
+        ("http+unix://%2Fvar%2Frun%2Fdocker.sock/v1.44/images/json", ("http+unix", "{…}", "/{…}")),
         ("https://h/v1beta1/models/gpt-4o:chat;key=x", ("https", "h", "/v1beta1/models/{…}")),
         ("https://h/" + "users/" * 20, ("https", "h", "/users" * 12 + "/{…}")),
         ("file:///etc/passwd", None),
         ("data:text/plain,x", None),
+        ("https://user:word@h.test/caf\u00e9/users?q=%20#%5c", ("https", "h.test", "/{…}/users")),
+        ("https://h.test/a%20b%5c/users", ("https", "h.test", "/{…}/users")),
     ],
 )
 def test_the_address_is_kept_as_its_host_and_the_shape_of_its_path(
@@ -313,9 +331,247 @@ def test_the_address_is_kept_as_its_host_and_the_shape_of_its_path(
     assert target_of(url) == target
 
 
+HIDDEN_ADDRESS = ("{…}", "/{…}")
+ODD_CHARACTERS = {
+    "backslash": "\\",
+    "white-space": "".join(c for c in map(chr, range(sys.maxunicode + 1)) if c.isspace()),
+    "control": "".join(c for c in map(chr, range(sys.maxunicode + 1)) if unicodedata.category(c) == "Cc"),
+    "format": "\u00ad\u200b\u200e\u2060\ufeff",  # a client may drop them from a host name
+}
+
+
+@pytest.mark.parametrize("characters", ODD_CHARACTERS.values(), ids=ODD_CHARACTERS)
+@pytest.mark.parametrize(
+    "address",
+    [
+        "{}https://h.test/users",
+        "https:/{}/h.test/users",
+        "https://{}h.test/users",
+        "https://h.{}test/users",
+        "https://user{}@h.test/users",
+        "https://h.test{}/users",
+        "https://h.test/us{}ers",
+        "https://h.test/users{}",
+        "https://h.test/users?q={}x",
+        "https://h.test/users#{}x",
+        "https://h.test/" + "users/" * MAX_URL + "{}",
+    ],
+    ids=["start", "slashes", "host", "label", "user", "authority", "path", "end", "query", "fragment", "long"],
+)
+def test_nothing_of_an_address_with_an_odd_character_is_shown(address: str, characters: str) -> None:
+    targets = {character: target_of(address.replace("{}", character)) for character in characters}
+    assert {c: target for c, target in targets.items() if target is None or target[1:] != HIDDEN_ADDRESS} == {}
+
+
+@pytest.mark.parametrize(
+    ("url", "scheme"),
+    [
+        ("https://jane.smith%40h.test/users", "https"),
+        ("http://user:wo%72d@h.test/users", "http"),
+        ("http://user%40x@[fe80::1%25zone]/users", "http"),
+        (" WSS://h.test/users", "wss"),
+        ("/\\h.test/users", "http"),
+        ("h.test:80/a b", "http"),
+    ],
+)
+def test_an_odd_address_keeps_a_known_scheme_and_nothing_else(url: str, scheme: str) -> None:
+    assert target_of(url) == (scheme, *HIDDEN_ADDRESS)
+
+
+@pytest.mark.parametrize("url", ["file:///a b", " file:///x", "file:///C:\\x", "file://a%20b/x", "data:text/plain,a b"])
+def test_an_odd_address_of_another_protocol_is_no_call(url: str) -> None:
+    assert target_of(url) is None
+
+
+@pytest.mark.parametrize(
+    ("url", "scheme"),
+    [
+        (f"/\\{SHORT_SECRET}/users", "http"),
+        (f"\\\\{SHORT_SECRET}/users", "http"),
+        (f"http:/\t/{SHORT_SECRET}/users", "http"),
+        ("https://jane.smith%40h.invalid/", "https"),
+        (f"http://h.invalid\\@{SHORT_SECRET}/users", "http"),
+    ],
+    ids=["slash-backslash", "backslashes", "tab", "percent", "backslash-user"],
+)
+def test_an_odd_address_that_urllib3_takes_is_recorded_without_its_text(
+    app: Installed, monkeypatch: pytest.MonkeyPatch, url: str, scheme: str
+) -> None:
+    def no_server(*_args: object, **_options: object) -> None:
+        raise socket.gaierror
+
+    monkeypatch.setattr(socket, "getaddrinfo", no_server)
+    with pytest.raises(urllib3.exceptions.HTTPError):  # urllib3 finds no host in some of them
+        urllib3.PoolManager(retries=False, timeout=0.5).request("GET", url)
+    assert [(e["scheme"], e["host"], e["path"]) for e in app.events] == [(scheme, *HIDDEN_ADDRESS)]
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "a1b2c3d4e.example.test",
+        "9f86d081-884c7d65.example.test",
+        "hook-k3x9q2zt.example.test",
+        "dead-beef-cafe-0001.example.test",
+        "dead_beef_cafe1.example.test",
+        "1234567890.example.test",
+        "abcdefghijabcdefghija.example.test",
+    ],
+)
+def test_a_host_label_that_looks_like_an_identifier_is_hidden(host: str) -> None:
+    assert target_of(f"https://{host}/") == ("https", "{…}.example.test", "/")
+
+
+# names of the forms the cloud providers and an operator give, with made-up values
+SHOWN_HOSTS = [
+    "localhost", "127.0.0.1", "api2.example.test", "web01-eu-west-1.example.test", "db-primary-01.example.test",
+    "s3.eu-west-1.amazonaws.com", "assets.s3.eu-central-1.amazonaws.com", "sqs.us-east-1.amazonaws.com",
+    "ip-10-0-0-12.eu-west-1.compute.internal", "ec2-10-0-0-12.compute-1.amazonaws.com",
+    "bedrock-runtime.us-east-1.amazonaws.com", "storage.googleapis.com", "europe-west1-docker.pkg.dev",
+    "europe-west1-shop.cloudfunctions.net", "shopfiles.blob.core.windows.net", "shop-prod.azurewebsites.net",
+    "redis-master-0.redis.default.svc.cluster.local", "db-fra1-12345.ondigitalocean.com", "api.example.test",
+]  # fmt: skip
+HIDDEN_HOSTS = [  # ordinary names too: the cost of the rule
+    ("server01.example.test", "{…}.example.test"),
+    ("worker12-eu.example.test", "{…}.example.test"),
+    ("ec2-203-0-113-25.compute-1.amazonaws.com", "{…}.compute-1.amazonaws.com"),
+    ("shop-7x9k2m4q-uc.a.run.app", "{…}.a.run.app"),
+    ("orders-7d9f8b6c5-x2x4z.shop.svc.cluster.local", "{…}.shop.svc.cluster.local"),
+    ("d111111abcdef8.cloudfront.net", "{…}.cloudfront.net"),
+    ("a1b2c3d4e5.execute-api.eu-west-1.amazonaws.com", "{…}.execute-api.eu-west-1.amazonaws.com"),
+    ("shop.c9akciq32rbd.eu-west-1.rds.amazonaws.com", "shop.{…}.eu-west-1.rds.amazonaws.com"),
+    ("shop-1234567890.eu-west-1.elb.amazonaws.com", "{…}.eu-west-1.elb.amazonaws.com"),
+]
+
+
+@pytest.mark.parametrize(("host", "shown"), [*((host, host) for host in SHOWN_HOSTS), *HIDDEN_HOSTS])
+def test_which_ordinary_host_names_are_shown(host: str, shown: str) -> None:
+    assert target_of(f"https://{host}/") == ("https", shown, "/")
+
+
+@pytest.mark.parametrize(
+    ("read", "cut", "host", "path"),
+    [
+        ("", "@h.test/users", "{…}", "/{…}"),
+        (f"-{SHORT_SECRET}", "k@h.test/users", "{…}", "/{…}"),
+        (f".{SHORT_SECRET}:", "word@h.test/users", "{…}", "/{…}"),
+        ("@", "h.test/users", "{…}", "/{…}"),
+        ("@h.te", "st/users", "{…}", "/{…}"),
+        ("@h.test:80", "80/users", "{…}", "/{…}"),
+        ("@h.test/", "users", "h.test", "/{…}"),
+        ("@h.test/users", SHORT_SECRET, "h.test", "/{…}"),
+        ("@h.test/orders/users", f"{SHORT_SECRET}/x", "h.test", "/orders/{…}"),
+        ("@h.test/users?q=x", SHORT_SECRET, "h.test", "/users"),
+        ("@h.test/users#x", SHORT_SECRET, "h.test", "/users"),
+        ("@h.test/users", "", "h.test", "/users"),
+    ],
+)
+def test_nothing_of_a_part_that_was_cut_is_shown(read: str, cut: str, host: str, path: str) -> None:
+    # the user information fills the address up to the limit, which falls between ``read`` and ``cut``
+    url = "https://" + ("ab-" * MAX_URL)[: MAX_URL - len("https://") - len(read)] + read + cut
+    assert target_of(url) == ("https", host, path)
+
+
 @pytest.mark.parametrize(("method", "shown"), [("get", "GET"), ("PURGE" + SHORT_SECRET, "{…}"), (None, "{…}")])
 def test_a_method_is_one_of_the_standard_ones(method: object, shown: str) -> None:
     assert method_of(method) == shown
+
+
+# urllib3 takes an address without a scheme: "h.test/x" is host and path, "h:80/x" a scheme, "/x" a path without a host
+MANAGER_ADDRESSES = [
+    "h.test/cb?u=https://x",
+    "h.test:81/users",
+    "//h.test/users",
+    "HTTP://h.test/users",
+    f"{SHORT_SECRET}:8080/users",
+    f"user:{SHORT_SECRET}@h.test/users",
+    f"/{SHORT_SECRET}/users",
+    "?q=https://x",
+    "",
+]
+
+
+@pytest.mark.parametrize("url", MANAGER_ADDRESSES)
+def test_a_pool_manager_and_the_event_read_the_same_host(url: str) -> None:
+    parsed = urllib3.util.parse_url(url)
+    target = target_of(outbound._of_pool_manager((None, "GET", url), {})[1])
+    expected = parsed.host and parsed.host + (f":{parsed.port}" if parsed.port else "")
+    assert (target and target.host) == expected
+
+
+@pytest.mark.parametrize(
+    ("url", "path"),
+    [
+        (f"{SHORT_SECRET}/orders", "/{…}/orders"),
+        (f"{SHORT_SECRET}:8080/orders", "/{…}/orders"),
+        (f"@{SHORT_SECRET}/orders", "/{…}/orders"),
+        (f"{SHORT_SECRET}.x://y/orders", "/{…}//{…}/orders"),  # urllib3 reads no dot in a scheme
+        (f"users?u=https://{SHORT_SECRET}/x", "/users"),
+        (f"//{SHORT_SECRET}/orders", "//{…}/orders"),
+        ("*", "/{…}"),
+        (f"?{SHORT_SECRET}", "/"),
+        ("", "/"),
+    ],
+)
+def test_the_host_of_a_pool_is_its_own(app: Installed, server: Server, url: str, path: str) -> None:
+    with urllib3.HTTPConnectionPool("127.0.0.1", server.port, retries=False) as pool, contextlib.suppress(Exception):
+        pool.urlopen("GET", url)  # most of them urllib3 refuses: the call failed, and it is recorded
+    assert [(event["host"], event["path"]) for event in app.events] == [(f"127.0.0.1:{server.port}", path)]
+    assert SHORT_SECRET not in _all(app)
+
+
+def test_a_pool_that_reaches_a_proxy_is_given_the_whole_address(app: Installed, server: Server) -> None:
+    with urllib3.HTTPConnectionPool("127.0.0.1", server.port, retries=False) as proxy:
+        proxy.urlopen("GET", f"http://h.test/users/{SHORT_SECRET}", assert_same_host=False)
+    assert [(event["host"], event["path"]) for event in app.events] == [("h.test", "/users/{…}")]
+
+
+def test_an_address_in_a_query_is_not_the_scheme_of_the_call(app: Installed, server: Server) -> None:
+    urllib3.PoolManager().request("GET", f"127.0.0.1:{server.port}/users?u=https://x")
+    assert [(event["host"], event["path"]) for event in app.events] == [(f"127.0.0.1:{server.port}", "/users")]
+
+
+def _opened(url: str) -> None:
+    urllib.request.urlopen(url).close()
+
+
+def _through_an_adapter(url: str) -> None:
+    class Adapter(requests.adapters.BaseAdapter):
+        def send(self, request: requests.PreparedRequest, *_args: Any, **_options: Any) -> requests.Response:
+            response = requests.Response()
+            response.status_code, response.url = 200, request.url or ""
+            return response
+
+        def close(self) -> None:
+            pass
+
+    session = requests.Session()
+    session.mount(url.partition("//")[0], Adapter())
+    session.get(url)
+
+
+def _through_a_manager(url: str) -> None:
+    with pytest.raises(urllib3.exceptions.LocationValueError):
+        urllib3.PoolManager().request("GET", url)
+
+
+@pytest.mark.parametrize(
+    ("call", "url", "lost"),
+    [
+        (_opened, "data:text/plain,x", 0),
+        (_opened, Path(__file__).as_uri(), 0),
+        (_through_an_adapter, "ftp://h.test/x", 0),
+        (_through_an_adapter, "http+docker://localhost/v1/info", 1),
+        (_through_a_manager, f"/{SHORT_SECRET}/users", 1),
+    ],
+    ids=["data", "file", "ftp", "docker", "no-host"],
+)
+def test_a_call_that_cannot_be_described_is_lost_and_one_of_another_protocol_is_none(
+    app: Installed, call: Callable[[str], None], url: str, lost: int
+) -> None:
+    call(url)
+    assert app.events == []
+    assert app.dropped == lost
 
 
 # --- the end of a call and its outcome --------------------------------------------------------------------------------
@@ -463,6 +719,22 @@ def test_a_task_that_outlives_a_call_is_not_a_part_of_it(app: Installed, server:
     session.hooks["response"].clear()
     contexts[0].run(session.get, f"{server.base_uri}/orders")
     assert [event["path"] for event in app.events] == ["/users", "/orders"]
+
+
+def test_a_context_that_outlives_a_call_does_not_keep_the_client(app: Installed) -> None:
+    contexts: list[contextvars.Context] = []
+
+    def answer(_request: httpx.Request) -> httpx.Response:
+        contexts.append(contextvars.copy_context())
+        return httpx.Response(200)
+
+    with httpx.Client(transport=httpx.MockTransport(answer), verify=TLS) as client:
+        client.get("https://api.example.test/users")
+    alive = weakref.ref(client)
+    del client
+    gc.collect()
+    assert [len(app.events), len(contexts)] == [1, 1]
+    assert alive() is None
 
 
 def test_a_request_left_out_by_sampling_records_only_what_failed(app: Installed, server: Server) -> None:
@@ -706,6 +978,63 @@ def test_a_client_that_cannot_be_wrapped_is_not_observed_and_not_zero(
         assert [r.getMessage() for r in caplog.records if "httpx.Client._send_handling_auth" in r.getMessage()]
     finally:
         app.handle.uninstall_capture()
+
+
+def _instrumented(original: Any) -> Any:
+    @functools.wraps(original)
+    def instrumented(*args: Any, **options: Any) -> Any:
+        return original(*args, **options)
+
+    return instrumented
+
+
+@pytest.mark.parametrize("how", ["restores-what-it-kept", "takes-the-outer-layer-off"])
+def test_a_client_whose_wrap_was_taken_off_is_not_observed_until_it_is_wrapped_again(
+    monkeypatch: pytest.MonkeyPatch, server: Server, how: str
+) -> None:
+    # the second is an uninstrumentation that knows its layer by a marker, which functools.wraps copied to ours
+    original = httpx.Client.__dict__["_send_handling_auth"]
+    monkeypatch.setattr(httpx.Client, "_send_handling_auth", _instrumented(original))
+    app = Installed()
+    try:
+        observed = [outbound.observing(app.context)]
+        wrapped = httpx.Client.__dict__["_send_handling_auth"]
+        httpx.Client._send_handling_auth = original if how == "restores-what-it-kept" else wrapped.__wrapped__  # type: ignore[method-assign]
+        httpx.get(f"{server.base_uri}/users", verify=TLS)
+        assert app.events == []
+        observed.append(outbound.observing(app.context))
+        app.context.capture.outbound.attach()
+        observed.append(outbound.observing(app.context))
+        assert observed == [True, False, True]
+        httpx.get(f"{server.base_uri}/users", verify=TLS)
+        assert (len(app.events), app.dropped) == (1, 1)  # the calls between are missing: the source is incomplete
+    finally:
+        app.handle.uninstall_capture()
+
+
+def test_requests_without_its_wrap_is_observed_through_urllib3(app: Installed, server: Server) -> None:
+    pool = urllib3.HTTPConnectionPool
+    with pytest.MonkeyPatch.context() as patch:  # undone before the application is uninstalled
+        patch.setattr(requests.Session, "send", requests.Session.__dict__["send"].__wrapped__)
+        requests.get(f"{server.base_uri}/users")
+        assert [event["clientType"] for event in app.events] == ["urllib3"]
+        assert outbound.observing(app.context)
+        patch.setattr(pool, "urlopen", pool.__dict__["urlopen"].__wrapped__)
+        assert not outbound.observing(app.context)
+
+
+@pytest.mark.parametrize(("kind", "observed"), [("function", True), ("wrapt", True), ("bare-function", False)])
+def test_a_wrap_around_ours_is_observed_when_it_names_what_it_wraps(app: Installed, kind: str, observed: bool) -> None:
+    # a function that does not name it cannot be told from one that replaced ours
+    ours = httpx.Client.__dict__["_send_handling_auth"]
+    around = {
+        "function": _instrumented(ours),
+        "wrapt": wrapt.FunctionWrapper(ours, lambda wrapped, _instance, args, options: wrapped(*args, **options)),
+        "bare-function": lambda *args, **options: ours(*args, **options),
+    }[kind]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(httpx.Client, "_send_handling_auth", around)
+        assert outbound.observing(app.context) is observed
 
 
 def test_an_error_of_the_capture_never_reaches_the_call(
