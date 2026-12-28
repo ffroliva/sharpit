@@ -401,7 +401,8 @@ HOME = "/home/alice/shop"
         (f"{HOME}/bin/python3.12", f"python{MASK}.{MASK}"),
         (f"{HOME}/", MASK),
         ("C:\\Users\\alice\\", MASK),
-        (f"{'/alice' * 100}/python", "python"),
+        (f"{'/alice' * 12}/python", "python"),
+        (f"{'/alice' * 100}/python", MASK),
         ("python@alice-laptop (TNS V-V)", "python@alice-laptop (TNS V-V)"),
         ("JDBC Thin Client", "JDBC Thin Client"),
         (f"/{'a' * 47}", MASK),  # as long as the column: the server may have cut it inside a folder
@@ -440,6 +441,88 @@ def test_a_token_in_the_names_of_users_and_clients_is_hidden(exposure: Exposure)
     current = _collect(dict.fromkeys(NAMED, token), masker=Masker(exposure, True), exposure=exposure)
     assert len(current.sessions) == 1
     assert token not in str(current.sessions)
+
+
+CUT_NAMES = (
+    "A name of a client that is about as long as its column is withheld: the server may have cut it, and a secret "
+    "without its end is not recognised."
+)
+ADDRESS = "".join(["sync postgresql", "://", "reporting:", "horse-battery-" * 4])  # its "@" was cut off
+
+
+def _name(column: str, said: str, exposure: Exposure = Exposure.MASKED, mask_secrets: bool = True) -> State:
+    return _collect({column: said}, masker=Masker(exposure, mask_secrets), exposure=exposure)
+
+
+@pytest.mark.parametrize("mask_secrets", [True, False])
+@pytest.mark.parametrize("column", ["module", "action", "client_identifier"])
+@pytest.mark.parametrize(
+    ("said", "hidden"),
+    [
+        ("a" * 60, False),
+        ("a" * 61, True),
+        ("a" * 64, True),
+        ("a" * 65, True),
+        ("é" * 30, False),
+        ("é" * 31, True),
+        (ADDRESS[:64], True),
+    ],
+    ids=["60", "61", "64", "65", "60 in 2-byte signs", "62 in 2-byte signs", "an address without its end"],
+)
+def test_a_name_that_the_server_may_have_cut_is_hidden(column: str, said: str, hidden: bool, mask_secrets: bool) -> None:
+    current = _name(column, said, mask_secrets=mask_secrets)
+    shown = "clientIdentifier" if column == "client_identifier" else column
+    assert _column(current, shown) == [MASK if hidden else said]
+    assert _section(current)["reason"] == (CUT_NAMES if hidden else None)
+
+
+@pytest.mark.parametrize(
+    ("size", "hidden"),
+    [(44, False), (45, True), (48, True), (49, False), (80, False), (81, True), (84, True), (85, True)],
+)
+def test_a_program_that_the_server_may_have_cut_is_hidden(size: int, hidden: bool) -> None:
+    said = "a" * size
+    assert _column(_name("program", said), "program") == [MASK if hidden else said]
+
+
+@pytest.mark.parametrize(
+    ("said", "hidden"),
+    [("a" * 64, False), ("a" * 59 + "/", False), ("a" * 60 + "/", True), ("a" * 60 + ":", True)],
+    ids=["a host", "a short path", "a path", "an address"],
+)
+def test_a_machine_that_the_server_may_have_cut_is_hidden_unless_it_is_a_host(said: str, hidden: bool) -> None:
+    assert _column(_name("machine", said), "machine") == [MASK if hidden else said]
+
+
+CUT = {"module": 64, "action": 64, "client_identifier": 64, "program": 84, "machine": 64}
+CUT_SHOWN = ("module", "action", "clientIdentifier", "program", "machine")
+
+
+def test_a_cut_address_is_hidden_in_full_too() -> None:
+    full, said = Exposure.FULL, {column: ADDRESS.ljust(84, "x")[:size] for column, size in CUT.items()}
+    current = _collect(said, masker=Masker(full, False), exposure=full)
+    assert _column(current, *CUT_SHOWN) == [(MASK,) * 5]
+    assert _section(current)["reason"] == CUT_NAMES
+
+
+def test_another_long_name_is_shown_in_full() -> None:
+    full, said = Exposure.FULL, {column: "a/b:" * (size // 4) for column, size in CUT.items()}
+    current = _collect(said, masker=Masker(full, True), exposure=full)
+    assert _column(current, *CUT_SHOWN) == [tuple(said.values())]
+    assert _section(current)["reason"] is None
+
+
+def test_the_names_of_a_blocker_follow_the_same_rule_and_the_section_says_so_once() -> None:
+    long = {"module": "a" * 64, "action": "b" * 64}
+    current = _collect(_blocked(99, by=7) | long, answers={sql.SESSION_BY_SID: _users({"sid": 7} | long)})
+    assert _column(current, "module", "action") == [(MASK, MASK)] * 2
+    assert _section(current)["reason"] == CUT_NAMES
+
+
+def test_metadata_only_does_not_say_that_a_name_was_withheld() -> None:
+    current = _name("module", "a" * 64, Exposure.METADATA_ONLY)
+    assert _column(current, "module") == [None]
+    assert _section(current)["reason"] is None
 
 
 @pytest.mark.parametrize(("exposure", "owner"), [(Exposure.METADATA_ONLY, MASK), (Exposure.FULL, "APP")])

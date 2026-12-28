@@ -11,9 +11,9 @@ _MAX_TEXT = 400
 _MAX_DIGITS = 200  # an Oracle NUMBER has at most 126 digits before the point
 _EXACT_FLOAT = 2**53  # from here on a float may stand for a neighbour of the number the server sent
 _DIGITS = re.compile(r"\d+")
-# a path of this many bytes may have been cut inside a folder: V$SESSION.PROGRAM holds 48 or 84, and a character that
-# does not fit leaves up to three free (84 was measured on Oracle Database Free 23.26, 48 is documented)
-_MAY_BE_CUT = frozenset({*range(45, 49), *range(81, 85)})
+# How many bytes V$SESSION keeps of what a client says of itself (Oracle Database Free 23.26; the 48 is documented for
+# older servers). A character that does not fit can leave up to three of them free.
+_KEPT = {"module": (64,), "action": (64,), "client_identifier": (64,), "program": (48, 84), "machine": (64,)}
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\s]+")
 _SCHEME = re.compile(r"[a-z][\w+.-]*://", re.IGNORECASE | re.ASCII)
 _USER_PARAMETER = re.compile(r"([?&;]user(?:name)?=)[^&;\s]*", re.IGNORECASE)
@@ -139,6 +139,21 @@ def exposed(key: str, value: object, masker: Masker, exposure: Exposure) -> str 
     return None if safe is None else str(masker.mask(key, safe)[0])
 
 
+def withheld(column: str, value: object, exposure: Exposure) -> bool:
+    """Whether a client's name is hidden whole, because the server may have cut it: a secret is known only with its end.
+    ``FULL`` hides the password of a URL too, and a ``machine`` is the name of a host unless a sign of an address stands
+    in it."""
+    if value is None or exposure is Exposure.METADATA_ONLY:
+        return False
+    said, kept = str(value), _KEPT[column]
+    size = len(said.encode("utf-8", "replace"))
+    if size <= kept[-1] - 4 and not any(limit - 4 < size <= limit for limit in kept):
+        return False
+    if exposure is Exposure.FULL:
+        return "://" in said
+    return column != "machine" or "/" in said or ":" in said
+
+
 def client_exposed(key: str, value: object, masker: Masker, exposure: Exposure, *, program: bool = False) -> str | None:
     """``exposed`` for what a client says of itself. ``MASKED`` hides every digit, because a user's number stands there
     with or without a sign before it, and the folders of a ``program``. The masker goes first: it knows a secret only
@@ -150,8 +165,7 @@ def client_exposed(key: str, value: object, masker: Masker, exposure: Exposure, 
         return None
     safe = str(masker.mask(key, safe)[0])
     if program and (end := max(safe.rfind("/"), safe.rfind("\\")) + 1):
-        cut = len(str(value).encode("utf-8", "replace")) in _MAY_BE_CUT
-        safe = MASK if cut else safe[end:] or MASK
+        safe = safe[end:] or MASK
     return _cut(_DIGITS.sub(MASK, safe))
 
 

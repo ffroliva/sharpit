@@ -6,7 +6,15 @@ from sharpit.engine.collectors.oracle import sql_sessions as sql
 from sharpit.engine.collectors.oracle.common import CONTAINER, SCHEMA, State
 from sharpit.engine.collectors.oracle.dto import Session
 from sharpit.engine.collectors.oracle.queries import Row
-from sharpit.engine.collectors.oracle.values import client_exposed, counter, integer, micros_to_millis, optional_exposed
+from sharpit.engine.collectors.oracle.values import (
+    client_exposed,
+    counter,
+    integer,
+    micros_to_millis,
+    optional_exposed,
+    withheld,
+)
+from sharpit.engine.masking import MASK
 
 _MAX_OBJECTS = 25
 _MAX_BLOCKERS = 10
@@ -19,6 +27,10 @@ _NO_TRANSACTIONS = f"{_TRANSACTION} is inaccessible; open transaction ages and u
 _NO_AGES = (
     "Transaction ages are unknown: SYSDATE follows the time zone of the container and START_DATE does not, or "
     "TIME_AT_DBTIMEZONE could not be read."
+)
+_CUT_NAMES = (
+    "A name of a client that is about as long as its column is withheld: the server may have cut it, and a secret "
+    "without its end is not recognised."
 )
 _NO_CURSORS = "is inaccessible; per-session open cursor counts are unknown."
 _NO_LOCKS = f"{_LOCK} is inaccessible; enqueue lock modes (TX/TM) could not be read."
@@ -162,11 +174,11 @@ def _session(
         "waitTimeMs": micros_to_millis(state.micros(row["wait_time_micro"]), waiting),
         "lastCallSeconds": integer(row["last_call_et"]),
         "sqlId": state.text(row["sql_id"]),
-        "module": _optional(state, "oracle.session.module", row["module"]),
-        "action": _optional(state, "oracle.session.action", row["action"]),
-        "clientIdentifier": _optional(state, "oracle.session.client_id", row["client_identifier"]),
-        "program": client_exposed("oracle.session.program", row["program"], state.masker, state.exposure, program=True),
-        "machine": state.exposed("oracle.session.machine", row["machine"]),
+        "module": _client(state, row, "module"),
+        "action": _client(state, row, "action"),
+        "clientIdentifier": _client(state, row, "client_identifier"),
+        "program": _client(state, row, "program"),
+        "machine": _client(state, row, "machine"),
         "serviceName": state.exposed("oracle.session.service", row["service_name"]),
         "openCursors": cursors.get(sid),
         "transactionStatus": state.text(used["status"]) if transaction else opened,
@@ -183,8 +195,17 @@ def _session(
     }
 
 
-def _optional(state: State, key: str, value: object) -> str | None:
-    """What the application says about its own work, often a user's id: METADATA_ONLY does not say that there is one."""
+def _client(state: State, row: Row, column: str) -> str | None:
+    """What a client says of itself. The module, the action and the client identifier are often a user's id:
+    METADATA_ONLY does not say that there is one."""
+    key, value = f"oracle.session.{column}", row[column]
+    if withheld(column, value, state.exposure):
+        state.sections["sessions"].reason(_CUT_NAMES)
+        return MASK
+    if column == "machine":
+        return state.exposed(key, value)
+    if column == "program":
+        return client_exposed(key, value, state.masker, state.exposure, program=True)
     return optional_exposed(key, value, state.masker, state.exposure)
 
 
