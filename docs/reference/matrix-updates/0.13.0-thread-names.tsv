@@ -1,1 +1,1 @@
-masking:thread-names	adapted	BootUI masks the name of a thread in its thread dump; sharpit masks it in every output and, as the last step of each output, hides the joined key and the private key to the end of the text (`masking.more`), after every rule has decided on the text as it came
+masking:thread-names	adapted	BootUI masks the name of a thread in its thread dump; sharpit masks it in every output and, as the last step of an output, hides the joined key and the private key to the end of the text (`masking.more`), after every rule has decided on the text as it came

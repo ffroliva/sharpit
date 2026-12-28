@@ -281,8 +281,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 - A key joined to a name (`worker-<key>`, `pool_<key>_0`) and a private key, from `BEGIN ... PRIVATE KEY` to the end of
   the text, are hidden in every answer of the console, its MCP server and the command line, in a downloaded email, and in
-  the reports and terminal lines of the pytest plugin. They were shown where no other rule hid the text. `SECURITY.md`
-  names the forms that are not recognized. Logger names in Loggers and Log Tail stay as they are.
+  the reports, terminal lines and stderr lines of the pytest plugin. They were shown where no other rule hid the text. A
+  value that is sent back to an action or a lookup, such as the name of a logger, a pool or a setting, a route or the
+  identity of a dismissed finding, stays as it is in the listing it is taken from. `SECURITY.md` names these fields
+  and the forms that are not recognized.
 - A secret in the name of a thread is hidden wherever the name is shown. SQL Trace, Live Activity, the request profile,
   Exceptions, Log Tail and its stream, Email and Transactions showed the name as it was. Insights still tell two threads
   apart whose names look alike once they are masked.
