@@ -23,7 +23,7 @@ from sharpit.engine.capture.journal import REENTRANT, JournalSink
 from sharpit.engine.capture.lockfree import LockFreeHandler
 from sharpit.engine.capture.streams import LineStream
 from sharpit.engine.masking import Masker
-from sharpit.engine.outgoing import LOGGER_FIELD, outgoing
+from sharpit.engine.outgoing import HANDLES, outgoing
 from sharpit.engine.sqltext import Dialect, error_text, is_database_exception, log_statement
 
 LINE_KEYS = ("timestamp", "level", "logger", "message", "thread", "messageOmitted")  # BootUI LogLineDto, record order
@@ -108,7 +108,7 @@ async def log_events(
     subscription = buffer.stream.subscribe(asyncio.get_running_loop(), after)
     try:
         async for seq, line in subscription:
-            shown = outgoing(shown_line(line, masker), masker, LOGGER_FIELD["get_log_tail"])
+            shown = outgoing(shown_line(line, masker), masker, HANDLES["get_log_tail"])
             yield "log", f"{buffer.boot_nonce}-{seq}", json.dumps(shown, ensure_ascii=False, separators=(",", ":"))
     finally:
         subscription.close()

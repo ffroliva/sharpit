@@ -19,7 +19,7 @@ from typing import Any, cast
 
 from sharpit import __version__
 from sharpit.engine.context import SharpitContext
-from sharpit.engine.outgoing import LOGGER_FIELD, NOTHING, outgoing
+from sharpit.engine.outgoing import HANDLES, NOTHING, outgoing
 from sharpit.engine.spi import HostLoopProvider
 from sharpit.engine.tools import (
     INTERNAL_ERROR,
@@ -598,7 +598,7 @@ class McpServer:
             via="mcp",
             tools=self.tools,
         )
-        payload = outgoing(payload, self.ctx.masker, LOGGER_FIELD.get(str(params.get("name")), NOTHING))
+        payload = outgoing(payload, self.ctx.masker, HANDLES.get(str(params.get("name")), NOTHING))
         try:
             text = _dumps(payload)
         except (TypeError, ValueError):

@@ -13,8 +13,28 @@ from typing import Any, cast
 from sharpit.engine.masking import KEY_SIGNS, Masker, more
 
 NOTHING: frozenset[str] = frozenset()
-# the field of a tool's answer that names a logger: the name as it is sets the level of the logger
-LOGGER_FIELD = {"get_loggers": frozenset({"name"}), "get_log_tail": frozenset({"logger"})}
+# The fields of an answer that a caller sends back to an action or a lookup, which finds nothing by a hidden name. They
+# leave as the rules show them. Named by the tool of the listing, or by its route where there is none; a copy in
+# another answer is hidden. SECURITY.md names them.
+HANDLES: dict[str, AbstractSet[str]] = {
+    "get_loggers": frozenset({"name"}),
+    "get_log_tail": frozenset({"logger"}),
+    "get_config": frozenset({"name"}),
+    "get_mappings": frozenset({"pattern"}),
+    "get_http_exchanges": frozenset({"path"}),
+    "get_http_routes": frozenset({"id", "route"}),
+    "get_metrics": frozenset({"name", "values"}),
+    "get_data_repositories": frozenset({"beanName", "repositoryInterface"}),
+    "get_database_connection_pools": frozenset({"beanName", "poolName"}),
+    "get_security_logs": frozenset({"principal"}),
+    "get_vulnerabilities_report": frozenset({"packageName"}),
+    "vulnerabilities_scan": frozenset({"packageName"}),
+    "get_database_advisor_report": frozenset({"identity"}),
+    "database_advisor_scan": frozenset({"identity"}),
+    "dismissed_findings": frozenset({"identity"}),
+    "dismissed_rules": frozenset({"dismissed"}),
+    "cache_clear": frozenset({"caches"}),
+}
 _HINTS = tuple(sign.encode() for sign in KEY_SIGNS)  # a body is searched for them faster than it is parsed
 
 

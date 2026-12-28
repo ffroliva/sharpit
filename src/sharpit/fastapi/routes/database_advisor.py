@@ -11,6 +11,7 @@ from starlette.routing import BaseRoute, Route
 
 from sharpit.engine.advisors.retention import MAX_PAGE_LIMIT, AdvisorViolationError, parse_integer
 from sharpit.engine.collectors.database_advisor.report import run_scan
+from sharpit.engine.outgoing import HANDLES
 from sharpit.engine.singleflight import ActionBusy
 from sharpit.engine.tools04.database_advisor import database_advisor_service
 from sharpit.fastapi.routes import json_response
@@ -27,11 +28,13 @@ def build_routes(ctx: SharpitContext, _host_app: object = None) -> list[BaseRout
     base = f"{api}/database-advisor"
 
     def report(_request: Request) -> Response:
-        return json_response(database_advisor_service(ctx).report())
+        return json_response(database_advisor_service(ctx).report(), keep=HANDLES["get_database_advisor_report"])
 
     async def scan(_request: Request) -> Response:
         try:
-            return json_response(await run_scan(ctx, database_advisor_service(ctx)))
+            return json_response(
+                await run_scan(ctx, database_advisor_service(ctx)), keep=HANDLES["database_advisor_scan"]
+            )
         except ActionBusy as exc:
             return json_response(exc.body(), 409)
 

@@ -14,6 +14,7 @@ from sharpit.engine.capture.securitylogs import (
     parse_after,
 )
 from sharpit.engine.capture.streams import change_events
+from sharpit.engine.outgoing import HANDLES
 from sharpit.engine.paging import parse_int_param
 from sharpit.engine.panels import disabled_reason
 from sharpit.fastapi.http import error, json_response
@@ -37,7 +38,8 @@ def build_routes(ctx: Any, _host_app: Any = None) -> list[BaseRoute]:
                 after_ns=after_ns,
                 offset=parse_int_param(query.get("offset"), "offset"),
                 limit=parse_int_param(query.get("limit"), "limit"),
-            )
+            ),
+            keep=HANDLES["get_security_logs"],
         )
 
     def stream(_request: Request) -> Response:

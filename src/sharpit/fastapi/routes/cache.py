@@ -10,6 +10,7 @@ from starlette.responses import Response
 from starlette.routing import BaseRoute, Route
 
 from sharpit.engine.collectors.cache.clear import CacheClearRequest, CacheService
+from sharpit.engine.outgoing import HANDLES
 from sharpit.fastapi.http import json_response
 
 if TYPE_CHECKING:
@@ -40,6 +41,6 @@ def build_routes(ctx: SharpitContext, _host_app: object = None) -> list[BaseRout
         service = ctx.lazy("cache_service", build)  # one service, so its lock serialises every clear
         service.provider = provider  # resolved per call: a provider registered later is still picked up
         response = await run_in_threadpool(service.clear, clear_req)
-        return json_response(response.body.to_dict(), response.status)
+        return json_response(response.body.to_dict(), response.status, HANDLES["cache_clear"])
 
     return [Route(f"{api}/cache/clear", clear_cache, methods=["POST"])]

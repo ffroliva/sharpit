@@ -39,7 +39,7 @@ from sharpit.engine.collectors.vulns.service import VulnerabilityService
 from sharpit.engine.collectors.vulns.vex import VexError, VulnerabilityTriage, validate_key
 from sharpit.engine.context import SharpitContext, application_family
 from sharpit.engine.mcp import McpServer, payload_too_large
-from sharpit.engine.outgoing import LOGGER_FIELD, NOTHING
+from sharpit.engine.outgoing import HANDLES, NOTHING
 from sharpit.engine.paging import BadRequest, parse_int_param
 from sharpit.engine.panels import PANELS, panels_report
 from sharpit.engine.panels04 import MODULE_PANEL_IDS
@@ -173,15 +173,20 @@ def _read_routes(ctx: SharpitContext) -> list[BaseRoute]:
         params = request.query_params
         offset, limit = _page(request)
         overrides_only = params.get("overridesOnly", "").strip().lower() == "true"
-        return json_response(config_report(ctx, params.get("q"), params.get("source"), overrides_only, offset, limit))
+        return json_response(
+            config_report(ctx, params.get("q"), params.get("source"), overrides_only, offset, limit),
+            keep=HANDLES["get_config"],
+        )
 
     def loggers(request: Request) -> Response:
         return json_response(
-            loggers_report(request.query_params.get("q"), *_page(request)), keep=LOGGER_FIELD["get_loggers"]
+            loggers_report(request.query_params.get("q"), *_page(request)), keep=HANDLES["get_loggers"]
         )
 
     def mappings(request: Request) -> Response:
-        return json_response(mappings_flat(ctx, request.query_params.get("q"), *_page(request)))
+        return json_response(
+            mappings_flat(ctx, request.query_params.get("q"), *_page(request)), keep=HANDLES["get_mappings"]
+        )
 
     def beans(request: Request) -> Response:
         params = request.query_params
@@ -224,7 +229,7 @@ def _activity_routes(ctx: SharpitContext) -> list[BaseRoute]:
         return sse_response(ctx, change_events(changes))
 
     def log_tail_recent(_request: Request) -> Response:
-        return json_response(tools.log_tail_lines(ctx), keep=LOGGER_FIELD["get_log_tail"])
+        return json_response(tools.log_tail_lines(ctx), keep=HANDLES["get_log_tail"])
 
     async def log_tail_stream(request: Request) -> Response:  # NOSONAR - SSE stream runs on the event loop
         buffer = ctx.capture.log_tail
@@ -300,7 +305,7 @@ def _logger_routes(ctx: SharpitContext) -> list[BaseRoute]:
         level = cast(dict[str, Any], body).get("level") if isinstance(body, dict) else 0
         if not isinstance(level, str | None):
             return error(400, "Request body must be a JSON object with a string or null 'level'")
-        return json_response(set_level(request.path_params["name"], level), keep=LOGGER_FIELD["get_loggers"])
+        return json_response(set_level(request.path_params["name"], level), keep=HANDLES["get_loggers"])
 
     return [
         Route(f"{api}/loggers/{{name:path}}", logger_level, methods=["POST"]),
@@ -317,7 +322,8 @@ def _http_exchange_routes(ctx: SharpitContext) -> list[BaseRoute]:
         return json_response(
             tools.http_exchanges_report(
                 ctx, params.get("q"), params.get("method"), params.get("statusClass"), offset, limit
-            )
+            ),
+            keep=HANDLES["get_http_exchanges"],
         )
 
     return [
@@ -506,7 +512,7 @@ def _pool_routes(ctx: SharpitContext) -> list[BaseRoute]:
     api = settings.api_path[len(settings.path) :]
 
     def connection_pools(_request: Request) -> Response:
-        return json_response(pools.pools_report(ctx))
+        return json_response(pools.pools_report(ctx), keep=HANDLES["get_database_connection_pools"])
 
     def connection_pool_sizing(_request: Request) -> Response:
         return json_response(insights_service(ctx).pool_sizing())
@@ -548,11 +554,11 @@ def _vulnerability_routes(ctx: SharpitContext) -> list[BaseRoute]:
         return tools.vulnerability_service(ctx)
 
     def vulnerabilities(_request: Request) -> Response:
-        return json_response(vulnerability_service().report())
+        return json_response(vulnerability_service().report(), keep=HANDLES["get_vulnerabilities_report"])
 
     def vulnerabilities_scan(_request: Request) -> Response:
         try:
-            return json_response(vulnerability_service().scan())
+            return json_response(vulnerability_service().scan(), keep=HANDLES["vulnerabilities_scan"])
         except ActionBusy as exc:
             return json_response(exc.body(), 409)
 
@@ -644,7 +650,7 @@ def _dismissed_routes(ctx: SharpitContext) -> list[BaseRoute]:
     api = settings.api_path[len(settings.path) :]
 
     def dismissed_rules(_request: Request) -> Response:
-        return json_response({"dismissed": tools.dismissal_store(ctx).list()})
+        return json_response({"dismissed": tools.dismissal_store(ctx).list()}, keep=HANDLES["dismissed_rules"])
 
     def dismissed_rule(request: Request) -> Response:
         store = tools.dismissal_store(ctx)
@@ -653,7 +659,7 @@ def _dismissed_routes(ctx: SharpitContext) -> list[BaseRoute]:
             ids = store.add(rule) if request.method == "POST" else store.remove(rule)
         except AdvisorViolationError as exc:  # BootUI AdvisorViolationExceptionHandler
             return error(exc.status, exc.message)
-        return json_response({"dismissed": ids})
+        return json_response({"dismissed": ids}, keep=HANDLES["dismissed_rules"])
 
     return [
         Route(f"{api}/dismissed-rules", dismissed_rules, methods=["GET"]),
@@ -732,7 +738,7 @@ def _cli_routes(ctx: SharpitContext) -> list[BaseRoute]:
         args: object = _json_or_none(raw) if raw.strip() else {}  # invalid JSON -> "Tool arguments must be an object"
         call = tools.CallContext(ctx, request.scope, tools.BoundHostLoopProvider(asyncio.get_running_loop()))
         status, body = await run_in_threadpool(tools.cli_invoke, call, request.path_params["tool"], args)
-        return json_response(body, status, LOGGER_FIELD.get(request.path_params["tool"], NOTHING))
+        return json_response(body, status, HANDLES.get(request.path_params["tool"], NOTHING))
 
     return [
         Route(f"{api}/cli", cli, methods=["GET"]),
