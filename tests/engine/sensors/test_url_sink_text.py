@@ -20,6 +20,7 @@ from sharpit.engine.sensors.sinks.url import (
     normalize_path,
     redact_span,
     send_match_text,
+    unmatched_send,
     url_match_text,
 )
 from sharpit.engine.sensors.sinks.values import MAX_SPANS
@@ -851,3 +852,21 @@ def test_an_ordinary_label_shaped_like_a_key_id_is_hidden() -> None:
     # the cost of reading a lower-case host in capitals: 20 letters and digits that start with "asia" or "akia"
     url = Url.from_parts("https://asiapacificregion001.example", "/alice", "")
     assert url.target(_spans(url.text, ("alice", 0)), ("q",)) == "https://******/{q}"
+
+
+@pytest.mark.parametrize(
+    ("data", "reason"),
+    [
+        (b"GET other HTTP/1.1\r\n", "unread"),
+        (b"GET /owners HTTP/1.1\r\n", "unread"),  # asked only when the origin of the connection was not read
+        (b"GET /" + b"a" * 8192 + b" HTTP/1.1\r\n", "urlsCut"),
+        (b"POST /owners", None),
+        (b"x" * 9000, None),
+        (b"hello world " * 900, None),
+        (b'{"name": "Davis"}\r\n', None),
+        (memoryview(b"GET /owners HTTP/1.1\r\n"), None),
+        ([b"GET /owners HTTP/1.1\r\n"], None),
+    ],
+)
+def test_only_a_request_line_that_was_not_compared_is_a_gap(data: object, reason: str | None) -> None:
+    assert unmatched_send(data) == reason
