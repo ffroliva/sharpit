@@ -91,6 +91,12 @@ export const oracleColumns = {
   ],
 } satisfies Record<string, Column[]>;
 
+function textValue(raw: unknown): string {
+  if (typeof raw === 'string') return raw;
+  if (typeof raw === 'number' || typeof raw === 'bigint') return String(raw);
+  return JSON.stringify(raw) ?? UNKNOWN;
+}
+
 /** What a cell shows; unknown is a dash, never a zero. */
 export function display(row: Row, column: Column): string {
   const raw = row[column.key];
@@ -103,22 +109,35 @@ export function display(row: Row, column: Column): string {
   }
   if (raw === null || raw === undefined || raw === '') return column.empty ?? UNKNOWN;
   if (typeof raw === 'boolean') return raw ? 'Yes' : 'No';
-  return column.key === 'scope' ? scopeOf(raw) : String(raw);
+  return column.key === 'scope' ? scopeOf(raw) : textValue(raw);
+}
+
+type SortValue = bigint | number | string;
+
+function sortValue(row: Row, column: Column): SortValue | null {
+  const raw = row[column.key];
+  if (column.type === 'counter') return exactInteger(raw);
+  if (column.type === 'text') {
+    return raw === null || raw === undefined || raw === '' ? null : display(row, column);
+  }
+  return typeof raw === 'number' ? raw : null;
+}
+
+function compareSortValues(a: SortValue, b: SortValue): number {
+  if (typeof a === 'string' || typeof b === 'string') return String(a).localeCompare(String(b));
+  if (a < b) return -1;
+  return a > b ? 1 : 0;
+}
+
+function compareRows(a: SortValue | null, b: SortValue | null, descending: boolean): number {
+  if (a === null && b === null) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  const order = compareSortValues(a, b);
+  return descending ? -order : order;
 }
 
 /** `rows` sorted by `column`; an unknown value comes last in both directions. */
 export function sorted(rows: readonly Row[], column: Column, descending: boolean): Row[] {
-  const known = (row: Row): bigint | number | string | null => {
-    const raw = row[column.key];
-    if (column.type === 'counter') return exactInteger(raw);
-    if (column.type === 'text') return raw === null || raw === undefined || raw === '' ? null : display(row, column);
-    return typeof raw === 'number' ? raw : null;
-  };
-  return [...rows].sort((left, right) => {
-    const a = known(left);
-    const b = known(right);
-    if (a === null || b === null) return a === b ? 0 : a === null ? 1 : -1;
-    const order = typeof a === 'string' || typeof b === 'string' ? String(a).localeCompare(String(b)) : a < b ? -1 : a > b ? 1 : 0;
-    return descending ? -order : order;
-  });
+  return [...rows].sort((left, right) => compareRows(sortValue(left, column), sortValue(right, column), descending));
 }

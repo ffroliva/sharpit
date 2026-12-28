@@ -19,7 +19,7 @@ export function parse(hash: string): Route {
     panel: panel === 'vulnerabilities' ? 'dependencies' : panel,
     q: params.get('q') ?? '',
   };
-  if (req && req.trim()) parsed.request = req;
+  if (req?.trim()) parsed.request = req;
   return parsed;
 }
 

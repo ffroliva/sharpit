@@ -26,11 +26,16 @@ export interface SamplingBanner {
   summary: string;
 }
 
+function samplingState(above: boolean | null | undefined): SamplingBanner['state'] {
+  if (above === true) return 'active';
+  if (above === false) return 'quiet';
+  return 'unknown';
+}
+
 /** The Live Activity sampling line, or `null` when sampling is off. What is missing reads "unknown", never `0`. */
 export function samplingBanner(sampling: ActivitySampling | null | undefined): SamplingBanner | null {
   if (sampling === null) return null;
-  const above = sampling?.aboveThreshold;
-  const state = above === true ? 'active' : above === false ? 'quiet' : 'unknown';
+  const state = samplingState(sampling?.aboveThreshold);
   const selected = validCount(sampling?.sampledRequests);
   const notSelected = validCount(sampling?.unsampledRequests);
   const threshold = validCount(sampling?.thresholdPerSecond);
