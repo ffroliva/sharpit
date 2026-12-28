@@ -173,14 +173,14 @@ def start(side_effects: object, insights: object) -> Reason | None:
 
 
 def _sound(part: Evidence) -> bool:
-    sites: Any = part.call_sites
-    gaps: Any = part.gaps
+    """Whether every field has the type and range ``read`` gives it."""
     counters = [getattr(part, name) for name in _COUNTERS]
+    if type(part.gaps) is not tuple or type(part.call_sites) is not tuple:
+        return False
+    sites: tuple[Any, ...] = part.call_sites
     return (
         all(type(counter) is int and counter >= 0 for counter in counters)
-        and type(gaps) is tuple
-        and all(gap in _PRECEDENCE for gap in gaps)
-        and type(sites) is tuple
+        and all(gap in _PRECEDENCE for gap in part.gaps)
         and all(type(site) is str and CALL_SITE.fullmatch(site) for site in sites)
     )
 
