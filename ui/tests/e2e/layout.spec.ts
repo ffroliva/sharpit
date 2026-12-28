@@ -44,8 +44,7 @@ for (const scheme of ['light', 'dark'] as const) {
       await page.setViewportSize({ width: 390, height: 800 });
       for (const id of ['loggers', 'beans', 'http-exchanges']) {
         await openPanel(page, id);
-        // the route ranking is sized by its content and scrolls: the next test holds it
-        const widths = await page.locator('main table:not([aria-label="Ranked HTTP routes"]) thead th').evaluateAll((items) => items.map((item) => item.getBoundingClientRect().width));
+        const widths = await page.locator('main table thead th').evaluateAll((items) => items.map((item) => item.getBoundingClientRect().width));
         expect(widths.length).toBeGreaterThan(0);
         expect(widths.every((width) => width > 48), `${id}: ${widths.join(', ')}`).toBeTruthy();
       }
