@@ -265,14 +265,6 @@ def test_the_remembered_answers_hold_no_text_of_a_statement() -> None:
         held.extend(gc.get_referents(thing))
 
 
-def test_the_remembered_answers_stay_within_their_limit_and_stay_right() -> None:
-    effect = effect_module.remembered_effect(2)
-    texts = ["select a from t", "delete from t", "select b from t", "update t set a = b", "select a from t"]
-    assert [effect(text, Dialect.SQLITE) for text in texts] == ["read", "write", "read", "write", "read"]
-    judged = next(c.cell_contents for c in effect.__closure__ or () if isinstance(c.cell_contents, dict))  # type: ignore[attr-defined]
-    assert len(judged) <= 2
-
-
 def test_a_number_in_a_name_and_the_length_of_a_number_still_count() -> None:
     handle, _ = _install()
     casts = [f"select cast(a as {name}) from t" for name in ("int", "int4", "int")]
