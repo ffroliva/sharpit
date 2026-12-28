@@ -227,10 +227,14 @@ class SinkMatcher:
 
     def missed(self, request: RequestInfo | None, reason: str) -> None:
         """Count a text of ``request`` that was not compared, or only in part, when the request holds a value."""
-        if not self.enabled or request is None or request.context_id != self.context_id or _INTERNAL_GET():
-            return
-        if self._values.holds(request):
+        if self.holds(request):
             self.gaps[reason] += 1
+
+    def holds(self, request: RequestInfo | None) -> bool:
+        """Whether ``request`` is one of this application and holds a value to compare."""
+        if not self.enabled or request is None or request.context_id != self.context_id or _INTERNAL_GET():
+            return False
+        return self._values.holds(request)
 
     def skipped(self, request: RequestInfo) -> None:
         """Count ``request`` once: it is not sampled, and a text of it was not checked (BootUI

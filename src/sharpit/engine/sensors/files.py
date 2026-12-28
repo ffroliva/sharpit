@@ -180,7 +180,8 @@ def _is_import(path: str) -> bool:
     """Whether the interpreter reads ``path`` to import a module: the first frame above sharpit's own is its loader."""
     if not path.endswith((".py", ".pyc")):
         return False  # without a look at the stack, which costs more than the comparison
-    depth, module_at = 1, sys._getframemodulename  # pyright: ignore[reportPrivateUsage]  # makes no frame object
+    # 3: above ``_row_miss`` and its caller, for each look raises an audit event. It makes no frame object
+    depth, module_at = 3, sys._getframemodulename  # pyright: ignore[reportPrivateUsage]
     while (module := module_at(depth) or "").startswith("sharpit."):
         depth += 1
     return module.startswith("_frozen_importlib")
@@ -349,8 +350,9 @@ class FilesSensor:
     def _row_miss(self, kind: str, text: str, found: tuple[str, str, int] | None) -> Sequence[Mapping[str, object]]:
         req, matcher = _REQUEST_GET(), self._matcher
         skipped = found is None or self._is_skipped(_slashes(text))
-        imported = skipped and req is not None and matcher is not None and matcher.enabled and _is_import(text)
-        if not imported and (rows := self._compared(kind, text, req)) is not None:
+        held = not skipped or (matcher is not None and matcher.holds(req))
+        imported = skipped and held and _is_import(text)
+        if held and not imported and (rows := self._compared(kind, text, req)) is not None:
             return rows
         if skipped:
             if not imported:  # what was not compared is not remembered: it can hold a value

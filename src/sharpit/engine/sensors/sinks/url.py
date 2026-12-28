@@ -24,7 +24,6 @@ MAX_FIRST_LINE = 8192
 
 _UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _METHOD_RE = re.compile(rb"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
-_LINE_START = re.compile(rb"[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,32} ")  # bounded: a body chunk is told apart at its start
 _LONG_LINE = re.compile(rb"[A-Z]{3,20} (?:/|https?://)")
 _COMMON_METHODS = frozenset((b"GET", b"POST", b"PUT", b"DELETE", b"PATCH", b"HEAD", b"OPTIONS"))
 _MATRIX_SEP = re.compile(r"([&;])")
@@ -477,7 +476,9 @@ def _parse_send_line(  # NOSONAR - per-event path under the URL sink budgets; a 
     """Validate and decode the request target from ``http.client.send`` within 8 KiB, never touching bodies."""
     if type(data) is not bytes and type(data) is not bytearray:
         return None
-    crlf = data.find(b"\r\n", 0, MAX_FIRST_LINE)
+    crlf = data.find(b"\n", 0, MAX_FIRST_LINE) - 1  # one byte is found many times faster than two in a body
+    if crlf > 0 and data[crlf] != 13:
+        crlf = data.find(b"\r\n", 0, MAX_FIRST_LINE) if _LONG_LINE.match(data) else -1
     if (
         crlf < 12
         or not (48 <= data[crlf - 1] <= 57)  # NOSONAR - type() checked; isinstance takes subclasses, cast() is a call
@@ -560,11 +561,11 @@ def send_match_text(conn: object, data: object) -> str | None:
 
 def unmatched_send(data: object) -> str | None:
     """Why a request line that ``send_match_text`` gave no text for was not compared; None for data that is none."""
-    if not isinstance(data, (bytes, bytearray)) or _LINE_START.match(data) is None:
+    if _parse_send_line(data) is not None:
+        return "unread"
+    if not isinstance(data, (bytes, bytearray)) or len(data) < MAX_FIRST_LINE or not _LONG_LINE.match(data):
         return None
-    if data.find(b"\r\n", 0, MAX_FIRST_LINE) >= 0:
-        return None if _parse_send_line(data) is None else "unread"
-    return "urlsCut" if len(data) >= MAX_FIRST_LINE and _LONG_LINE.match(data) else None
+    return "urlsCut" if data.find(b"\r\n", 0, MAX_FIRST_LINE) < 0 else None
 
 
 def _render_matrix_part_raw(

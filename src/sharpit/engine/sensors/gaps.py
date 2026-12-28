@@ -18,10 +18,7 @@ _BESIDE = "driver used beside SQLAlchemy", "statements sent through it are not r
 REASONS: Mapping[str, tuple[str, str]] = {
     "valuesTooLong": ("values longer than 256 characters were not held", "send shorter ones"),
     "valuesOverCount": ("values past 32 in a request were not held", "send fewer"),
-    "credentialsNotCompared": (
-        "credential values were too long or too many to be compared",
-        "send fewer, shorter ones",
-    ),
+    "credentialsNotCompared": ("credential values were too long or too many to compare", "send fewer, shorter ones"),
     "tableFull": ("requests held nothing: 128 requests held values already", "run fewer at once"),
     "stopped": ("requests reached their matching budget: later sinks were not checked", "do less in one request"),
     "partial": ("texts were checked in their first 16 KB only", "use shorter ones"),

@@ -211,7 +211,7 @@ def test_a_module_the_interpreter_imports_is_left_out_and_spends_no_check() -> N
         assert list(loader["get_data"](sensor.record, "open", (path, "rb", 0))) == []
     finally:
         REQUEST.reset(token)
-    assert sensor_values(sensor).held() == 0
+    assert sensor_values(sensor).status()["checks"] == 0
     assert len(run(sensor, "open", "/work/app/python/x.py", "r", 0)) > 1
 
 

@@ -860,6 +860,10 @@ def test_an_ordinary_label_shaped_like_a_key_id_is_hidden() -> None:
         (b"GET other HTTP/1.1\r\n", "unread"),
         (b"GET /owners HTTP/1.1\r\n", "unread"),  # asked only when the origin of the connection was not read
         (b"GET /" + b"a" * 8192 + b" HTTP/1.1\r\n", "urlsCut"),
+        (b"GET /" + b"a" * 9000 + b"\n", "urlsCut"),
+        (b"GET /a\nb HTTP/1.1\r\n", "unread"),
+        (b"hello\nworld " * 900, None),
+        (b"\r\n" + b"y" * 9000, None),
         (b"POST /owners", None),
         (b"x" * 9000, None),
         (b"hello world " * 900, None),
