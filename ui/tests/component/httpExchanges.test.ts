@@ -182,6 +182,52 @@ it('keeps the route exchanges drawer open when clicking inside the drawer panel'
   expect(h.target.querySelector('dialog[open]')).not.toBeNull();
 });
 
+it('traps Tab and Shift+Tab inside the route exchanges drawer, recovers from body, and ignores Tab when closed', async () => {
+  mountRankedRoutes();
+  await until(() => expect(h.target.querySelector('[aria-label="Show the retained exchanges of GET /owners"]')).not.toBeNull());
+  const rectsSpy = vi
+    .spyOn(HTMLElement.prototype, 'getClientRects')
+    .mockImplementation(() => [new DOMRect(0, 0, 48, 24)] as unknown as DOMRectList);
+  try {
+    const beforeOpen = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    document.body.dispatchEvent(beforeOpen);
+    expect(beforeOpen.defaultPrevented).toBe(false);
+
+    h.target.querySelector<HTMLButtonElement>('[aria-label="Show the retained exchanges of GET /owners"]')!.click();
+    await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('GET /owners'));
+    const drawer = h.target.querySelector<HTMLDialogElement>('dialog[open]')!;
+    const closeBtn = drawer.querySelector<HTMLButtonElement>('[aria-label="Close route exchanges"]')!;
+    const filterInput = drawer.querySelector<HTMLInputElement>('input[type="search"]')!;
+
+    filterInput.focus();
+    const wrapForward = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    filterInput.dispatchEvent(wrapForward);
+    expect(wrapForward.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(closeBtn);
+
+    const wrapBackward = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true });
+    closeBtn.dispatchEvent(wrapBackward);
+    expect(wrapBackward.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(filterInput);
+
+    (document.activeElement as HTMLElement).blur();
+    expect(document.activeElement).toBe(document.body);
+    const fromBody = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    document.body.dispatchEvent(fromBody);
+    expect(fromBody.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(closeBtn);
+
+    closeBtn.click();
+    await until(() => expect(h.target.querySelector('dialog[open]')).toBeNull());
+    (document.activeElement as HTMLElement).blur();
+    const afterClose = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    document.body.dispatchEvent(afterClose);
+    expect(afterClose.defaultPrevented).toBe(false);
+  } finally {
+    rectsSpy.mockRestore();
+  }
+});
+
 it('refreshes route rankings after stream ticks and every 30 seconds', async () => {
   vi.useFakeTimers();
   let requests = 1;

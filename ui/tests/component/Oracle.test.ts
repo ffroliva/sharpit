@@ -386,6 +386,31 @@ describe('an incomplete report', () => {
     expect(squeeze(source())).toContain('Unreadable');
     expect(source().querySelector('dl, table, [role="tab"], .ok')).toBeNull();
   });
+
+  test('two incomplete sources of one masked name keep separate numbered reasons', async () => {
+    const partial = structuredClone(answers.partial);
+    const twin = structuredClone(partial.dataSources[0]!);
+    twin.name = 'password=******';
+    partial.dataSources = [twin, structuredClone(twin)];
+    await open(partial);
+    const items = [...h.target.querySelectorAll('.reasons li')].map(squeeze);
+    const sessions = twin.sections.find((s) => s.id === 'sessions')!;
+    expect(items).toContain(`password=****** (1) / Sessions: ${sessions.reason}`);
+    expect(items).toContain(`password=****** (2) / Sessions: ${sessions.reason}`);
+    expect(items.filter((item) => item.startsWith('password=****** / '))).toEqual([]);
+  });
+
+  test('two unreadable sources of one masked name keep separate numbered messages', async () => {
+    const failed = structuredClone(answers.error);
+    const twin = structuredClone(failed.dataSources[0]!);
+    twin.name = 'password=******';
+    failed.dataSources = [twin, structuredClone(twin)];
+    await open(failed);
+    const items = [...h.target.querySelectorAll('.reasons li')].map(squeeze);
+    expect(items).toContain(`password=****** (1): ${twin.message}`);
+    expect(items).toContain(`password=****** (2): ${twin.message}`);
+    expect(items.filter((item) => item.startsWith('password=******: '))).toEqual([]);
+  });
 });
 
 describe('tables and tabs', () => {

@@ -1,5 +1,6 @@
 // BootUI 2.8.0 Oracle.vue: what the statuses of a report mean. Nothing here turns "not read" into a good word.
 import { formatCounter, formatMicros, UNKNOWN } from './exact';
+import { sourceLabels } from './format';
 import type { Row } from './oracleColumns';
 
 export interface Section {
@@ -71,14 +72,17 @@ export function onlyRowLimits(report: Report): boolean {
 }
 
 /** Every reason why the report is incomplete, each once. */
-export function incompleteReasons(report: Report): string[] {
-  const reasons = report.dataSources.flatMap((source) => [
-    source.message && `${source.name}: ${source.message}`,
-    ...source.sections.flatMap((part) => [
-      part.reason && `${source.name} / ${part.title}: ${part.reason}`,
-      part.truncated && `${source.name} / ${part.title}: ${rowLimitMessage(part)}`,
-    ]),
-  ]);
+export function incompleteReasons(report: Report, labels = sourceLabels(report.dataSources)): string[] {
+  const reasons = report.dataSources.flatMap((source, index) => {
+    const label = labels[index] ?? source.name;
+    return [
+      source.message && `${label}: ${source.message}`,
+      ...source.sections.flatMap((part) => [
+        part.reason && `${label} / ${part.title}: ${part.reason}`,
+        part.truncated && `${label} / ${part.title}: ${rowLimitMessage(part)}`,
+      ]),
+    ];
+  });
   return [...new Set([report.message, ...reasons, ...report.limitations].filter((reason) => !!reason))] as string[];
 }
 

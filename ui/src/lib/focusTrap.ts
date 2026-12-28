@@ -4,6 +4,11 @@
  */
 export function trapTab(root: HTMLElement, event: KeyboardEvent): void {
   if (event.key !== 'Tab') return;
+  const inOtherDialog = (node: EventTarget | null) => {
+    const dialog = node instanceof Element ? node.closest('dialog') : null;
+    return dialog !== null && dialog !== root;
+  };
+  if (inOtherDialog(event.target) || inOtherDialog(document.activeElement)) return;
   // Native controls can still have a negative tabindex, and hidden descendants may remain mounted.
   const tabbable = [...root.querySelectorAll('a[href], button, input, select, textarea, [tabindex]')].filter(
     (element): element is HTMLElement =>

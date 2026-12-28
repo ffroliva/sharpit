@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { flushSync, mount, unmount } from 'svelte';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import Palette from '../../src/components/Palette.svelte';
 import Activity from '../../src/views/Activity.svelte';
 import { FakeEventSource, harness, json, until } from './support';
@@ -393,5 +393,52 @@ it('leaves the request profile drawer open when Escape closes a palette opened o
     paletteTarget.remove();
     HTMLDialogElement.prototype.showModal = origShowModal;
     HTMLDialogElement.prototype.close = origClose;
+  }
+});
+
+it('recovers Tab and Shift+Tab from document.body while open, and ignores Tab once closed', async () => {
+  const second = { ...entry, id: 'r2', summary: 'GET /pets', path: '/pets' };
+  h.route((url) => {
+    if (url.startsWith('api/activity/request/r1')) return json(200, profile);
+    return isFeed(url) ? json(200, report([entry, second])) : undefined;
+  });
+  const rectsSpy = vi
+    .spyOn(HTMLElement.prototype, 'getClientRects')
+    .mockImplementation(() => [new DOMRect(0, 0, 48, 24)] as unknown as DOMRectList);
+  try {
+    h.mount(Activity);
+    await until(() => expect(h.text()).toContain('GET /pets'));
+
+    const beforeOpen = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    document.body.dispatchEvent(beforeOpen);
+    expect(beforeOpen.defaultPrevented).toBe(false);
+
+    [...h.target.querySelectorAll<HTMLButtonElement>('button.link')].find((b) => b.textContent?.includes('GET /owners'))!.click();
+    await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('7 executions'));
+    const dialog = h.target.querySelector<HTMLDialogElement>('dialog[open]')!;
+    const next = dialog.querySelector<HTMLButtonElement>('button[aria-label="Next profileable entry"]')!;
+    const closeBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Close')!;
+
+    (document.activeElement as HTMLElement).blur();
+    expect(document.activeElement).toBe(document.body);
+    const forward = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    document.body.dispatchEvent(forward);
+    expect(forward.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(next);
+
+    (document.activeElement as HTMLElement).blur();
+    const backward = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true });
+    document.body.dispatchEvent(backward);
+    expect(backward.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(closeBtn);
+
+    closeBtn.click();
+    await until(() => expect(h.target.querySelector('dialog[open]')).toBeNull());
+    (document.activeElement as HTMLElement).blur();
+    const afterClose = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    document.body.dispatchEvent(afterClose);
+    expect(afterClose.defaultPrevented).toBe(false);
+  } finally {
+    rectsSpy.mockRestore();
   }
 });

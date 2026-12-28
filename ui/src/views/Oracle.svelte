@@ -85,7 +85,7 @@
         {#if incomplete}
           <div class="reasons">
             <strong class={statusClass(report.status)}>{report.status === 'ERROR' ? 'Read failed.' : 'Incomplete read.'}</strong>
-            <ul class="sm">{#each incompleteReasons(report) as reason}<li>{reason}</li>{/each}</ul>
+            <ul class="sm">{#each incompleteReasons(report, labels) as reason}<li>{reason}</li>{/each}</ul>
           </div>
         {:else if !limited && report.limitations.length}
           <details class="reasons">

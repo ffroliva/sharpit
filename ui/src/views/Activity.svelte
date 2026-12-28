@@ -54,9 +54,11 @@
     if (event.key === 'Escape') {
       event.preventDefault();
       close();
-    } else if (event.key === 'Tab' && drawer) {
-      trapTab(drawer, event);
     }
+  }
+
+  function onWindowKeydown(event: KeyboardEvent) {
+    if (event.key === 'Tab' && drawer) trapTab(drawer, event);
   }
 
   async function loadProfileById(id: string, openerEl?: HTMLElement | null) {
@@ -129,6 +131,8 @@
   const lookupId = $derived(isRequestIdCandidate(query) ? query.trim() : null);
   const sampleState = $derived(requestSamplingState(profile));
 </script>
+
+<svelte:window onkeydown={profileId !== null ? onWindowKeydown : undefined} />
 
 <PanelShell title="Live Activity" loading={report.loading} error={report.error} onretry={report.reload} count={report.data ? `${report.data.entries.length} entries` : null}>
   {#snippet controls()}
