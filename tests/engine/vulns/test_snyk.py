@@ -585,7 +585,8 @@ def test_severity_and_score(
     attributes: dict[str, Any], expected: tuple[object, ...], serve: Serve, scan: SnykScan
 ) -> None:
     found = only(scan(serve(Snyk(lib=[answer(issue(**attributes))]))))
-    assert (found.get("severity"), found.get("score"), found.get("cvssVersion")) == expected
+    shown = (found.get("severity"), found.get("score"), found.get("cvssVersion"))
+    assert shown == expected
 
 
 @pytest.mark.parametrize(

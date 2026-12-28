@@ -257,7 +257,8 @@ def test_a_child_process_is_read_or_the_run_says_it_is_not(
     body = f"import os, subprocess, sys\n{CHILD}\ndef test_b(): os.write(1, VALUE.encode())  # as C code writes\n"
     result, findings = _run(pytester, body, f"--capture={capture}", *workers, own_process=True)
     said = [line for line in _limits(pytester, result) if "child processes" in line]
-    assert (len(findings), len(said)) == ((2, 0) if capture == "fd" else (0, 1))
+    assert len(findings) == (2 if capture == "fd" else 0)
+    assert len(said) == (0 if capture == "fd" else 1)
 
 
 def test_plugin_options_repr_hides_declared_secrets(pytester: pytest.Pytester) -> None:
