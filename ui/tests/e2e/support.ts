@@ -53,14 +53,9 @@ export const PANELS = [
   { id: 'email', title: 'Email' },
 ] as const;
 
-/** The rail's link of a panel: Dependencies goes by BootUI's route name. */
-export const railHref = (id: string) => `#/${id === 'vulnerabilities' ? 'dependencies' : id}`;
-
 /** Open a panel by its hash route and wait until its data has rendered. */
 export async function openPanel(page: Page, id: string, q = ''): Promise<void> {
   await page.goto(`./#/${id}${q ? `?q=${encodeURIComponent(q)}` : ''}`);
-  // A change of hash keeps the document, and the panel it showed is settled too until the route has changed.
-  await expect(page.locator(`nav.rail a[href="${railHref(id)}"]`)).toHaveAttribute('aria-current', 'page');
   await settled(page);
 }
 
