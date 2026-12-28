@@ -9,7 +9,7 @@ Timestamps are epoch nanoseconds, as the contract says.
 from __future__ import annotations
 
 import re
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
@@ -30,6 +30,7 @@ MAX_SUMMARY_SERVICES = 20
 NOT_ARMED = "The tracer provider was set after sharpit started; restart the application to collect traces"
 NEVER_ATTACHED = "Trace collection was not attached; the application has not started or capture middleware is absent"
 DETACHED = "Trace collection was detached when the application shut down"
+_MAX_ANCESTORS = 32
 _PATH_KEYS = ("http.route", "url.path", "http.target", "url.full", "http.url")
 _URL_KEYS = frozenset({"url.full", "http.url"})
 _PLAIN_PATH_KEYS = frozenset({"http.route", "url.path", "http.target"})
@@ -230,6 +231,10 @@ def _no_ai_event(_span: Any) -> dict[str, str | int | bool | None]:
     return {}
 
 
+def _no_ai_operation(_span: Any) -> str | None:
+    return None
+
+
 class SpanBuffer:
     def __init__(
         self,
@@ -252,8 +257,27 @@ class SpanBuffer:
         self._spans: deque[Any] = deque(maxlen=capacity)  # bounded by spans: memory is what a span buffer costs
         self.journal: RuntimeJournal | None = None  # set with ai_event by the traces wiring when the journal records ai
         self.ai_event: Callable[[Any], dict[str, str | int | bool | None]] = _no_ai_event
+        self.ai_operation: Callable[[Any], str | None] = _no_ai_operation  # set with ai_event
+        # the spans in flight by id, while their AI events are journaled: the oldest go first, a span may never end
+        self._in_flight: OrderedDict[int, Any] = OrderedDict()
+
+    def journals_call_of(self, span: Any) -> bool:
+        """Whether the work ``span`` is in flight for is a call to a model or a vector store that the ``ai`` source
+        records: ``span`` itself, or the nearest GenAI span above it. A tool's own calls are work of their own."""
+        for _ in range(_MAX_ANCESTORS):
+            context = getattr(span, "context", None)
+            if context is None or self._in_flight.get(context.span_id) is not span:
+                return False
+            if (operation := self.ai_operation(span)) is not None:
+                return operation != "tool"
+            span = self._in_flight.get(_parent_id(span) or 0)
+        return False
 
     def on_start(self, span: Any) -> None:
+        if self.journal is not None and (started := getattr(span, "context", None)) is not None:
+            self._in_flight[started.span_id] = span
+            if len(self._in_flight) > self.capacity:
+                self._in_flight.popitem(last=False)
         found = _raw_path(span) if getattr(getattr(span, "kind", None), "name", None) == "SERVER" else None
         if found is not None and under(
             _self_relative_path(_plain_path(*found), self.root_path, self.self_path), self.self_path
@@ -263,9 +287,11 @@ class SpanBuffer:
                 self._self_trace_ids.add(context.trace_id)
 
     def add(self, span: Any) -> None:
+        context = getattr(span, "context", None)
+        if context is not None:
+            self._in_flight.pop(context.span_id, None)
         if INTERNAL.get() or SSE_TASK.get():
             return
-        context = getattr(span, "context", None)
         if context is None:
             self._spans.append(span)
             return

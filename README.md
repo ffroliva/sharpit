@@ -76,7 +76,7 @@ or `SHARPIT_ENABLED=ON`. A plain `uvicorn app:app`, or `uvicorn.run(..., reload=
 
 ![sharpit overview](https://raw.githubusercontent.com/ffroliva/sharpit/main/ui/tests/e2e/screenshots/overview-light.png)
 
-**What you get:** 44 panels. Change a logger's level while the app runs, spot N+1 queries per route, and scan your
+**What you get:** 45 panels. Change a logger's level while the app runs, spot N+1 queries per route, and scan your
 installed packages for known vulnerabilities when you ask for it. Every panel in light and dark:
 [screenshot catalog](https://github.com/ffroliva/sharpit/blob/main/docs/screenshots.md).
 
@@ -126,7 +126,7 @@ See the [Safety model](https://ffroliva.github.io/sharpit/safety/) and the
 | Configuration | Every setting and the source it came from (pydantic-settings), with secrets masked |
 | Routes | Every route with its handler and dependency providers; the REST API advisor |
 | SQL | Every statement from SQLAlchemy (sync and async) or raw `sqlite3`, with the request that ran it; N+1 candidates per route and the slowest statement |
-| Databases | PostgreSQL and MySQL panels read on request, Alembic migrations, SQLAlchemy models |
+| Databases | PostgreSQL, MySQL and Oracle panels read on request, Alembic migrations, SQLAlchemy models |
 | Requests and errors | HTTP exchanges, unhandled exceptions and swallowed exceptions; Live Activity over the bounded runtime journal |
 | Runtime | Health checks, connection pools, transaction-aware request insights, and loggers whose level you can change while the app runs |
 | Security | The security advisor, per-route authentication schemes, an HTTP security header and CORS probe, OSV/EPSS vulnerability assessment, and opt-in request-value security-sink checks for commands, file paths, SQL and observed outbound URLs (see [Security](#security)) |
@@ -345,10 +345,10 @@ sharpit ports BootUI feature by feature: 0.6.0 targets BootUI 2.3.0, 0.7.0 targe
 
 | | sharpit 0.5.0 | sharpit 0.6.0 | sharpit 0.7.0 | sharpit 0.8.0 | sharpit 0.9.0 | sharpit 0.10.0 | sharpit 0.11.0 | sharpit 0.12.0 | sharpit 0.13.0 (unreleased) | BootUI 2.3.0 | BootUI 2.4.0 | BootUI 2.5.0 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| MCP/CLI tools | 54 | 71 | 71 | 73 | 73 | 74 | 74 | 74 | 72 | 116 | 116 | 116 |
+| MCP/CLI tools | 54 | 71 | 71 | 73 | 73 | 74 | 74 | 74 | 74 | 116 | 116 | 116 |
 | Tools under BootUI's exact names | 45 | 62 | 62 | 64 | 64 | 65 | 65 | 65 | 62 | - | - | - |
-| Panels | 31 | 48 (46 listed in the console) | 48 (46 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 46 (44 listed in the console) | 65 (Spring) | 65 (Spring) | 65 (Spring) |
-| Runtime insight kinds that evaluate | none | 8 of 28 registered | 10 of 28 registered | 11 of 29 registered | 11 of 29 registered | 11 of 29 registered | 12 of 29 registered | 12 of 29 registered | 15 of 31 registered | 28 | 28 | 29 |
+| Panels | 31 | 48 (46 listed in the console) | 48 (46 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 47 (45 listed in the console) | 65 (Spring) | 65 (Spring) | 65 (Spring) |
+| Runtime insight kinds that evaluate | none | 8 of 28 registered | 10 of 28 registered | 11 of 29 registered | 11 of 29 registered | 11 of 29 registered | 12 of 29 registered | 12 of 29 registered | 23 of 31 registered | 28 | 28 | 29 |
 | Applicable BootUI GET fixture cases served | not measured | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 41 across 38 routes (5 shape-identical, 36 partial) | 42 across 39 routes (5 shape-identical, 37 partial) | 42 across 39 routes (5 shape-identical, 37 partial) | 41 across 38 routes (5 shape-identical, 36 partial) | 65 | not captured | 56 |
 
 The sharpit 0.13.0 column is not released yet and describes the current code.
@@ -379,8 +379,8 @@ security headers your responses actually carry, and the vulnerability scan check
 **Which frameworks are supported?** The console runs in FastAPI and Starlette apps. The pytest gates also run against
 Flask apps. Django is not supported.
 
-**Which databases does it trace?** SQLAlchemy 2.0 (sync and async engines) and raw `sqlite3`. PostgreSQL and MySQL
-engines get their own panels. See [SQL sources](https://ffroliva.github.io/sharpit/sql-sources/).
+**Which databases does it trace?** SQLAlchemy 2.0 (sync and async engines) and raw `sqlite3`. PostgreSQL, MySQL
+and Oracle engines get their own panels. See [SQL sources](https://ffroliva.github.io/sharpit/sql-sources/).
 
 **Does it work with AI coding agents?** Yes. The MCP endpoint at `/sharpit/api/mcp` is off until
 `SHARPIT_MCP_ENABLED=ON`; the `sharpit` CLI works from any agent that can run a shell command.

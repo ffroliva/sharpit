@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict, deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import FrameType
 from typing import Any, NamedTuple, cast
@@ -26,7 +26,7 @@ from sharpit.engine.capture.sqlscan import Normalized, normalize, normalize_sql
 from sharpit.engine.capture.streams import ChangeStream
 from sharpit.engine.capture.tiered import TieredBuffer
 from sharpit.engine.masking import MASK, Masker
-from sharpit.engine.sqltext import Dialect, Shape
+from sharpit.engine.sqltext import Dialect, Effect, Shape, remembered_effect
 
 __all__ = ["Normalized", "mask_error", "normalize", "normalize_sql"]
 
@@ -143,11 +143,13 @@ def unavailable_report(reason: str) -> dict[str, Any]:
     }
 
 
-def entry_dto(row: dict[str, Any]) -> dict[str, Any]:
-    """``SqlTraceEntryDto`` from a stored row: epoch ms; sharpit's ``traceId`` is the request id, so both carry it."""
+def entry_dto(row: dict[str, Any], masker: Masker) -> dict[str, Any]:
+    """``SqlTraceEntryDto`` from a stored row: epoch ms, the thread name masked; ``traceId`` is sharpit's request id, so
+    both carry it."""
     dto = {
         **row,
         "timestamp": row["timestamp"] // 1_000_000,
+        "thread": masker.mask_name(row["thread"]),
         "requestId": row["traceId"],
         "executionId": None,
         "threadKind": None,
@@ -173,9 +175,11 @@ def known_rowcount(rowcount: int) -> int | None:
     return rowcount if 0 <= rowcount < MAX_ROWCOUNT else None
 
 
-def _statement_output(masker: Masker, max_sql_length: int, sql: str, dialect: Dialect) -> tuple[Shape, str, str]:
+def _statement_output(
+    masker: Masker, max_sql_length: int, judge: Callable[[str, Dialect], Effect], sql: str, dialect: Dialect
+) -> tuple[Shape, str, str, Effect]:
     shape = sqltext.statement_shape(masker, sql, dialect)
-    return shape, _truncate(shape.text, max_sql_length), category_of(sql)
+    return shape, _truncate(shape.text, max_sql_length), category_of(sql), judge(sql, dialect)
 
 
 @dataclass(eq=False)
@@ -216,7 +220,7 @@ class SqlTraceRecorder:
         self._masker = masker
         # the same statements repeat: per recorder, so one masker's results never reach another's
         self._statement_output = functools.lru_cache(maxsize=1024)(
-            functools.partial(_statement_output, masker, max_sql_length)
+            functools.partial(_statement_output, masker, max_sql_length, remembered_effect(1024))
         )
         self.max_entries = max_entries
         self.slow_query_threshold_millis = slow_query_threshold_millis
@@ -305,7 +309,7 @@ class SqlTraceRecorder:
         return _truncate(masked, self._max_sql_length) if masked is not None else None
 
     def record(
-        self,
+        self,  # NOSONAR - per-statement hot path; grouping parameters allocates per statement
         sql: str,
         *,
         duration_ns: int,
@@ -330,7 +334,7 @@ class SqlTraceRecorder:
         if not self.recording:
             return None
         masker = self._masker
-        shape, text, category = self._statement_output(sql, dialect)
+        shape, text, category, _ = self._statement_output(sql, dialect)
         # capture on shows the raw statement, but never one sharpit cannot read (owner, item 7)
         raw = masker.capture_parameters and dialect is not Dialect.UNSUPPORTED
         stored = _truncate(masker.mask_text(sql) or "", self._max_sql_length) if raw else text
@@ -420,6 +424,10 @@ class SqlTraceRecorder:
     def journal_text(self, sql: str, dialect: Dialect) -> str:
         """The literal-free text ``record`` returns, for the journal while the panel is paused (no row is kept)."""
         return self._statement_output(sql, dialect)[1]
+
+    def effect(self, sql: str, dialect: Dialect) -> Effect:
+        """What the statement does, judged on the raw text when its stored text was made: one look into that cache."""
+        return self._statement_output(sql, dialect)[3]
 
     def _new_max(self, millis: int, sql: str) -> None:
         """Under the lock: the slowest SELECT since the last clear, masked like the ring rows."""
@@ -535,7 +543,7 @@ class SqlTraceRecorder:
             "slowQueryThresholdMillis": self.slow_query_threshold_millis,
             "dataSources": data_sources,
             "stats": stats,
-            "entries": [entry_dto(row) for row in reversed(rows)],
+            "entries": [entry_dto(row, self._masker) for row in reversed(rows)],
             "topStatements": top,
             "warnings": warnings,
             "retention": retention,

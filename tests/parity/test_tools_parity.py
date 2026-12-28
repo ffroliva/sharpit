@@ -47,6 +47,8 @@ MATCHED_TOOLS = (
     "architecture_scan",
     "mysql_read",
     "get_mysql_report",
+    "oracle_read",
+    "get_oracle_report",
     "get_database_connection_pools",
     "get_database_connection_pool_sizing",
     "get_ai_overview",
@@ -160,8 +162,6 @@ MISSING_TOOLS = (
     "clear_code_paths_baseline",
     "pin_code_paths_baseline",
     "compare_code_paths",
-    "oracle_read",
-    "get_oracle_report",
     "get_jvm_tuning_advisor",
     "get_startup_check",
     "pentest_abort",
@@ -204,6 +204,8 @@ pytestmark = [
     pytest.mark.bootui("cli:architecture scan"),
     pytest.mark.bootui("cli:db mysql read"),
     pytest.mark.bootui("cli:db mysql report"),
+    pytest.mark.bootui("cli:db oracle read"),
+    pytest.mark.bootui("cli:db oracle report"),
     pytest.mark.bootui("cli:db pool-sizing"),
     pytest.mark.bootui("cli:db pools"),
     pytest.mark.bootui("cli:db postgres read"),
@@ -253,6 +255,7 @@ pytestmark = [
     pytest.mark.bootui("tool:get_health"),
     pytest.mark.bootui("tool:get_metrics"),
     pytest.mark.bootui("tool:get_mysql_report"),
+    pytest.mark.bootui("tool:get_oracle_report"),
     pytest.mark.bootui("tool:get_overview"),
     pytest.mark.bootui("tool:get_pentest_report"),
     pytest.mark.bootui("tool:get_postgresql_report"),
@@ -266,6 +269,7 @@ pytestmark = [
     pytest.mark.bootui("tool:get_scheduled_tasks"),
     pytest.mark.bootui("tool:get_transactions"),
     pytest.mark.bootui("tool:mysql_read"),
+    pytest.mark.bootui("tool:oracle_read"),
     pytest.mark.bootui("tool:pause_sql_trace_recording"),
     pytest.mark.bootui("tool:pause_transaction_recording"),
     pytest.mark.bootui("tool:postgresql_read"),
@@ -381,6 +385,7 @@ DESCRIPTION_MATCHED = (
     "get_low_footprint",
     "get_mappings",
     "get_metrics",
+    "get_oracle_report",
     "get_postgresql_report",
     "pentest_scan",
     "get_profile_diff",
@@ -394,12 +399,17 @@ DESCRIPTION_ADOPTED_24: tuple[str, ...] = (
     "get_runtime_insight",
     "get_runtime_insights",
 )
-MATCHED_TOOLS_PIN = 38  # a lane that moves a tool into MATCHED_TOOLS raises this in the same commit
+MATCHED_TOOLS_PIN = 40  # a lane that moves a tool into MATCHED_TOOLS raises this in the same commit
 
 
 @pytest.mark.parametrize("name", DESCRIPTION_MATCHED)
 def test_description_equals_bootui(name: str) -> None:
     assert SHARPIT[name].description == BOOTUI[name]["description"]
+
+
+def test_the_oracle_read_differs_from_bootui_only_in_what_it_reads() -> None:
+    adapted = BOOTUI["oracle_read"]["description"].replace("JDBC datasources", "SQLAlchemy engines")
+    assert SHARPIT["oracle_read"].description == adapted
 
 
 def test_description_matched_is_complete() -> None:

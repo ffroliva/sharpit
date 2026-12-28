@@ -12,19 +12,22 @@ import secrets
 import string
 import threading
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Any
 
 import oracledb
 import pytest
 import sqlalchemy as sa
+from fastapi.testclient import TestClient
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from tests.engine.postgresql.fakes import FakeRegistry
 
+from fastapi import FastAPI
+from sharpit import install
 from sharpit.engine import sqla
 from sharpit.engine.activation import ActivationStatus
 from sharpit.engine.collectors.oracle import queries, sql_sessions
@@ -353,6 +356,109 @@ def test_a_connection_to_the_root_container_reports_each_metric_once(app: App) -
     assert sorted(set(ids)) == sorted(ids)
 
 
+# --- the panel in an application --------------------------------------------------------------------------------------
+
+UNPUBLISHED = ("sqlFullText", "otherXml", "fileName", "hostName")  # OracleReportContract: what no answer may hold
+
+
+@contextmanager
+def _served(engine: Any, **options: Any) -> Iterator[tuple[TestClient, Any]]:
+    """A FastAPI application that reads its orders and has sharpit; it owns ``engine`` and its event loop."""
+    query = sa.text("SELECT id FROM orders WHERE status = 'PAID'")
+    is_async = isinstance(engine, AsyncEngine)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        yield
+        if is_async:
+            await engine.dispose()
+
+    api = FastAPI(lifespan=lifespan)
+
+    async def orders_async() -> list[int]:
+        async with engine.connect() as conn:
+            return list((await conn.execute(query)).scalars())
+
+    def orders_sync() -> list[int]:
+        with engine.connect() as conn:
+            return list(conn.execute(query).scalars())
+
+    api.get("/orders")(orders_async if is_async else orders_sync)
+    defaults: dict[str, Any] = {"enabled": "ON", "show_banner": False, "config_scan": False, "mcp_enabled": "ON"}
+    handle = install(api, engines=[engine], **defaults | options)
+    with TestClient(api, base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+        assert client.get("/orders").json() == [10]
+        yield client, handle.context
+
+
+def _mcp(client: TestClient, name: str) -> Any:
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name}}
+    return client.post("/sharpit/api/mcp", json=body).json()
+
+
+# ported: OracleHttpLiveTests.genuineOracleHasTheSameContractThroughEverySpringTransport
+def test_an_application_serves_one_read_over_http_mcp_and_the_command_line(app: App) -> None:
+    engine = app.engine("sharpit_reader", OWNER_SCHEMA)
+    borrowed: list[object] = []
+    sa.event.listen(getattr(engine, "sync_engine", engine), "checkout", lambda *args: borrowed.append(args[0]))
+    url, tools = "/sharpit/api/oracle", "/sharpit/api/cli/tools/"
+    with _served(engine) as (client, ctx):
+        borrowed.clear()
+        panel = _named(client.get("/sharpit/api/panels").json()["panels"], "id", "oracle")
+        assert panel["available"] is True
+        before = client.get(url)
+        assert before.json()["status"] == "NOT_READ"
+        assert before.json()["dataSources"] == []
+        crossed = client.post(f"{url}/read", headers={"Sec-Fetch-Site": "cross-site"})
+        assert crossed.status_code == 403
+        assert client.get(url).json() == before.json()
+        assert borrowed == []
+
+        read = client.post(f"{url}/read")
+        report = read.json()
+        answer("the read over HTTP", {key: report[key] for key in ("status", "message", "limitations", "diagnostics")})
+        assert read.status_code == 200
+        assert report["status"] in ("READ", "PARTIAL")
+        assert len(report["dataSources"]) == 1
+        assert {key: section["status"] for key, section in _sections(report["dataSources"][0]).items()} == (
+            dict.fromkeys(SECTIONS, "AVAILABLE")
+        )
+        assert len(borrowed) == 1
+        assert client.get(url).json() == report
+        assert client.post(f"{tools}get_oracle_report", json={}).json() == report
+        assert json.loads(_mcp(client, "get_oracle_report")["result"]["content"][0]["text"]) == report
+        assert "Unknown tool" in json.dumps(_mcp(client, "oracle_read"))
+        assert [name for name in UNPUBLISHED if f'"{name}"' in read.text] == []
+        assert "'PAID'" not in read.text
+        assert len(borrowed) == 1
+
+        summary = client.post(f"{tools}oracle_read", json={}).json()
+        cached = client.get(url).json()
+        assert summary["reportTool"] == "get_oracle_report"
+        assert {key: summary[key] for key in ("status", "readAt", "dataSourcesRead", "truncated")} == {
+            key: cached[key] for key in ("status", "readAt", "dataSourcesRead", "truncated")
+        }
+        assert summary["dataSourcesRead"] == 1
+        assert len(borrowed) == 2
+
+        _expose(ctx, Exposure.METADATA_ONLY, True)
+        assert client.get(url).json()["status"] == "NOT_READ"
+        assert client.get("/orders").json() == [10]
+
+
+def test_an_application_with_a_read_only_or_disabled_panel_never_asks_the_server(app: App) -> None:
+    refused: list[object] = []
+    for panel, report in (({"read_only": True}, 200), ({"enabled": False}, 403)):
+        engine = app.engine("sharpit_reader", OWNER_SCHEMA)
+        with _served(engine, panels={"oracle": panel}) as (client, _ctx):
+            sa.event.listen(getattr(engine, "sync_engine", engine), "checkout", lambda *args: refused.append(args[0]))
+            assert client.get("/sharpit/api/oracle").status_code == report
+            assert client.post("/sharpit/api/oracle/read").status_code == 403
+            assert client.post("/sharpit/api/cli/tools/get_oracle_report", json={}).status_code == report
+            assert client.post("/sharpit/api/cli/tools/oracle_read", json={}).status_code == 403
+    assert refused == []
+
+
 # --- the read-only transaction and what the application gets back -----------------------------------------------------
 
 
@@ -369,8 +475,9 @@ async def _guarded(engine: Any, function: Callable[[Any], Any], budget: float = 
 
 def test_the_server_refuses_an_insert_inside_the_read_and_takes_it_outside(app: App) -> None:
     engine = app.engine("sharpit_owner")
+    attempt = _guarded(engine, _insert_below_the_guard)
     with pytest.raises(oracledb.DatabaseError) as refused:
-        app.run(_guarded(engine, _insert_below_the_guard))
+        app.run(attempt)
     assert refused.value.args[0].code == 1456
     with app.checkout(engine) as work:
         assert work.call(_insert_below_the_guard) == 1  # rolled back with the checkout
@@ -408,9 +515,10 @@ def test_a_read_that_times_out_gives_the_same_connection_back_in_order(app: App)
         before = work.do(identity)
         driver = work.driver()
         driver.call_timeout = own
+    slow = _guarded(engine, lambda conn: conn.exec_driver_sql(SLOW).scalar(), 1.0)
     started = time.monotonic()
     with pytest.raises(DBAPIError) as ended:
-        app.run(_guarded(engine, lambda conn: conn.exec_driver_sql(SLOW).scalar(), 1.0))
+        app.run(slow)
     answer("Q9 the error of a timeout", f"{readonly.oracle_code(ended.value)} after {time.monotonic() - started:.1f} s")
     answer("Q9 SQLAlchemy invalidated the connection", ended.value.connection_invalidated)
     assert readonly.oracle_code(ended.value) == "DPY-4024"

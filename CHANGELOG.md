@@ -7,6 +7,70 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The `transaction-across-remote-call` Runtime Insights check, ported from BootUI, reports a transaction that was still
+  open when an outbound HTTP or AI call of 20 ms or more started: the line that opened it, the call, how long the
+  connection was held and, when the pool size is known, the request rate at which the route alone would use every
+  connection. The advice depends on whether the transaction wrote, and says that SQLAlchemy keeps a transaction from
+  the first statement until `commit()`, `rollback()` or `close()`, so a session dependency holds it during an awaited
+  call.
+- `route-time-breakdown` has the phases `REST client` and `AI calls`, ported from BootUI. Calls at the same time, and an
+  HTTP call inside an AI call, count once. A call whose time was not recorded stays unattributed, and a limitation says
+  how many requests had one.
+- The runtime journal records the outgoing HTTP calls of httpx, requests, urllib3, `urllib.request` and aiohttp as
+  `rest-client` events, one for each call, and the profile of a request shows them on its timeline: method, host, shape of
+  the path, status, duration, and whether the call held the event loop. A path keeps ordinary words such as `users` and
+  versions such as `v1`; every other segment reads `{…}`, because the address of a webhook is its credential. The query,
+  the user information, headers, bodies and exception texts are never kept. A call ends with the head of its response, so
+  the time to read a body is not counted. `errors-behind-2xx`, `route-latency-outliers`, `split-transaction-writes`,
+  `work-after-response`, `route-time-breakdown`, `connection-reacquisition`, `pool-demand` and the pool sizing report
+  read the events. A client that another tool has replaced is named in a log warning as not observed.
+  `SHARPIT_RUNTIME_JOURNAL_SOURCES` without `rest-client` wraps no client.
+- The `gc-inflated-latency` Runtime Insights check, ported from BootUI, compares a route's slowest requests with its
+  others: it reports a route when garbage-collection pauses of 1 ms or more completed during at least two of the slowest
+  requests, and at least twice as often as during the others. It says that a pause completed during a request, never that
+  it caused the latency. While requests are recorded, sharpit keeps one function in `gc.callbacks` to measure the pauses,
+  and it changes no setting of the collector. The pauses are the `gc` source of the runtime journal, and the `http` event
+  of a request has their number in `gcPauses`, the time they overlapped it and the oldest generation. Suspending the recording removes the function. On a
+  free-threaded Python build the pauses are not assessed, and the check says so.
+- The console shows adaptive request sampling (`SHARPIT_RUNTIME_JOURNAL_SAMPLING_ENABLED=true`). Live Activity has a line
+  with its state now (`active` above the threshold, else `quiet`) and how many requests were selected and not selected,
+  and marks the error rate and the latencies as sampled once a request was not selected. The drawer of a request that
+  was not selected says that its total SQL time and share are unknown.
+  `#/activity?request=<id>` opens a request by its id. Runtime Insights names a sampled capture window, and Side Effects
+  says how many requests were not checked in full. A number that is not known reads "unknown". With sampling off, the
+  default, the three pages look the same and send the same requests as before.
+- `GET /sharpit/api/activity` has `sampling` (null while sampling is off), `GET /sharpit/api/activity/request/{id}` has
+  `childrenSampled`, and `GET /sharpit/api/side-effects` and `GET /sharpit/api/side-effects/sensor` have
+  `requestsNotSampled`. The last two are null when the value is not known.
+- The `oracle` panel, ported from BootUI, reports what Oracle Database 19c or later knows of itself: vital signs and DB
+  time, sessions and locks, statements, wait events, tables, indexes, tablespaces and settings. It reads on request only,
+  with `POST /sharpit/api/oracle/read` or `sharpit db oracle read`, in a read-only transaction on the application's own
+  SQLAlchemy engines (python-oracledb, sync and async). `GET /sharpit/api/oracle`, `sharpit db oracle report` and the MCP
+  tool `get_oracle_report` return the last read. BootUI also serves the read over MCP; sharpit does not. No view of the
+  Diagnostics Pack or the Tuning Pack is queried, and a missing grant affects its own section only. The row limits are
+  `SHARPIT_ORACLE_MAX_*`. The console page shows the last report, and only its button starts a read; a value that could
+  not be read is shown as unknown, and a skipped or failed section names its reason and the grant that it needs.
+- The `readonly-candidate-transaction` Runtime Insights check, ported from BootUI 2.8.0 and adapted for SQLAlchemy
+  2.0, reports routes whose committed read-write ORM transactions changed no entity and issued no write. Implicit
+  rollbacks from closing a read session without committing are ignored, and so are transactions that no ORM session
+  committed. A statement counts as a read only when each part of it is known to read in its own database (PostgreSQL,
+  MySQL, MariaDB or SQLite). It is judged once, as it was sent, and the `sql` journal event keeps only the answer in the
+  new field `sqlEffect`: `read`, `write` or `unknown`. Functions that are not listed, `SELECT ... FOR UPDATE`, statements
+  over 20,000 characters and incomplete ORM sessions cannot be judged, and a route with one of them is no candidate,
+  also when it ran in a transaction that did not commit. Advice recommends omitting `session.commit()` for reads and
+  using `execution_options(postgresql_readonly=True)` on PostgreSQL only.
+- The `connection-reacquisition` Runtime Insights check, ported from BootUI 2.8.0 and adapted for SQLAlchemy 2.0,
+  reports routes whose ORM session re-acquires a connection from the same engine (excluding multi-engine
+  `Session(binds=...)` transactions via the new `maxPoolAcquisitions` field on `orm` events), exempts two borrows
+  known to be cheap around an outbound HTTP or AI call, keeps the two-borrow `commit()` then `refresh(obj)` pattern unlisted by
+  default, and suggests `flush()`, `refresh()`, then `commit()` together with `expire_on_commit=False`, and loading
+  the relationships that the response reads before the commit, with a warning about stale values.
+- Three ORM Runtime Insights checks (`slow-flush`, `orm-auto-flush`, `large-persistence-context`) and the `ORM
+  flushes` phase of `route-time-breakdown`, ported from BootUI 2.8.0 and adapted for SQLAlchemy 2.0
+  (`session.no_autoflush`, `session.execute(insert(Model), rows)`, `execution_options(yield_per=...)`,
+  `session.expunge_all()`, and column selection). Weak-identity-map entity counts are shown as lower bounds (`at least
+  N`, true for each request counted), incomplete ORM timings and unknown-origin flushes are reported as unknown or
+  uncounted rather than zero, and routes without recorded ORM sessions report `NOT_APPLICABLE`.
 - The runtime journal records the `orm` source: one event for each SQLAlchemy ORM session of a request, with its
   statements, connection acquisitions, flushes (automatic, explicit, and at a commit), flush time without the statements,
   and the largest number of entities seen in its identity map, which is a lower bound. Entities, parameters and
@@ -25,6 +89,13 @@ and the project uses [Semantic Versioning](https://semver.org/).
   Closing a session is not work. The `http` journal event has the new fields `responseEndedAt` and `callEndedAt`.
   The duration of a request, in that event and in HTTP Exchanges, now includes handing the last body part to the
   server.
+- The `event-loop-blocking` Runtime Insights check, ported from BootUI, reports SQL statements of a synchronous driver
+  that ran on the event loop: a synchronous engine or `sqlite3` used in `async def`. One statement is enough, and from
+  three requests on the row says that it recurs. It gives the call site and the time the statements took. The same code
+  in `def`, `run_in_threadpool` or `asyncio.to_thread`, and an asynchronous engine, are not reported. Neither
+  are statements of a WebSocket handler, which belong to no request. The check also reports calls of a synchronous HTTP
+  client (`httpx.Client`, `requests`, `urllib3`, `urllib.request`) that ran on the event loop, by method, host and shape
+  of the path. The `sql` journal event has the new field `onEventLoop`, which is null when it is not known.
 - `pytest --sharpit` can fail a test that writes a secret to its output. Declare made-up secrets in `sharpit_canaries`; the new `sharpit.secret-output` gate looks for them in the log records, stdout and stderr pytest captured during a test's setup, call and teardown. Off until a secret is declared (#488).
 - `SHARPIT_RUNTIME_JOURNAL_SAMPLING_ENABLED=true`, ported from BootUI, records only some of the requests while more than
   `SHARPIT_RUNTIME_JOURNAL_SAMPLING_THRESHOLD_PER_SECOND` (100) arrive in a second, down to about
@@ -240,6 +311,15 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- A key joined to a name (`worker-<key>`, `pool_<key>_0`) and a private key, from `BEGIN ... PRIVATE KEY` to the end of
+  the text, are hidden in every answer of the console, its MCP server and the command line, in a downloaded email, and in
+  the reports, terminal lines and stderr lines of the pytest plugin. They were shown where no other rule hid the text. A
+  value that is sent back to an action or a lookup, such as the name of a logger, a pool or a setting, a route or the
+  identity of a dismissed finding, stays as it is in the listing it is taken from. `SECURITY.md` names these fields
+  and the forms that are not recognized.
+- A secret in the name of a thread is hidden wherever the name is shown. SQL Trace, Live Activity, the request profile,
+  Exceptions, Log Tail and its stream, Email and Transactions showed the name as it was. Insights still tell two threads
+  apart whose names look alike once they are masked.
 - At `METADATA_ONLY` exposure, a secret inside a name is hidden as it is at `MASKED`. A data source whose database is
   named like a key or holds `password=<value>`, for example a SQLite file, was shown as written by the connection pools,
   health, SQL trace, MySQL, PostgreSQL and Alembic panels and by their MCP tools and CLI commands. So was such a value

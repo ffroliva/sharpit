@@ -17,7 +17,7 @@ from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.collectors.insights import snapshot as snapshot_module
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
 from sharpit.engine.collectors.insights.kinds import proxy_bypass
-from sharpit.engine.collectors.insights.registry import KINDS, KindSpec
+from sharpit.engine.collectors.insights.registry import KindSpec
 from sharpit.engine.collectors.insights.service import DISABLED, InsightsService, id_of
 from sharpit.settings_registry import JOURNAL_SOURCES
 
@@ -66,9 +66,9 @@ def test_a_zero_eligible_check_preserves_the_explanation_of_uncounted_work() -> 
 def test_enabled_but_unproduced_source_is_not_applicable() -> None:
     journal = _journal()
     journal.offer(AI)
-    check = _checks(journal)["gc-inflated-latency"]
+    check = InsightsService(journal, [FakeKind(reads=frozenset({"resources"}))]).report()["checks"][0]
     assert check["status"] == "NOT_APPLICABLE"
-    assert check["reason"] == NOT_RECORDED.format("gc")
+    assert check["reason"] == NOT_RECORDED.format("resources")
 
 
 def test_produced_sources_are_a_subset_of_the_journal_sources() -> None:
@@ -96,6 +96,8 @@ def test_every_produced_source_has_a_producer_test() -> None:
             "tests/fastapi/test_http_journal.py",
             "test_http_journal_event_offered_once_per_request_with_bootui_fields",
         ),
+        "rest-client": ("tests/engine/capture/test_outbound.py", "test_an_event_has_the_fields_of_a_call"),
+        "gc": ("tests/engine/sensors/test_gc_pauses.py", "test_a_real_collection_reaches_the_callback"),
         "mail": ("tests/engine/capture/test_mail.py", "test_mail_journal_event_is_metadata_only"),
         "connection": (
             "tests/engine/capture/test_connection_journal.py",
@@ -135,14 +137,10 @@ def test_a_recorded_kind_without_an_evaluator_is_not_applicable_yet() -> None:
     assert check["reason"] == "sharpit has not implemented this observation yet."
 
 
-def test_a_recorded_kind_without_an_evaluator_in_the_real_registry_is_not_applicable_yet(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(snapshot_module, "PRODUCED_SOURCES", frozenset(JOURNAL_SOURCES))
-    stub = next(spec for spec in KINDS if spec.evaluate is None and not spec.not_applicable_reason)
-    journal = _journal()
-    check = InsightsService(journal, [stub]).report()["checks"][0]
-    assert check["kind"] == stub.kind
+def test_a_recorded_kind_without_an_evaluator_and_a_reason_of_its_own_is_not_applicable_yet() -> None:
+    """Every kind of the registry has one or the other today."""
+    check = InsightsService(_journal(), [FakeKind(kind="a-stub", evaluate=None)]).report()["checks"][0]
+    assert check["kind"] == "a-stub"
     assert check["status"] == "NOT_APPLICABLE"
     assert check["reason"] == "sharpit has not implemented this observation yet."
 
@@ -245,6 +243,7 @@ def _request_events(request: int) -> list[dict[str, str | int | bool | None]]:
     """One request's events as the producers build them, in BootUI's mix: seven ``sql``, one ``ai``, one ``http``.
 
     BootUI's request holds a ``connection`` event where this one holds ``ai``: sharpit produces no connection source.
+    Every statement held the event loop, so ``event-loop-blocking`` has a finding for each route and call site.
     """
     request_id, route = f"r{request}", f"/api/route{request % 200}/{{id}}"
     sql: list[dict[str, str | int | bool | None]] = [
@@ -253,6 +252,7 @@ def _request_events(request: int) -> list[dict[str, str | int | bool | None]]:
             "thread": "MainThread", "durationNanos": 1_000_000, "startedAt": 1_700_000_000_000 + request,
             "dataSource": None, "failed": False, "phase": None, "completedNanos": 10_000 + request,
             "codePathStamp": 0, "provenance": "EXECUTION", "batchSize": 1, "callSite": f"app/db.py:load:{n}",
+            "rowCount": None, "sqlEffect": "read", "onEventLoop": True,
         }
         for n in range(7)
     ]  # fmt: skip
@@ -280,6 +280,7 @@ def test_a_full_journal_is_projected_and_evaluated_well_within_the_read_budget()
         best = min(best, time.perf_counter() - start)
     assert report["window"]["retainedEvents"] == 50_000
     assert report["window"]["evictedEvents"] == 0
+    assert sum(row["kind"] == "event-loop-blocking" for row in report["observations"]) == 200 * 7
     check_wall_budget("insights report over a full journal", best, 2.0)
 
 
@@ -367,6 +368,25 @@ def test_finding_text_is_masked_in_the_report() -> None:
     assert "hunter2hunter2" not in json.dumps(report)
 
 
+def test_only_the_constant_texts_of_a_kind_are_masked_once_and_host_text_each_time() -> None:
+    class Advising(FakeKind):
+        constant_texts = frozenset({"fixed advice"})
+
+    advice = ["fixed advice", "see host text"]
+    findings = [Finding(key, key, True, "a sentence", 1, 1, advice, [], [], [], []) for key in ("a", "b")]
+    journal = _journal()
+    journal.offer(AI)
+    service = InsightsService(journal, [Advising(evaluate=lambda _s: Evaluation(1, findings))])
+    masked: list[str] = []
+    service._mask = lambda text: masked.append(text) or f"masked {text}"
+
+    rows = service.report()["observations"]
+
+    assert [row["whatToCheck"] for row in rows] == [["masked fixed advice", "masked see host text"]] * 2
+    assert masked.count("fixed advice") == 1
+    assert masked.count("see host text") == 2
+
+
 def test_a_kind_that_raises_logs_only_its_id(caplog: pytest.LogCaptureFixture) -> None:
     def boom(_snapshot: object) -> Evaluation:
         raise RuntimeError("secret detail")
@@ -411,14 +431,13 @@ def test_the_log_source_is_recorded_only_when_enabled() -> None:
     assert not snapshot_module.project(disabled).journaled("log")
 
 
-def test_stubs_that_read_transaction_stay_not_implemented() -> None:
+def test_kinds_that_read_transaction_answer_for_themselves() -> None:
     journal = _journal()
     journal.offer({"source": "http", "requestId": "r1", "status": 200, "route": "GET /x", "routeTemplate": "/x"})
     journal.offer({"source": "sql", "sql": "insert into t values (?)", "requestId": "r1"})
     journal.offer({"source": "transaction", "requestId": "r1", "begun": True, "boundaryKnown": True})
     checks = _checks(journal)
-    assert checks["transaction-across-remote-call"]["status"] == "NOT_APPLICABLE"
-    assert checks["transaction-across-remote-call"]["reason"] == "sharpit has not implemented this observation yet."
+    assert checks["transaction-across-remote-call"]["status"] == "INSUFFICIENT"
     assert checks["proxy-bypass"]["status"] == "NOT_APPLICABLE"
     assert checks["proxy-bypass"]["reason"] == proxy_bypass.NOT_APPLICABLE_REASON
     assert checks["split-transaction-writes"]["reason"] != "sharpit has not implemented this observation yet."

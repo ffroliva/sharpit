@@ -31,6 +31,7 @@ def test_pools_report_read_has_no_side_effects(tmp_path: Any, no_side_effects: S
         report: dict[str, Any] = pools_report(handle.context)
         assert report["total"] == 1
         assert no_side_effects.violations == []
+        no_side_effects.reads_done()
     finally:
         handle.uninstall_capture()
         engine.dispose()

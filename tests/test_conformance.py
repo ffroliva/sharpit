@@ -212,6 +212,7 @@ def test_install_budget(no_side_effects: SideEffectGuard):
         return elapsed
 
     runs = [run() for _ in range(5)]
+    no_side_effects.installed()
     assert median(runs) <= 0.050, [f"{r * 1000:.1f} ms" for r in runs]
     assert no_side_effects.violations == []
     no_side_effects.unblock_network()  # timing done; TestClient's Windows loop connects a self-pipe socketpair

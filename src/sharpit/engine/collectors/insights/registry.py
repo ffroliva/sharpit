@@ -6,11 +6,11 @@ and flips its ``IMPLEMENTED`` flag; nothing here changes when a kind lands.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from importlib import import_module
 from types import ModuleType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from sharpit.engine.collectors.insights.finding import Evaluation
@@ -55,6 +55,26 @@ class KindSpec:
     def not_applicable_reason(self) -> str | None:
         """A kind that can never apply to this framework: its fixed reason, checked before any source."""
         return None if self.implemented else getattr(self.module, "NOT_APPLICABLE_REASON", None)
+
+    @property
+    def reads_when_dropped(self) -> frozenset[str]:
+        """BootUI ``Observation.optionalReads(snapshot)``: sources that count as read once they lost an event."""
+        return getattr(self.module, "READS_WHEN_DROPPED", frozenset())
+
+    @property
+    def constant_texts(self) -> frozenset[str]:
+        """The texts that the module spells out itself, its advice among them. None holds anything of the host."""
+        found: list[object] = []
+        for name, value in vars(self.module).items():
+            if not name.isupper():
+                continue
+            if isinstance(value, dict):
+                found += cast("dict[object, object]", value).values()
+            elif isinstance(value, (list, tuple)):
+                found += cast("Sequence[object]", value)
+            else:
+                found.append(value)
+        return frozenset(text for text in found if isinstance(text, str))
 
     @property
     def uses_requests(self) -> bool:

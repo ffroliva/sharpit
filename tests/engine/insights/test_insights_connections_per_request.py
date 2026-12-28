@@ -16,7 +16,7 @@ import pytest
 from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import http_event
 from sharpit.engine.capture.journal import RuntimeJournal
-from sharpit.engine.collectors.insights.service import InsightsService
+from sharpit.engine.collectors.insights.service import InsightsService, PoolLookups
 from sharpit.engine.masking import Exposure, Masker
 
 KIND = "connections-per-request"
@@ -50,7 +50,7 @@ class Run:
         return request_id
 
     def service(self) -> InsightsService:
-        return InsightsService(self.journal, pool_sizes=self.pool_sizes)
+        return InsightsService(self.journal, pool_lookups=PoolLookups(self.pool_sizes))
 
     def check(self) -> Row:
         return next(c for c in self.service().report()["checks"] if c["kind"] == KIND)

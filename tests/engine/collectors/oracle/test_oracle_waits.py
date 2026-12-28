@@ -75,7 +75,8 @@ def test_a_time_that_was_not_measured_is_unknown(
     timed: bool | None, micros: int | None, times: tuple[Any, Any]
 ) -> None:
     event = _collect((*LOCK[:4], micros), timed=timed).wait_events[0]
-    assert (event["timeWaitedMs"], event["averageWaitMs"]) == times
+    shown = (event["timeWaitedMs"], event["averageWaitMs"])
+    assert shown == times
     assert event["totalWaits"] == "5"
 
 

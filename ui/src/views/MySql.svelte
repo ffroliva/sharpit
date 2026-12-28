@@ -3,7 +3,7 @@
   import { errorText, get, post } from '../lib/api';
   import { loader } from '../lib/load.svelte';
   import { panelActionReason } from '../lib/panelState';
-  import { scannedWhen } from '../lib/format';
+  import { scannedWhen, sourceLabels } from '../lib/format';
   import type { Panel } from '../lib/types';
 
   // BootUI 2.2.0 MySqlInsightReport (contract §6); only the fields this view reads are typed.
@@ -34,6 +34,7 @@
   let reading = $state(false);
   let latest = $state<Report | null>(null); // the POST answers the report it read: no second GET
   const shown = $derived(latest ?? report.data);
+  const labels = $derived(sourceLabels(shown?.dataSources ?? []));
   let failure = $state<string | null>(null);
 
   /** The only call that connects to MySQL; GET serves the last read. */
@@ -81,9 +82,9 @@
       {#if r.readAt} · read {scannedWhen(r.readAt)}{/if} · {r.disclaimer}
     </p>
     {#if r.message}<p class="sm meta">{r.message}</p>{/if}
-    {#each r.dataSources as ds (ds.name)}
-      <section class="block" aria-label={ds.name}>
-        <h2 class="mono">{ds.name}</h2>
+    {#each r.dataSources as ds, at (at)}
+      <section class="block" aria-label={labels[at]}>
+        <h2 class="mono">{labels[at]}</h2>
         <p class="sm">
           <span class={statusClass(ds.status)}>{ds.status}</span>
           {#if ds.databaseName} · database <span class="mono">{ds.databaseName}</span>{/if}

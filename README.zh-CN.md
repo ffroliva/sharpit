@@ -69,7 +69,7 @@ sharpit 默认关闭，只有检测到开发模式时才会启用：`fastapi dev
 
 ![sharpit 总览页](ui/tests/e2e/screenshots/overview-light.png)
 
-**功能概览：** 共 44 个面板。可以在应用运行时调整日志级别、按路由发现 N+1 查询，并按需扫描已安装依赖包中的已知漏洞。
+**功能概览：** 共 45 个面板。可以在应用运行时调整日志级别、按路由发现 N+1 查询，并按需扫描已安装依赖包中的已知漏洞。
 全部面板的浅色和深色截图见 [截图目录](docs/screenshots.md)。
 
 > **状态：alpha（0.12.0；控制台支持 FastAPI 与 Starlette，Flask 支持测试门禁）。** 不支持 Django。更新记录见 [CHANGELOG.md](CHANGELOG.md)。
@@ -108,7 +108,7 @@ sharpit 默认关闭，只有检测到开发模式时才会启用：`fastapi dev
 | 配置 | 每个配置项及其来源（pydantic-settings），密钥自动脱敏 |
 | 路由 | 全部路由、对应的处理函数和依赖项；REST API 规范检查 |
 | SQL | SQLAlchemy（同步与异步）或原生 `sqlite3` 执行的每条语句及触发它的请求；按路由列出 N+1 嫌疑和最慢语句 |
-| 数据库 | 按需读取的 PostgreSQL 与 MySQL 面板、Alembic 迁移、SQLAlchemy 模型 |
+| 数据库 | 按需读取的 PostgreSQL 与 MySQL 面板、通过 CLI 与 MCP 提供的 Oracle 报告、Alembic 迁移、SQLAlchemy 模型 |
 | 请求与异常 | HTTP 请求记录、未处理异常和被吞掉的异常 |
 | 运行时 | 健康检查、连接池、可在运行时调整级别的日志器 |
 | 安全 | 安全顾问、按路由展示的认证方案、HTTP 安全响应头与 CORS 探测、OSV/EPSS 依赖漏洞扫描（见 [安全](#安全)） |
@@ -201,7 +201,7 @@ http://127.0.0.1:8000/sharpit/api/mcp
 
 **支持哪些框架？** 控制台支持 FastAPI 和 Starlette；pytest 门禁还支持 Flask。不支持 Django。
 
-**能追踪哪些数据库？** SQLAlchemy 2.0（同步与异步引擎）和原生 `sqlite3`；PostgreSQL 和 MySQL 另有专门面板。
+**能追踪哪些数据库？** SQLAlchemy 2.0（同步与异步引擎）和原生 `sqlite3`；PostgreSQL 和 MySQL 另有专门面板，Oracle 引擎可通过 HTTP、CLI 与 MCP 获取报告。
 
 **遇到问题去哪里反馈？** 请在 [GitHub Issues](https://github.com/ffroliva/sharpit/issues) 提交。
 

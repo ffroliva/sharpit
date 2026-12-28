@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 import sqlalchemy as sa
-from tests.masking.a10.conftest import plant_fails
+from tests.masking.scratch_tree import plant_fails
 
 from sharpit.engine.collectors.alembic import AlembicFiles
 from sharpit.engine.collectors.alembic import _read as read_alembic

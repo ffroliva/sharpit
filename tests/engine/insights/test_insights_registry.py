@@ -24,8 +24,8 @@ BOOTUI_KINDS = (
     ("repeated-selects", "Repeated SELECTs", REQ, {"sql"}, {"transaction"}),
     ("connections-per-request", "Connections held together", REQ, {"connection"}, set()),
     ("pool-demand", "Connection pool demand", REQ, {"connection"},
-     # exception: a pool timeout fires no pool event; no rest-client: sharpit records none
-     {"sql", "transaction", "ai", "exception"}),
+     # exception: a pool timeout fires no pool event
+     {"sql", "transaction", "rest-client", "ai", "exception"}),
     ("safe-method-dml", "Writes in GET requests", REQ, {"http", "sql"}, set()),
     ("proxy-bypass", "Proxy bypass", REQ, {"sql"}, {"transaction", "cache"}),
     ("anonymous-data-reach", "Anonymous writes", REQ, {"http", "sql", "authorization"}, set()),
@@ -46,8 +46,8 @@ BOOTUI_KINDS = (
     ("transaction-across-remote-call", "Transactions open across remote calls", REQ, {"transaction"},
      {"connection", "rest-client", "ai"}),
     ("lazy-sql-after-handler", "SQL after the handler returned", REQ, {"http", "sql"}, {"transaction"}),
-    ("event-loop-blocking", "Blocking on event loops", REQ, {"sql"}, set()),
-    ("gc-inflated-latency", "Pauses during slow requests", REQ, {"http", "gc", "resources"}, set()),
+    ("event-loop-blocking", "Blocking on event loops", REQ, set(), {"sql", "rest-client"}),
+    ("gc-inflated-latency", "Pauses during slow requests", REQ, {"http", "gc"}, set()),  # adapted: no resources source
     ("heap-growth-after-gc", "Heap growth after GC", REQ, {"gc"}, set()),
     ("ai-usage-by-route", "AI usage by route", "TRACE_ID", {"ai"}, set()),
     ("framework-warnings-by-route", "Framework warnings by route", REQ, {"log"}, set()),

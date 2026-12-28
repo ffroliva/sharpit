@@ -31,6 +31,9 @@ from sharpit.engine.capture.journal_events import ORIGIN_BACKGROUND_TASK, ORIGIN
 from sharpit.engine.capture.logtail import SharpitLogHandler
 from sharpit.engine.capture.mail import HOOK as MAIL_HOOK
 from sharpit.engine.capture.mail import ensure_wrapped as ensure_mail_wrapped
+from sharpit.engine.capture.outbound import HOOK as OUTBOUND_HOOK
+from sharpit.engine.capture.outbound import SOURCE as OUTBOUND_SOURCE
+from sharpit.engine.capture.outbound import OutboundRecorder
 from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
 from sharpit.engine.capture.securitylogs import attach as attach_security_logs
 from sharpit.engine.capture.transaction_journal import failure_class
@@ -39,6 +42,7 @@ from sharpit.engine.capture.transactions import TransactionRecorder
 from sharpit.engine.collectors.sideeffects.arming import arm_sensors
 from sharpit.engine.context import application_family
 from sharpit.engine.panels import panel_is_implemented
+from sharpit.engine.sensors import gc_pauses
 from sharpit.engine.sources import dispatch, sqlite
 from sharpit.engine.sqla import SQLA_LISTENERS
 from sharpit.fastapi.request_id_header import with_request_id_header
@@ -110,6 +114,8 @@ HOOK_TRACES = "traces"
 HOOK_TRANSACTIONS = TRANSACTIONS_SOURCE
 HOOK_RUNTIME_JOURNAL = RuntimeJournal.name
 HOOK_MAIL = MAIL_HOOK
+HOOK_OUTBOUND_HTTP = OUTBOUND_HOOK
+HOOK_GC_PAUSES = "gc-pauses"
 HOOK_NAMES = frozenset(
     {
         HOOK_CAPTURE_MIDDLEWARE,
@@ -122,6 +128,8 @@ HOOK_NAMES = frozenset(
         HOOK_TRANSACTIONS,
         HOOK_RUNTIME_JOURNAL,
         HOOK_MAIL,
+        HOOK_OUTBOUND_HTTP,
+        HOOK_GC_PAUSES,
     }
 )
 
@@ -215,6 +223,12 @@ def _keep_sql_sources(ctx: SharpitContext) -> None:
 def _end_request_sensors(ctx: SharpitContext, request_id: str) -> None:
     if ctx.capture.sensors is not None:
         ctx.capture.sensors.request_ended(request_id)
+
+
+def _note_gc_pauses(ctx: SharpitContext, journal: RuntimeJournal, event: dict[str, str | int | bool | None]) -> None:
+    if ctx.capture.gc_pauses is not None:
+        ctx.capture.gc_pauses.charge(event)
+        ctx.capture.gc_pauses.publish(journal)
 
 
 def _needs_log_handler(ctx: SharpitContext, journal: RuntimeJournal | None) -> bool:
@@ -356,7 +370,18 @@ class CaptureWiring:
         if isinstance(ctx.capture.transactions, TransactionRecorder):
             ctx.capture.transactions.attach_journal(journal, ctx)
         self._arm_sensors(ctx, journal)
+        if journal.accepts(OUTBOUND_SOURCE):
+            outbound = ctx.capture.outbound = OutboundRecorder(ctx)
+            ctx.capture.hooks.register(outbound)
+            ctx.capture.attachers.append(outbound.attach)
         return journal
+
+    def _attach_gc_pauses(self, ctx: SharpitContext, journal: RuntimeJournal | None) -> None:
+        """Only with the middleware in place: a pause is read at the end of a recorded request."""
+        if journal is not None and journal.accepts(gc_pauses.SOURCE) and journal.accepts("http"):
+            ctx.capture.gc_pauses = gc_pauses.GcPauses()
+            self.add_lane(ctx, HOOK_GC_PAUSES, ctx.capture.gc_pauses.attach)
+            self._run_attachers(ctx, HOOK_GC_PAUSES)
 
     def attach_at_install(self, app: Any, ctx: SharpitContext) -> None:
         if self.app is not None:
@@ -396,6 +421,7 @@ class CaptureWiring:
         self.middleware_added = True
         exchanges = ctx.capture.exchanges
         self._register(ctx, HOOK_CAPTURE_MIDDLEWARE, exchanges.clear if exchanges is not None else _nothing)
+        self._attach_gc_pauses(ctx, journal)
 
     def _arm_sensors(self, ctx: SharpitContext, journal: RuntimeJournal) -> None:
         arm_sensors(
@@ -893,10 +919,10 @@ class CaptureMiddleware:
                             )
                     if journal is not None:
                         with _request_end_guard(wiring, self.ctx):
-                            journal.offer_flat(
-                                http_event(info, scope["headers"], started_epoch_ns, recorded, template, no_route),
-                                flagged=flagged,
-                            )
+                            event = http_event(info, scope["headers"], started_epoch_ns, recorded, template, no_route)
+                            with _request_end_guard(wiring):  # a failure here must not lose the request's event
+                                _note_gc_pauses(self.ctx, journal, event)
+                            journal.offer_flat(event, flagged=flagged)
                             decide_failed(info, failed or cancelled or client_left or (recorded or 0) >= 500)
                 # a failure here comes before the journal offer, the last step: that completion is lost
                 except Exception as exc:  # noqa: BLE001

@@ -16,7 +16,7 @@ Then point a streamable-HTTP MCP client at `http://127.0.0.1:8000/sharpit/api/mc
 
 ## Tools
 
-50 read tools, grouped by what they answer. Search tools take a `query` and a `limit`, and `get_config`,
+51 read tools, grouped by what they answer. Search tools take a `query` and a `limit`, and `get_config`,
 `get_mappings`, `get_loggers` and `get_beans` also an `offset`; every result is capped by `SHARPIT_MCP_MAX_RESULTS`. The names and the read or action split match BootUI 2.3.0 wherever BootUI has the same
 tool.
 
@@ -52,6 +52,7 @@ tool.
 - `get_alembic_migrations`: migration history from the revision files and each database's last read version. Never connects to a database.
 - `get_postgresql_report`: the last completed PostgreSQL runtime view. Before the first read its `status` is `NOT_READ`, which means nothing has been looked at. Does not query the server.
 - `get_mysql_report`: the same for MySQL and MariaDB.
+- `get_oracle_report`: the same for Oracle Database 19c and later. A change of the exposure (`SHARPIT_EXPOSE_VALUES`) discards the last read. See [what an Oracle read needs](#what-an-oracle-read-needs).
 
 ### Runtime
 
@@ -98,9 +99,9 @@ Each advisor has a cached report tool and a tool that pages the retained violati
 
 ## Actions
 
-22 action tools change state, send data off the machine, or start a scan. **One is served over MCP**, `pentest_scan`,
-as BootUI serves it: the `tools/list` answer holds the 50 read tools above and `pentest_scan`. The other 21 are listed
-here because each is part of the tool catalogue. All 22 are available through the CLI endpoint,
+23 action tools change state, send data off the machine, or start a scan. **One is served over MCP**, `pentest_scan`,
+as BootUI serves it: the `tools/list` answer holds the 51 read tools above and `pentest_scan`. The other 22 are listed
+here because each is part of the tool catalogue. All 23 are available through the CLI endpoint,
 `POST /sharpit/api/cli/tools/<tool>` (`SHARPIT_CLI_ENABLED`, on by default), behind the same guard chain.
 An action is refused when sharpit is read-only (`SHARPIT_READ_ONLY=true`: "sharpit is read-only via SHARPIT_READ_ONLY=true") or its panel is read-only (`SHARPIT_PANELS_<ID>_READ_ONLY=true`: "Panel is read-only via SHARPIT_PANELS_<ID>_READ_ONLY=true"), and when its panel is disabled; a read tool still answers on a read-only panel.
 
@@ -114,6 +115,7 @@ Scans and reads that call out:
 - `fastapi_scan`: inspect route handlers and source for FastAPI risks.
 - `postgresql_read`: read PostgreSQL's own `pg_stat_*` and catalog views and record what the server reports.
 - `mysql_read`: read MySQL's `performance_schema` and `information_schema` views.
+- `oracle_read`: read Oracle's `V$` and dictionary views in a read-only transaction.
 - `pentest_scan`: send one bounded GET and one OPTIONS request to a synthetic missing-resource path of the host application, in process (no network), read its source files, and refresh the pentesting report.
 
 Buffers and recording, which only touch sharpit's own bounded in-memory capture:
@@ -130,6 +132,42 @@ Buffers and recording, which only touch sharpit's own bounded in-memory capture:
 Agent sensors:
 
 - `enable_agent_sensor`, `disable_agent_sensor`: switch one agent sensor (`id`) on or off for this run. This version ships no agent sensors, so an id that can be switched is refused with 409 ("not armed") and any other id with 400.
+
+## What an Oracle read needs
+
+`oracle_read`, `sharpit db oracle read` and `POST /sharpit/api/oracle/read` read every registered SQLAlchemy engine of
+Oracle Database 19c or later through the application's own pool. `get_oracle_report`, `sharpit db oracle report` and
+`GET /sharpit/api/oracle` return the last read and never connect.
+
+**Which account.** sharpit reads nothing with SYS, SYSDBA or another administrative account, on a connection in
+autocommit mode, or when the server refuses `SET TRANSACTION READ ONLY`. An account of the application without extra
+grants gets the tables, indexes, invalid objects and NLS settings it can see, and the segment sizes and tablespace quotas
+of its own schema. A section that needs more is `SKIPPED` or states a reason, with the grant as its `hint`; the other
+sections are not affected. Each grant is optional:
+
+| Section | Views that need a grant (`GRANT READ ON ... TO <account>`) |
+|---|---|
+| Vital signs | `SYS.V_$SYSSTAT`, `SYS.V_$CON_SYSSTAT`, `SYS.V_$SYS_TIME_MODEL`, `SYS.V_$CON_SYS_TIME_MODEL`, `SYS.V_$SGAINFO`, `SYS.V_$PGASTAT`, `SYS.V_$INSTANCE`, `SYS.V_$CONTAINERS`, `SYS.V_$RESOURCE_LIMIT` |
+| Sessions | `SYS.V_$SESSION`, `SYS.V_$TRANSACTION`, `SYS.V_$STATNAME`, `SYS.V_$SESSTAT`, `SYS.V_$LOCK` |
+| Statements | `SYS.V_$SQLSTATS`, `SYS.V_$SQL`, `SYS.V_$SQLAREA` |
+| Waits | `SYS.V_$SYSTEM_EVENT`, `SYS.V_$CON_SYSTEM_EVENT` |
+| Tables | `SYS.V_$SEGMENT_STATISTICS`, and `SYS.DBA_SEGMENTS` for the sizes in a schema that is not the account's own |
+| Indexes | `SYS.DBA_INDEX_USAGE`, `SYS.V_$INDEX_USAGE_INFO` |
+| Storage | `SYS.DBA_TABLESPACES`, `SYS.DBA_TABLESPACE_USAGE_METRICS`, `SYS.DBA_DATA_FILES`, `SYS.DBA_TEMP_FREE_SPACE`, `SYS.V_$UNDOSTAT` |
+| Settings | `SYS.V_$PARAMETER` |
+
+**What is never queried.** No statement reads a view of the Diagnostics Pack or the Tuning Pack, which need a paid
+licence: AWR (`DBA_HIST_*`), ASH (`V$ACTIVE_SESSION_HISTORY`), SQL Monitor (`V$SQL_MONITOR`), `DBMS_SQLTUNE`,
+`DBMS_XPLAN`. Neither does one read the other instances of a cluster (`GV$*`), `V$OPEN_CURSOR` or `DBA_FREE_SPACE`, or a
+table of the application. Every statement is a fixed `SELECT` with a row limit (`SHARPIT_ORACLE_MAX_*`), and a check
+before it is sent refuses one that breaks these rules.
+
+**What is hidden.** Under every exposure, the literals of a statement and the password of a connection string are hidden.
+`METADATA_ONLY` also hides the text of the statements, the names of schemas, users and services, the values of the
+settings, and what a session says of itself (module, action, program, machine, client identifier). The names of tables,
+indexes, tablespaces, the database and the container stay visible.
+
+`null` means unknown, never zero: a value that the server did not report, did not time or did not let the account read.
 
 ## What an agent cannot do
 

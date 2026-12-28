@@ -766,3 +766,44 @@ def test_offer_flat_counts_invalid_started_as_failed() -> None:
         result = exc
     assert result is False
     assert journal.status()["dropped"]["failed"] == 1
+
+
+class _Text(str):
+    def __str__(self) -> str:
+        return "other"
+
+
+class _Level(enum.IntEnum):
+    LOW = 1
+
+
+def test_a_copy_is_plain_deep_and_charged_by_its_fields() -> None:
+    copy = _journal_module()._snapshot
+    text = _Text("abc")
+    inner = {"n": 1, "f": 1.5, "b": True, "none": None, "s": "four"}
+    # value -> its copy, its charged size
+    assert copy(inner) == (inner, 8 + 4 * 8 + 4)
+    assert copy({"rows": [inner, (2, "x")], "": {}}) == ({"rows": [inner, [2, "x"]], "": {}}, 4 + 44 + 9)
+    assert copy({1: "a", "1": "bc"}) == ({"1": "bc"}, 5)
+    assert copy({text: text}) == ({"other": text}, 8)
+    assert copy({"bytes": b"\xff1", "set": {2, 1}}) == ({"bytes": "\ufffd1", "set": [1, 2]}, 5 + 2 + 3 + 16)
+    assert copy({"level": _Level.LOW, "n": 2 + 1j}) == ({"level": 1, "n": "(2+1j)"}, 5 + 8 + 1 + 6)
+    assert type(copy({"level": _Level.LOW})[0]["level"]) is _Level
+    assert copy({1, 2}) == ([1, 2], 16)
+    held = {"rows": [inner]}
+    copied, _ = copy(held)
+    assert copied["rows"] is not held["rows"]
+    assert copied["rows"][0] is not inner
+
+
+@pytest.mark.parametrize("leaf", [1, "x", None, {}, []], ids=repr)
+@pytest.mark.parametrize("nest", [lambda value: {"k": value}, lambda value: [value]], ids=["dict", "list"])
+def test_a_copy_takes_thirty_two_levels_and_no_more(nest: Any, leaf: object) -> None:
+    copy = _journal_module()._snapshot
+    value = leaf
+    for _ in range(32):
+        value = nest(value)
+    assert copy(value)[0] == value
+    too_deep = nest(value)
+    with pytest.raises(ValueError, match="nested too deep"):
+        copy(too_deep)

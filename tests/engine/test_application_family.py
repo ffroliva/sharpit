@@ -296,6 +296,7 @@ def test_resolving_a_dialect_has_no_side_effects(no_side_effects: Any) -> None:
             ).status_code
             == 200
         )
+        no_side_effects.reads_done()
     assert no_side_effects.violations == []
 
 

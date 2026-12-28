@@ -110,10 +110,16 @@ class SectionState:
 
 
 def section_dto(section: SectionState) -> Section:
+    if section.failed:
+        status = "FAILED"
+    elif section.skipped:
+        status = "SKIPPED"
+    else:
+        status = "AVAILABLE"
     return {
         "id": section.id,
         "title": section.title,
-        "status": "FAILED" if section.failed else "SKIPPED" if section.skipped else "AVAILABLE",
+        "status": status,
         "reason": " ".join(section.reasons or dict.fromkeys(section.unread)) or None,
         "hint": section.hint,
         "scope": section.scope,

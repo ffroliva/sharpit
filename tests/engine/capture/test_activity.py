@@ -452,12 +452,13 @@ def test_shape_keys_match_bootui():
     )  # fmt: skip
     assert REPORT_KEYS == (
         "available", "entries", "typeCounts", "kpis", "sources", "warnings", "pageInfo", "persistenceOption", "origins",
+        "sampling",
     )  # fmt: skip
-    # BootUI v2.5.0 RequestProfileDto.java:35-51
+    # BootUI v2.5.0 RequestProfileDto.java:35-51 plus sharpit childrenSampled
     assert PROFILE_KEYS == (
         "available", "unavailableReason", "request", "sql", "sqlGroups", "sqlCorrelationApproximate", "exceptions",
         "security", "trace", "timing", "notes", "restCalls", "cacheAccesses", "sections", "correlationTiers",
-        "approximate",
+        "approximate", "childrenSampled",
     )  # fmt: skip
     ctx = _ctx()
     _request(ctx, "r1")
@@ -523,13 +524,14 @@ def test_live_activity_report_emits_origins_after_persistence_option():
 
     golden_path = Path(__file__).resolve().parents[2] / "fixtures" / "bootui" / "2.3.0" / "activity" / "captured.json"
     golden_keys = list(json.loads(golden_path.read_text(encoding="utf-8")))
-    expected_keys = [*golden_keys, "origins"]
+    expected_keys = [*golden_keys, "origins", "sampling"]
 
     ctx = _ctx()
     _request(ctx, "r1")
     report = _report(ctx)
     assert list(report) == expected_keys
     assert report.get("origins") == []
+    assert report.get("sampling") is None
 
 
 def test_the_buffer_fallback_ignores_route_and_run_with_the_verbatim_warning():

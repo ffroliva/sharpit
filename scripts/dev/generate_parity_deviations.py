@@ -132,6 +132,7 @@ FRAGMENTS_0_13_0 = [
     ("providers", "0.13.0-providers.tsv"),
     ("oracle-jdbc", "0.13.0-oracle-jdbc.tsv"),
     ("outbound-urls", "0.13.0-outbound-urls.tsv"),
+    ("outbound-http", "0.13.0-outbound-http.tsv"),
     ("security-checks", "0.13.0-security-checks.tsv"),
     ("runtime-wording", "0.13.0-runtime-wording.tsv"),
     ("weak-digest-source", "0.13.0-weak-digest-source.tsv"),
@@ -140,9 +141,14 @@ FRAGMENTS_0_13_0 = [
     ("not-exercised", "0.13.0-not-exercised.tsv"),
     ("oracle", "0.13.0-oracle.tsv"),
     ("orm-session", "0.13.0-orm-session.tsv"),
+    ("orm-insights", "0.13.0-orm-insights.tsv"),
     ("work-after-response", "0.13.0-work-after-response.tsv"),
     ("secret-output", "0.13.0-secret-output.tsv"),
     ("runtime-gate", "0.13.0-runtime-gate.tsv"),
+    ("event-loop-blocking", "0.13.0-event-loop-blocking.tsv"),
+    ("gc-inflated-latency", "0.13.0-gc-inflated-latency.tsv"),
+    ("thread-names", "0.13.0-thread-names.tsv"),
+    ("transaction-across-remote-call", "0.13.0-transaction-across-remote-call.tsv"),
 ]
 SECTION_HEADING_0_7_0 = "## 0.7.0 against BootUI 2.4.0: deviations"
 SECTION_HEADING_0_8_0 = "## 0.8.0 against BootUI 2.5.0: deviations"

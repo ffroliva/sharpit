@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import gc
 import json
 from collections.abc import Iterator
-from types import SimpleNamespace
+from types import FunctionType, ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -15,6 +16,9 @@ from fastapi import FastAPI  # noqa: E402
 from sharpit import install  # noqa: E402
 from sharpit.engine import sqla  # noqa: E402
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo, internal  # noqa: E402
+from sharpit.engine.sqltext import Dialect  # noqa: E402
+from sharpit.engine.sqltext import effect as effect_module  # noqa: E402
+from sharpit.engine.sqltext.row_limits import MAX_SCAN_LENGTH  # noqa: E402
 
 pytestmark = pytest.mark.needs_sqlalchemy
 
@@ -79,8 +83,11 @@ def test_sql_journal_event_offered_once_per_statement_with_bootui_fields():
         "batchSize",
         "callSite",
         "rowCount",
+        "onEventLoop",
+        "sqlEffect",
     }
     assert record["source"] == "sql"
+    assert record.get("sqlEffect") == "read"
     assert record["sql"] == "select * from (select ? as n) where ? = ? or n = ?"
     assert record["failed"] is False
     assert record["provenance"] == "EXECUTION"
@@ -182,8 +189,104 @@ def test_sql_journal_event_content_is_this_exact_dict(monkeypatch: pytest.Monkey
             "batchSize": 1,
             "callSite": None,
             "rowCount": None,  # no driver known to buffer the whole result
+            "onEventLoop": None,  # no loop is known to serve the app
+            "sqlEffect": "read",
         },
     )
+
+
+def _deliver(handle: Any, statement: str, dialect: str) -> dict[str, object]:
+    from sharpit.engine.sources import dispatch  # noqa: PLC0415
+    from sharpit.engine.sqltext import dialect_of_name  # noqa: PLC0415
+
+    known = dialect_of_name(dialect)
+    assert known is not None
+    event = dispatch.SqlEvent("sqlalchemy", statement, None, False, None, 0, 1, 1, None, "c1", None, known)
+    dispatch.deliver(event, [handle.context])
+    return _records(handle)[-1]
+
+
+@pytest.mark.parametrize(
+    ("dialect", "statement", "effect"),
+    [
+        ("mysql", "select a from t", "read"),
+        ("mysql", "update t set a = 1", "write"),
+        ("mysql", "select f(a) from t", "unknown"),
+        ("mysql", "select a from t /*! FOR UPDATE */", "unknown"),
+        ("mysql", "select a from t -- c", "read"),
+        ("mysql", "select '\\' from t", "unknown"),
+        ("sqlite", "select '\\' from t", "read"),
+        ("mysql", "select a from `t`", "read"),
+        ("postgresql", "select a from `t`", "unknown"),
+        ("oracle", "select a from t", "unknown"),
+    ],
+)
+def test_the_event_says_what_the_statement_does_in_its_own_database(dialect: str, statement: str, effect: str) -> None:
+    handle, _ = _install()
+    assert _deliver(handle, statement, dialect).get("sqlEffect") == effect
+
+
+def test_the_answer_comes_from_the_statement_as_sent_and_not_from_the_text_the_event_shows() -> None:
+    """The two texts are one: the first statement's comment runs in MySQL, and the journal shows none."""
+    handle, _ = _install()
+    lock, read = (_deliver(handle, sql, "mysql") for sql in ("select a from t /*! FOR UPDATE */", "select a from t"))
+    assert lock["sql"] == read["sql"]
+    assert [lock.get("sqlEffect"), read.get("sqlEffect")] == ["unknown", "read"]
+
+
+def test_statements_that_differ_only_in_their_numbers_are_judged_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A statement with its values in the text is new each time, and only the reading of its words takes long."""
+    judged: list[str] = []
+    tokenize = effect_module._tokenize
+
+    def counted(sql: str, rules: Any) -> Any:
+        judged.append(sql)
+        return tokenize(sql, rules)
+
+    monkeypatch.setattr(effect_module, "_tokenize", counted)
+    handle, _ = _install()
+    texts = [f"select a from t{n} where b = {n} limit 10 offset {n}" for n in (1, 20, 300)]
+    assert [_deliver(handle, text, "sqlite").get("sqlEffect") for text in texts] == ["read"] * 3
+    assert len(judged) == 1
+
+
+def test_the_remembered_answers_hold_no_text_of_a_statement() -> None:
+    literal = "-".join(("kept", "nowhere", "1"))
+    effect = effect_module.remembered_effect(2)
+    assert effect(f"select a from t where b = '{literal}'", Dialect.SQLITE) == "read"
+    seen: set[int] = set()
+    held: list[Any] = [cell.cell_contents for cell in effect.__closure__ or ()]  # type: ignore[attr-defined]
+    while held:
+        thing = held.pop()
+        if id(thing) in seen or isinstance(thing, FunctionType | ModuleType | type):
+            continue
+        seen.add(id(thing))
+        assert not (isinstance(thing, str) and "kept-nowhere" in thing)
+        held.extend(gc.get_referents(thing))
+
+
+def test_a_number_in_a_name_and_the_length_of_a_number_still_count() -> None:
+    handle, _ = _install()
+    casts = [f"select cast(a as {name}) from t" for name in ("int", "int4", "int")]
+    assert [_deliver(handle, sql, "postgresql").get("sqlEffect") for sql in casts] == ["read", "unknown", "read"]
+    long = "select a from t where b = " + "1" * MAX_SCAN_LENGTH
+    assert _deliver(handle, long, "postgresql").get("sqlEffect") == "unknown"
+
+
+def test_a_paused_panel_and_every_exposure_keep_the_answer() -> None:
+    for options in ({}, {"expose_values": "FULL"}, {"mask_secrets": False}):  # METADATA_ONLY shows no text at all
+        handle, _ = _install(**options)
+        recorder = handle.context.capture.sql_trace
+        assert recorder is not None
+        recorder.set_recording(False)
+        assert _deliver(handle, "select a from t", "sqlite").get("sqlEffect") == "read", options
+
+
+def test_no_part_of_the_statement_reaches_the_event_beyond_its_text() -> None:
+    handle, _ = _install()
+    event = _deliver(handle, "select a /* note-one */ from t where b = 'value-two' and do_it(c)", "postgresql")
+    assert "note-one" not in repr(event)
+    assert "value-two" not in repr(event)
 
 
 @pytest.mark.parametrize(
@@ -214,7 +317,7 @@ def test_sql_journal_event_size_is_what_the_flat_walk_charges(
         "sqlalchemy", "select 1", None, True, 4, 0, 7, 1, None, None, None, Dialect.SQLITE
     )  # fmt: skip
     built, size, loss_start = dispatch._journal_event(  # pyright: ignore[reportPrivateUsage]
-        handle.context, recorder, event, "select ?", request, "worker-7", site
+        handle.context, recorder, event, "select ?", request, "worker-7", site, "unknown"
     )
     assert built["traceId"] == trace_id
     assert size == _flat(built)[1]
@@ -346,9 +449,9 @@ def test_sql_journal_event_request_id_only_for_a_request_of_its_own_context():
     recorder = handle.context.capture.sql_trace
     other = RequestInfo("r-other", "another-context", "GET", "/x", None, 0, None)
     own = RequestInfo("r-own", handle.context.context_id, "GET", "/x", None, 0, None)
-    built, _, _ = dispatch._journal_event(handle.context, recorder, _event(), "select ?", other, "t", None)  # pyright: ignore[reportPrivateUsage]
+    built, _, _ = dispatch._journal_event(handle.context, recorder, _event(), "select ?", other, "t", None, "read")  # pyright: ignore[reportPrivateUsage]
     assert built["requestId"] is None
-    built, _, _ = dispatch._journal_event(handle.context, recorder, _event(), "select ?", own, "t", None)  # pyright: ignore[reportPrivateUsage]
+    built, _, _ = dispatch._journal_event(handle.context, recorder, _event(), "select ?", own, "t", None, "read")  # pyright: ignore[reportPrivateUsage]
     assert built["requestId"] == "r-own"
 
 

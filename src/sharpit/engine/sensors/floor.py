@@ -372,6 +372,7 @@ def side_effects_report() -> dict[str, Any]:
         UNAVAILABLE_REASON: SIDE_EFFECTS_REASON,
         "sensors": [_side_effect_sensor(*sensor) for sensor in SIDE_EFFECT_SENSORS],
         LIMITATIONS: list(SIDE_EFFECTS_LIMITATIONS),
+        "requestsNotSampled": None,
     }
 
 
@@ -393,4 +394,5 @@ def side_effects_sensor(sensor_id: str | None, offset: int | None, limit: int | 
         "rows": [],
         "page": _page(size),
         LIMITATIONS: list(SIDE_EFFECTS_LIMITATIONS),
+        "requestsNotSampled": None,
     }

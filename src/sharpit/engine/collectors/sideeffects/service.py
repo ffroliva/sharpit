@@ -142,6 +142,7 @@ class SideEffectsService:
         sensors = [
             self.report_sensor(sensor_id, (sensor_id, group, label)) for sensor_id, group, label in SIDE_EFFECT_SENSORS
         ]
+        holder = self._holder(store)
         return {
             "available": True,
             "unavailableReason": None,
@@ -150,10 +151,11 @@ class SideEffectsService:
                 folded=store.folded(),
                 cleared=store.clears() > 0,
                 unconfirmed=store.unconfirmed(),
-                holder=self._holder(store),
+                holder=holder,
                 checks=self.capture.sensors.check_groups(),
                 routes_hidden=self._routes_hidden(),
             ),
+            "requestsNotSampled": self._requests_not_sampled(holder),
         }
 
     def sensor(self, sensor_id: str | None, offset: int | None, limit: int | None) -> dict[str, Any]:
@@ -180,6 +182,7 @@ class SideEffectsService:
             start = offset or 0
             selected = rows[start : start + size]
             summary = self.report_sensor(sensor[0], sensor)
+            holder = self._holder(store)
             return {
                 "available": True,
                 "unavailableReason": None,
@@ -197,10 +200,11 @@ class SideEffectsService:
                     folded=store.folded(),
                     cleared=store.clears() > 0,
                     unconfirmed=store.unconfirmed(),
-                    holder=self._holder(store),
+                    holder=holder,
                     checks=self.capture.sensors.check_groups(),
                     routes_hidden=self._routes_hidden(),
                 ),
+                "requestsNotSampled": self._requests_not_sampled(holder),
             }
 
     def report_sensor(self, wanted: str, item: tuple[str, str, str]) -> dict[str, Any]:
@@ -261,6 +265,16 @@ class SideEffectsService:
             return None
         dropped = lane.rows.dropped("security-sinks") + store.dropped("security-sinks")
         return status | Counter({**dict.fromkeys(lane.not_recorded(), 1), "dropped": dropped})
+
+    def _requests_not_sampled(self, holder: Mapping[str, int] | None) -> int | None:
+        """The requests not checked in full because adaptive sampling did not select them. ``None``: some were not
+        selected, and the holder, which counts them, was off for all or part of the run."""
+        sampler = getattr(self.capture.journal, "sampler", None)
+        if sampler is None or sampler.unsampled == 0:
+            return 0
+        if holder is None or self.capture.sensors.interrupted:
+            return None
+        return holder.get("requestsNotSampled")
 
     def limitations(
         self,

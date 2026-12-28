@@ -19,6 +19,7 @@ from typing import Any, cast
 
 from sharpit import __version__
 from sharpit.engine.context import SharpitContext
+from sharpit.engine.outgoing import HANDLES, NOTHING, outgoing
 from sharpit.engine.spi import HostLoopProvider
 from sharpit.engine.tools import (
     INTERNAL_ERROR,
@@ -511,7 +512,8 @@ class McpServer:
         except RpcError as exc:
             return _error(rid, exc.code, exc.message)
         except ToolCallError as exc:
-            return _result(rid, {"content": [{"type": "text", "text": exc.message}], "isError": True})
+            text = outgoing(exc.message, self.ctx.masker)
+            return _result(rid, {"content": [{"type": "text", "text": text}], "isError": True})
         except Exception:
             logger.exception("sharpit MCP failure while dispatching a request")
             return _error(rid, INTERNAL_ERROR, INTERNAL_ERROR_MESSAGE)
@@ -557,13 +559,16 @@ class McpServer:
                 ]
             },
             "prompts/get": lambda values, _scope: _get_prompt(
-                values.get("name"), values.get("arguments", {}), self.ctx.masker.mask_text
+                values.get("name"), values.get("arguments", {}), self._shown_argument
             ),
         }
         handler = handlers.get(method)
         if handler is None:
             raise RpcError(METHOD_NOT_FOUND, f"Unknown method: {method}")
         return handler(params, scope)
+
+    def _shown_argument(self, text: str | None) -> str | None:
+        return outgoing(self.ctx.masker.mask_text(text), self.ctx.masker)
 
     def _initialize(self, params: dict[str, object], _scope: Mapping[str, object]) -> dict[str, Any]:
         requested = params.get("protocolVersion")
@@ -593,6 +598,7 @@ class McpServer:
             via="mcp",
             tools=self.tools,
         )
+        payload = outgoing(payload, self.ctx.masker, HANDLES.get(str(params.get("name")), NOTHING))
         try:
             text = _dumps(payload)
         except (TypeError, ValueError):

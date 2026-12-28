@@ -35,7 +35,7 @@ import time
 from collections import Counter, OrderedDict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from types import MappingProxyType
+from types import MappingProxyType, NoneType
 from typing import Any, NamedTuple, Protocol, cast
 
 from sharpit.engine import sqltext
@@ -50,6 +50,8 @@ _MAX_EVICTED_TRACES = 16_384
 REENTRANT, FAILED = "reentrant", "failed"  # the dropped keys of offers without a readable source
 _MAX_DEPTH = 32  # deeper than any event a sensor builds: a cycle
 SCALAR_BYTES = 8  # estimate for a number, bool or None: the event's own field lengths, never sys.getsizeof
+_SCALARS = (str, int, NoneType, bool, float)
+_CONTAINERS = (dict, list)
 _COUNTS = {"ai": frozenset({"inputTokens", "outputTokens"})}  # AiPayload's Long token counts: numbers, not secrets
 DURABLE_STATUS_DEFAULTS: Mapping[str, int | bool] = MappingProxyType(
     {
@@ -119,20 +121,38 @@ def _snapshot(value: object, depth: int = 0) -> tuple[object, int]:
     """
     if depth > _MAX_DEPTH:
         raise ValueError("journal event nested too deep")
-    plain = _plain(value)
+    kind = type(value)
+    plain = value if kind in _CONTAINERS else _plain(value)
     if isinstance(plain, str):
         return plain, len(plain)
-    if isinstance(plain, Mapping):
-        copied: dict[str, object] = {}
-        size = 0
-        for key, item in cast("Mapping[object, object]", plain).items():
-            copied[str(key)], item_size = _snapshot(item, depth + 1)
-            size += len(str(key)) + item_size
-        return copied, size
     if isinstance(plain, list | tuple):
-        items = [_snapshot(item, depth + 1) for item in cast("Sequence[object]", plain)]
-        return [item for item, _ in items], sum(size for _, size in items)
-    return plain, SCALAR_BYTES
+        items: list[object] = []
+        size = 0
+        for item in cast("Sequence[object]", plain):
+            stored, item_size = _snapshot(item, depth + 1)
+            items.append(stored)
+            size += item_size
+        return items, size
+    if kind is not dict and not isinstance(plain, Mapping):  # ``Mapping`` last: its check is a call in Python
+        return plain, SCALAR_BYTES
+    # a scalar of exactly these types needs no copy, so it takes no call; below the last level it is too deep
+    scalars = ((), _SCALARS)[depth < _MAX_DEPTH]
+    copied: dict[str, object] = {}
+    size = 0
+    for key, item in cast("Mapping[object, object]", plain).items():
+        name = str(key)
+        size += len(name)
+        item_type = type(item)
+        if item_type not in scalars:
+            copied[name], item_size = _snapshot(item, depth + 1)
+            size += item_size
+        elif isinstance(item, str):
+            copied[name] = item
+            size += len(item)
+        else:
+            copied[name] = item
+            size += SCALAR_BYTES
+    return copied, size
 
 
 def _copied(event: Event) -> tuple[object, int, int]:
@@ -158,6 +178,8 @@ _QUOTED_KEY = re.compile(r"`(\w++)`(?=\s*+[:=])|\[(\w++)\](?=\s*+[:=])")
 
 
 _SHOWN = (str, bool, int, float, Mapping, list, tuple)  # what JSON and the masker read as they are
+
+_THREAD_KEYS = frozenset({"thread", "endThread"})
 
 
 def _plain(value: object) -> object:
@@ -248,6 +270,12 @@ def _mask(value: object, name: str, masker: Masker) -> object:
     if isinstance(shown, list | tuple):
         return [_mask(item, name, masker) for item in cast("Sequence[object]", shown)]
     return shown
+
+
+def _numbered_thread(key: str, value: str | None, masked: object, threads: dict[str, int] | None) -> object:
+    if threads is not None and key in _THREAD_KEYS and masked and masked != value:
+        return f"{masked} #{threads.setdefault(str(value), len(threads) + 1)}"
+    return masked
 
 
 def _started(event: Mapping[str, object], at: int) -> int:
@@ -633,16 +661,17 @@ class RuntimeJournal:
         """Return the SQL events accepted so far, at connection checkout."""
         return self._accepted.get("sql", 0)
 
-    def count_dropped(self, key: str) -> None:
-        """Count one offer a producer refused itself (a source not accepted, a record raised while it was building an
-        event). Under the lock the other writers hold. A call from a thread that already holds it (a finalizer inside a
-        read) is counted ``reentrant`` whatever its key: it must not add a key to a counter that read is walking."""
+    def count_dropped(self, key: str, count: int = 1) -> None:
+        """Count an offer a producer refused itself (a source not accepted, a record raised while it was building an
+        event), or ``count`` of them. Under the lock the other writers hold. A call from a thread that already holds it
+        (a finalizer inside a read) is counted ``reentrant`` whatever its key: it must not add a key to a counter that
+        read is walking."""
         held = self._owned()  # before taking the (reentrant) lock, which makes every caller its owner
         with self._lock:
             if key == REENTRANT or held:
-                self._reentrant += 1
+                self._reentrant += count
             else:
-                self._dropped[key] += 1
+                self._dropped[key] += count
 
     def records(self, source: str) -> tuple[dict[str, object], ...]:
         self.before_read()
@@ -651,8 +680,13 @@ class RuntimeJournal:
         return self._masked(source, events)
 
     def _masked(
-        self, source: str, events: Iterable[dict[str, object]], memo: dict[tuple[str, str | None], object] | None = None
+        self,
+        source: str,
+        events: Iterable[dict[str, object]],
+        memo: dict[tuple[str, str | None], object] | None = None,
+        threads: dict[str, int] | None = None,
     ) -> tuple[dict[str, object], ...]:
+        """``threads`` numbers the thread names that are masked: the readers of a view join events by thread."""
         counts = _COUNTS.get(source, frozenset())
         masker = self.masker
         # one read sees the same texts over and over (a statement's shape, a thread name, a request's id on each of its
@@ -670,7 +704,7 @@ class RuntimeJournal:
                 return _mask(value, key, masker)
             entry = (key, cast("str | None", value))
             if entry not in memo:
-                memo[entry] = _mask(value, key, masker)
+                memo[entry] = _numbered_thread(key, entry[1], _mask(value, key, masker), threads)
             return memo[entry]
 
         return tuple({key: shown(key, value) for key, value in event.items()} for event in events)
@@ -726,7 +760,8 @@ class RuntimeJournal:
         memo: dict[tuple[str, str | None], object] = {}
         if totals is not None and counted is not None:
             totals.append(self._masked_totals(counted, memo))
-        return status, {s: self._masked(s, events, memo) for s, events in held.items()}, newest, horizon
+        threads: dict[str, int] = {}
+        return status, {s: self._masked(s, events, memo, threads) for s, events in held.items()}, newest, horizon
 
     def evicted_request_of(self, trace_id: str | None) -> bool:
         """Whether an HTTP request with ``trace_id`` was evicted from the ring."""

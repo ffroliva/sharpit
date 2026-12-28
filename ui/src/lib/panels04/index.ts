@@ -4,6 +4,7 @@ import { implemented as database_advisor } from './database_advisor';
 import { implemented as fastapi } from './fastapi';
 import { implemented as fastapi_security } from './fastapi_security';
 import { implemented as mysql } from './mysql';
+import { implemented as oracle } from './oracle';
 import { implemented as postgresql } from './postgresql';
 import { implemented as security } from './security';
 import { implemented as security_logs } from './security_logs';
@@ -16,6 +17,7 @@ export const PANEL_04_IMPLEMENTED = {
   transactions,
   postgresql,
   mysql,
+  oracle,
   traces,
   security,
   'security-logs': security_logs,

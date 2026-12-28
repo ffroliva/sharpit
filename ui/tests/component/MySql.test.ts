@@ -153,3 +153,13 @@ it('renders the section rows and limitations from the POST answer without a seco
   expect(text()).toContain('row limit reached');
   expect(h.calls('GET')).toEqual(['api/mysql']);
 });
+
+it('numbers a name that two dataSources share, and leaves a unique one as it is', async () => {
+  const one = dataSource([]);
+  const shared = { ...read([]), dataSources: [one, { ...one, name: 'other' }, one] };
+  h.route((url) => (url === 'api/mysql' ? json(200, shared) : undefined));
+  h.mount(MySql, { panel: panel('mysql') });
+  const names = [`${one.name} (1)`, 'other', `${one.name} (2)`];
+  await until(() => expect([...h.target.querySelectorAll('section.block h2.mono')].map((el) => el.textContent)).toEqual(names));
+  expect([...h.target.querySelectorAll('section.block')].slice(0, 3).map((el) => el.getAttribute('aria-label'))).toEqual(names);
+});

@@ -9,7 +9,7 @@ import pytest
 from sharpit.engine.activation import ActivationStatus
 from sharpit.engine.context import SharpitContext
 from sharpit.engine.tools import CallContext, ToolCallError, call_tool
-from sharpit.engine.tools04 import database_advisor, mysql, pentesting, postgresql
+from sharpit.engine.tools04 import database_advisor, mysql, oracle, pentesting, postgresql
 from sharpit.settings import load_settings
 
 
@@ -67,7 +67,7 @@ class _LiveLoop:
 
 def _install_spies(monkeypatch: pytest.MonkeyPatch, ctx: SharpitContext) -> dict[str, list[asyncio.AbstractEventLoop]]:
     seen: dict[str, list[asyncio.AbstractEventLoop]] = {
-        name: [] for name in ("pentest", "mysql_read", "postgresql", "advisor")
+        name: [] for name in ("pentest", "mysql_read", "oracle_read", "postgresql", "advisor")
     }
 
     def coroutine(name: str, value: dict[str, Any]):
@@ -79,10 +79,13 @@ def _install_spies(monkeypatch: pytest.MonkeyPatch, ctx: SharpitContext) -> dict
 
     monkeypatch.setattr(pentesting, "TOOL_WAIT_TIMEOUT", 1)
     monkeypatch.setattr(mysql, "TOOL_WAIT_TIMEOUT", 1)
+    monkeypatch.setattr(oracle, "TOOL_WAIT_TIMEOUT", 1)
     monkeypatch.setattr(postgresql, "TOOL_WAIT_TIMEOUT", 1)
     monkeypatch.setattr(database_advisor, "TOOL_WAIT_TIMEOUT", 1)
     monkeypatch.setattr(mysql, "refresh_mysql", coroutine("mysql_read", {}))
     monkeypatch.setattr(mysql, "summary", lambda value: value)
+    monkeypatch.setattr(oracle, "read_oracle", coroutine("oracle_read", {}))
+    monkeypatch.setattr(oracle, "summary", lambda value: value)
     monkeypatch.setattr(postgresql, "refresh_postgresql", coroutine("postgresql", {}))
     monkeypatch.setattr(postgresql, "summary", lambda value: value)
     monkeypatch.setattr(database_advisor, "run_scan", coroutine("advisor", {}))
@@ -104,7 +107,7 @@ def test_each_tool_uses_the_loop_serving_its_request(monkeypatch: pytest.MonkeyP
     seen = _install_spies(monkeypatch, ctx)
     try:
         for loop in (second.loop, first.loop):
-            for name in ("pentest_scan", "mysql_read", "postgresql_read", "database_advisor_scan"):
+            for name in ("pentest_scan", "mysql_read", "oracle_read", "postgresql_read", "database_advisor_scan"):
                 call_tool(_call(ctx, loop), name, {}, via="cli")
         for loops in seen.values():
             assert loops == [second.loop, first.loop]
@@ -146,9 +149,10 @@ def test_cli_database_actions_use_cli_request_loop(monkeypatch: pytest.MonkeyPat
     ctx.capture.loop = asyncio.new_event_loop()  # an unrelated, non-running loop must not be selected
     seen = _install_spies(monkeypatch, ctx)
     try:
-        for name in ("mysql_read", "postgresql_read", "database_advisor_scan"):
+        for name in ("mysql_read", "oracle_read", "postgresql_read", "database_advisor_scan"):
             call_tool(_call(ctx, host.loop), name, {}, via="cli")
         assert seen["mysql_read"] == [host.loop]
+        assert seen["oracle_read"] == [host.loop]
         assert seen["postgresql"] == [host.loop]
         assert seen["advisor"] == [host.loop]
     finally:

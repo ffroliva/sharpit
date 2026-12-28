@@ -125,3 +125,22 @@ it('lets the browser handle Tab and Shift+Tab from a non-tabbable element inside
     expect(document.activeElement).toBe(scrollRegion);
   }
 });
+
+it('does not steal Tab when focus is inside another dialog', () => {
+  makeButton('First');
+  const other = document.createElement('dialog');
+  other.setAttribute('open', '');
+  const input = document.createElement('input');
+  other.append(input);
+  document.body.append(other);
+  try {
+    input.focus();
+    const event = tabEvent(false);
+    input.dispatchEvent(event);
+    trapTab(root, event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(input);
+  } finally {
+    other.remove();
+  }
+});

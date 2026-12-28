@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import http.client
 import http.server
 import inspect
 import json
 import os
 import secrets
+import ssl
 import subprocess
 import sys
 import textwrap
@@ -544,6 +546,9 @@ def test_b6_internal_osv_and_epss_sends_are_never_checked(tmp_path: Path, live_a
     assert rows == []
 
 
+REFUSED_WITHIN = 0.25  # s: Linux refuses at once; Windows retries a closed port for 2 s, so there the client gives up
+
+
 def test_b11_refused_connection_checks_urllib_but_not_requests(tmp_path: Path, live_audit: list[Any]) -> None:
     del live_audit
     requests = pytest.importorskip("requests")
@@ -556,7 +561,7 @@ def test_b11_refused_connection_checks_urllib_but_not_requests(tmp_path: Path, l
     @app.get("/refused-urllib")
     def refused_urllib(q: str) -> str:
         with contextlib.suppress(Exception):
-            opener.open(f"{closed_base}/u/{q}", timeout=2)
+            opener.open(f"{closed_base}/u/{q}", timeout=REFUSED_WITHIN)
         return "ok"
 
     @app.get("/refused-requests")
@@ -565,7 +570,7 @@ def test_b11_refused_connection_checks_urllib_but_not_requests(tmp_path: Path, l
         session.trust_env = False
         try:
             with contextlib.suppress(Exception):
-                session.get(f"{closed_base}/r/{q}", timeout=2)
+                session.get(f"{closed_base}/r/{q}", timeout=REFUSED_WITHIN)
         finally:
             session.close()
         return "ok"
@@ -1080,9 +1085,16 @@ async def _urllib_open(url: str) -> None:
     sys.audit("urllib.Request", url, None, {}, "GET")  # what ``urlopen`` raises before it connects
 
 
+@functools.cache
+def _tls() -> ssl.SSLContext:
+    """One for every connection: a default one each reads the machine's certificate store, 0.1 s on Windows."""
+    return ssl.create_default_context()
+
+
 async def _http_client_send(url: str) -> None:
     host, _, target = url.removeprefix("https://").partition("/")
-    sys.audit("http.client.send", http.client.HTTPSConnection(host), f"GET /{target} HTTP/1.1\r\n\r\n".encode())
+    connection = http.client.HTTPSConnection(host, context=_tls())
+    sys.audit("http.client.send", connection, f"GET /{target} HTTP/1.1\r\n\r\n".encode())
 
 
 HOST_CLIENTS = {"urllib": _urllib_open, "http.client": _http_client_send, "httpx": _httpx_get, "aiohttp": _aiohttp_get}

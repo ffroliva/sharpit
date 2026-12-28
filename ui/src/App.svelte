@@ -40,6 +40,7 @@
   import Fastapi from './views/Fastapi.svelte';
   import FastapiSecurity from './views/FastapiSecurity.svelte';
   import MySql from './views/MySql.svelte';
+  import Oracle from './views/Oracle.svelte';
   import PostgreSql from './views/PostgreSql.svelte';
   import Security from './views/Security.svelte';
   import SecurityLogs from './views/SecurityLogs.svelte';
@@ -187,14 +188,14 @@
           <p>{routePanelState(current)?.reason}</p>
         </div>
       {:else}
-        {#key `${current.id}|${$route.q}|${epoch}`}
+        {#key `${current.id}|${$route.q}|${$route.request ?? ''}|${epoch}`}
           {#if current.id === 'overview'}<Overview {panels} />
           {:else if current.id === 'config'}<Config q={$route.q} />
           {:else if current.id === 'mappings'}<Mappings q={$route.q} />
           {:else if current.id === 'loggers'}<Loggers panel={current} q={$route.q} />
           {:else if current.id === 'beans'}<Beans q={$route.q} />
           {:else if current.id === 'vulnerabilities'}<Vulnerabilities panel={current} />
-          {:else if current.id === 'activity'}<Activity q={$route.q} />
+          {:else if current.id === 'activity'}<Activity q={$route.q} request={$route.request ?? ''} />
           {:else if current.id === 'http-exchanges'}<HttpExchanges q={$route.q} />
           {:else if current.id === 'exceptions'}<Exceptions panel={current} />
           {:else if current.id === 'log-tail'}<LogTail />
@@ -215,6 +216,7 @@
           {:else if current.id === 'transactions' && panelImplemented('transactions')}<Transactions panel={current} />
           {:else if current.id === 'postgresql' && panelImplemented('postgresql')}<PostgreSql panel={current} />
           {:else if current.id === 'mysql' && panelImplemented('mysql')}<MySql panel={current} />
+          {:else if current.id === 'oracle' && panelImplemented('oracle')}<Oracle panel={current} />
           {:else if current.id === 'traces' && panelImplemented('traces')}<Traces panel={current} />
           {:else if current.id === 'security' && panelImplemented('security')}<Security panel={current} />
           {:else if current.id === 'security-logs' && panelImplemented('security-logs')}<SecurityLogs panel={current} />

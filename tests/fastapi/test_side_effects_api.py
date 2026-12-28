@@ -15,7 +15,15 @@ def test_side_effects_rest_uses_the_service_when_a_ringed_sensor_is_configured(r
     assert report["available"] is True
     assert next(item for item in report["sensors"] if item["id"] == "files")["state"] == "recording"
     assert page["available"] is True
-    assert list(page) == ["available", "unavailableReason", "sensor", "rows", "page", "limitations"]
+    assert list(page) == [
+        "available",
+        "unavailableReason",
+        "sensor",
+        "rows",
+        "page",
+        "limitations",
+        "requestsNotSampled",
+    ]
 
 
 def test_panels_list_side_effects_available_while_a_sensor_lane_is_armed(recorded_audit_hook: object) -> None:

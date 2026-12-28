@@ -380,13 +380,19 @@ def leak_and_replace(db: Any, times: int) -> None:
 
 @pytest.fixture
 def frozen_heap() -> Iterator[None]:
-    """For a test that collects once for each pool: what the process already holds is left out of each collection."""
+    """For a test that collects once for each pool: what the process already holds is left out of each collection.
+
+    It stays frozen only where conftest froze the collected tests, which ``gc.unfreeze()`` would bring back: in a run
+    that holds a timing file, the budgets after this test need the whole heap.
+    """
+    frozen = gc.get_freeze_count()
     gc.collect()
     gc.freeze()
     try:
         yield
     finally:
-        gc.unfreeze()
+        if not frozen:
+            gc.unfreeze()
 
 
 def pool_demand(shop: Shop) -> str:

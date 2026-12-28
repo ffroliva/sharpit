@@ -15,7 +15,9 @@ from conftest import golden as legacy_golden
 from golden import UnverifiedParityWarning, assert_enum_values, assert_parity, bootui_ids
 from sharpit.engine.panels import PANELS
 
-PANELS_23 = Path(__file__).resolve().parent / "fixtures" / "bootui" / "2.3.0" / "panels.json"
+LATER_PANELS = [
+    Path(__file__).resolve().parent / "fixtures" / "bootui" / version / "panels.json" for version in ("2.3.0", "2.8.0")
+]
 
 
 @pytest.fixture
@@ -46,8 +48,9 @@ def _parity_error(
 def test_golden_id_mapping_covers_panel_ids() -> None:
     ids = bootui_ids()
     bootui_panel_ids = {panel["id"] for panel in legacy_golden("panels")["panels"]}
-    # the legacy capture predates BootUI 2.3.0's panels (W6 agent sensors, runtime-insights): its manifest lists them
-    bootui_panel_ids |= {panel["id"] for panel in json.loads(PANELS_23.read_text(encoding="utf-8"))["panels"]}
+    # the legacy capture predates BootUI 2.3.0's panels (W6 agent sensors, runtime-insights) and Oracle (2.8.0)
+    for manifest in LATER_PANELS:
+        bootui_panel_ids |= {panel["id"] for panel in json.loads(manifest.read_text(encoding="utf-8"))["panels"]}
     assert set(ids.values()) == {panel.id for panel in PANELS}
     assert set(ids) <= bootui_panel_ids
     assert ids["hibernate-statistics"] == "sqlalchemy-statistics"

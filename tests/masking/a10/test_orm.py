@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
-from tests.masking.a10.conftest import plant_fails
+from tests.masking.scratch_tree import plant_fails
 
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.sqla import orm

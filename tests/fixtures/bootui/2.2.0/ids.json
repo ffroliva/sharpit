@@ -22,6 +22,7 @@
   "transactions": "transactions",
   "postgresql": "postgresql",
   "mysql": "mysql",
+  "oracle": "oracle",
   "traces": "traces",
   "security": "security",
   "security-logs": "security-logs",

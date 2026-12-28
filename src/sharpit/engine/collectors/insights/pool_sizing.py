@@ -355,7 +355,7 @@ def _counts(pool: _Pool) -> dict[str, object]:
         "p99ActiveConnections": p99,
         "meanActiveConnections": None if mean is None else round(mean, 2),
         "nonSqlHoldPercent": _share(hold.non_sql_ns, hold),
-        "outboundCallHoldPercent": _share(hold.outbound_ns, hold) if hold.outbound_ns else None,  # AI calls only
+        "outboundCallHoldPercent": _share(hold.outbound_ns, hold) if hold.outbound_ns else None,
         "maxConcurrentConnectionsPerRequest": measurement.most_per_request if in_requests else None,
     }
 
@@ -432,7 +432,7 @@ def _pool_limitations(pool: _Pool) -> list[str]:
     return limitations
 
 
-def _measured_limitations(measurement: Measurement) -> list[str]:
+def _measured_limitations(snapshot: Snapshot, measurement: Measurement) -> list[str]:
     limitations: list[str] = []
     if (most := measurement.most_per_request) >= 2:
         limitations.append(
@@ -442,7 +442,7 @@ def _measured_limitations(measurement: Measurement) -> list[str]:
         )
     if measurement.connect_errors:
         limitations.append(f"Excluded {counted(measurement.connect_errors, 'failed connect')} from the checkouts.")
-    if measurement.hold.total_ns:
+    if measurement.hold.total_ns and not snapshot.available("rest-client"):
         limitations.append(
             "Outbound HTTP calls are not recorded, so the share of the hold time in outbound calls covers AI calls "
             "only."
@@ -460,8 +460,8 @@ def _validation_steps(pool: _Pool, status: str) -> list[str]:
     if status == SHORTEN_HOLD_TIME_FIRST:
         return [
             *steps,
-            "Inspect `pool-demand` and `connections-per-request` in Runtime Insights to shorten transaction scope, fix "
-            "unclosed leaks, or eliminate nested checkouts first.",
+            "Inspect `pool-demand`, `transaction-across-remote-call` and `connections-per-request` in Runtime Insights "
+            "to shorten transaction scope, fix unclosed leaks, or eliminate nested checkouts first.",
             "Re-run the same steady-state workload and re-check pool sizing before raising the pool size.",
         ]
     return [
@@ -504,7 +504,7 @@ def _row(pool: _Pool, observation_id: str | None) -> dict[str, object]:
             *LIMITATIONS,
             *_window_limitations(pool),
             *_pool_limitations(pool),
-            *(_measured_limitations(pool.measurement) if pool.measurement and pool.counted else ()),
+            *(_measured_limitations(pool.snapshot, pool.measurement) if pool.measurement and pool.counted else ()),
         ],
         "validationSteps": _validation_steps(pool, decision.status),
     }

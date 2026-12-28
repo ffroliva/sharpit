@@ -253,11 +253,11 @@ def _make_connect(real: Callable[..., sqlite3.Connection]) -> Callable[..., sqli
 
 def _count_preexisting() -> int:
     """Connections that already exist, minus those owned by coverage, pytest, aiosqlite or SQLAlchemy."""
-    conns: list[object] = []
-    for obj in gc.get_objects():
-        kind = cast("type[object]", type(obj))  # never isinstance: a proxy's __class__ would run its own code
-        if issubclass(kind, sqlite3.Connection) and not issubclass(kind, _TracedConnectionMixin):
-            conns.append(obj)
+    connection, traced = sqlite3.Connection, _TracedConnectionMixin
+    # never isinstance or a set of classes: a proxy's __class__, a metaclass's __hash__ would run their own code; never
+    # id() for each object either: it raises an audit event, which a hook of the host would answer that often
+    found = [obj for obj in cast("list[object]", gc.get_objects()) if issubclass(type(obj), connection)]
+    conns = [obj for obj in found if not issubclass(type(obj), traced)]
     if not conns:  # gc.get_referrers() with no arguments would still walk the whole heap
         return 0
     owned = _owned_elsewhere(conns)
@@ -290,16 +290,21 @@ def _referenced(obj: object, ids: Container[int]) -> set[int]:
     return {id(ref) for ref in gc.get_referents(obj) if id(ref) in ids}
 
 
+def _untraced_classes() -> list[type[object]]:
+    """``sqlite3.Connection`` and every subclass of it at any depth, a caller's factory class, but the source's own."""
+    kinds: list[type[object]] = [sqlite3.Connection]
+    for kind in kinds:  # grows as it is read
+        kinds += [sub for sub in type.__subclasses__(kind) if not issubclass(sub, _TracedConnectionMixin)]
+    return kinds
+
+
 def _references() -> tuple[int, ...]:
     """Changes when a connection the source does not trace, or a name bound to ``connect``, comes or goes: a connection
     refers to its class. No walk, so every attach can ask whether the last scan still holds.
 
     shortcut: one that comes while another goes is not noticed; count per connection when that is not enough.
     """
-    kinds: list[type] = [sqlite3.Connection]
-    for kind in kinds:  # grows as it is read: a caller's factory classes, at any depth
-        kinds += [sub for sub in type.__subclasses__(kind) if not issubclass(sub, _TracedConnectionMixin)]
-    return (*(sys.getrefcount(kind) for kind in kinds), sys.getrefcount(dbapi2.connect))
+    return (*(sys.getrefcount(kind) for kind in _untraced_classes()), sys.getrefcount(dbapi2.connect))
 
 
 def _scan() -> tuple[int, bool, list[str]]:
@@ -381,16 +386,15 @@ def preexisting_connections() -> int:
 
 def early_aliases() -> list[str]:
     """``"<module>.<name>"`` for module globals bound to the original ``sqlite3.connect`` or ``dbapi2.connect``."""
-    originals: list[object] = [f for f in (_real, dbapi2.connect) if f is not None]
+    original: object = dbapi2.connect
+    real: object = original if _real is None else _real  # every global of every module is read: no call for each
     found: list[str] = []
     for name, module in tuple(sys.modules.items()):  # a snapshot: imports on other threads
         if name in _SKIPPED_MODULES or name == __name__ or name.startswith("sqlalchemy.") or name == "sqlalchemy":
             continue
         try:
-            namespace = vars(module)
-            found += [
-                f"{name}.{attr}" for attr, value in tuple(namespace.items()) if any(value is o for o in originals)
-            ]
+            namespace = tuple(vars(module).items())
+            found += [f"{name}.{attr}" for attr, value in namespace if value is real or value is original]
         except TypeError:  # an entry without a __dict__
             continue
     return found

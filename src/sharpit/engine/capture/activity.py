@@ -47,11 +47,12 @@ REPORT_KEYS = (
     "pageInfo",
     "persistenceOption",
     "origins",
+    "sampling",
 )
 PROFILE_KEYS = (
     "available", "unavailableReason", "request", "sql", "sqlGroups", "sqlCorrelationApproximate", "exceptions",
     "security", "trace", "timing", "notes", "restCalls", "cacheAccesses", "sections", "correlationTiers",
-    "approximate",
+    "approximate", "childrenSampled",
 )  # fmt: skip
 EVICTED = "Request is no longer in the buffer"
 LEFT_OUT_PROFILE = "Request was not recorded because adaptive sampling left it out"
@@ -215,7 +216,7 @@ def _request_entries(
     return entries
 
 
-def _sql_entries(statements: list[dict[str, Any]], request_ids: set[str]) -> list[dict[str, Any]]:
+def _sql_entries(statements: list[dict[str, Any]], request_ids: set[str], masker: Masker) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     for s in statements:
         rid = s["traceId"]
@@ -229,7 +230,7 @@ def _sql_entries(statements: list[dict[str, Any]], request_ids: set[str]) -> lis
                 detail=None if s["success"] else s["errorMessage"],
                 durationMs=s["durationMillis"],
                 correlationId=rid,
-                thread=s["thread"],
+                thread=masker.mask_name(s["thread"]),
                 parentId=rid if rid in request_ids else None,
             )
         )
@@ -397,6 +398,19 @@ def activity_report(
     return _buffer_report(ctx, type, severity, since, limit, q, notes)
 
 
+def _sampling_status(journal: RuntimeJournal | None) -> dict[str, int | bool] | None:
+    """Current adaptive sampling state for the Live Activity feed, or ``None`` when sampling is off."""
+    sampler = None if journal is None else journal.sampler
+    if sampler is None:
+        return None
+    return {
+        "aboveThreshold": sampler.currently_above_threshold,
+        "thresholdPerSecond": sampler.settings.threshold_per_second,
+        "sampledRequests": sampler.sampled,
+        "unsampledRequests": sampler.unsampled,
+    }
+
+
 def _journal_report(
     ctx: SharpitContext, journal: RuntimeJournal, query: FeedFilter, limit: int | None, window_warning: bool
 ) -> dict[str, Any] | None:
@@ -420,6 +434,7 @@ def _journal_report(
         "pageInfo": None,
         "persistenceOption": None,
         "origins": [],
+        "sampling": _sampling_status(journal),
     }
 
 
@@ -453,7 +468,7 @@ def _buffer_report(
 
     entries = [
         *_request_entries(exchanges, sql_by_request, settings),
-        *_sql_entries(statements, request_ids),
+        *_sql_entries(statements, request_ids, ctx.masker),
         *_exception_entries(groups, request_ids),
     ]
     entries.sort(key=lambda e: e["timestamp"], reverse=True)
@@ -474,16 +489,17 @@ def _buffer_report(
         "pageInfo": None,
         "persistenceOption": None,
         "origins": [],
+        "sampling": _sampling_status(ctx.capture.journal),
     }
 
 
-def _unavailable_profile(reason: str) -> dict[str, Any]:
+def _unavailable_profile(reason: str, *, children_sampled: bool | None = None) -> dict[str, Any]:
     """``RequestProfileDto.unavailable``."""
     profile: dict[str, Any] = dict.fromkeys(PROFILE_KEYS)
     profile.update(
         available=False, unavailableReason=reason, sql=[], sqlGroups=[], sqlCorrelationApproximate=False,
         exceptions=[], security=[], notes=[], restCalls=[], cacheAccesses=[], sections=[], correlationTiers=[],
-        approximate=False,
+        approximate=False, childrenSampled=children_sampled,
     )  # fmt: skip
     return profile
 
@@ -495,7 +511,7 @@ def request_profile(ctx: SharpitContext, request_id: str) -> dict[str, Any]:
     if row is None:
         journal = ctx.capture.journal
         if "requests" in found and journal is not None and journal.was_unsampled(request_id):
-            return _unavailable_profile(LEFT_OUT_PROFILE)
+            return _unavailable_profile(LEFT_OUT_PROFILE, children_sampled=False)
         return _unavailable_profile(EVICTED)
     request = {k: row[k] for k in EXCHANGE_KEYS}
     if not ctx.settings.panels["http-exchanges"].enabled:  # the headers belong to that panel (spec §7.4)
@@ -504,14 +520,15 @@ def request_profile(ctx: SharpitContext, request_id: str) -> dict[str, Any]:
     approximate = any(s["timestamp"] > row["endNs"] for s in statements)
     sql_ms = sum(s["durationMillis"] for s in statements)
     total = row["durationMs"]
-    sampled = row.get("childrenSampled") is not False
+    children_sampled = row.get("childrenSampled")
+    sampled = children_sampled is not False
     share = round(10000 * sql_ms / total) / 100 if sampled and total > 0 else None
     notes = [*([] if sampled else [NOT_SAMPLED_NOTE]), *([APPROXIMATE] if approximate else [])]
     return {
         "available": True,
         "unavailableReason": None,
         "request": request,
-        "sql": [entry_dto(s) for s in statements],
+        "sql": [entry_dto(s, ctx.masker) for s in statements],
         "sqlGroups": _groups(statements, ctx.settings.activity_n_plus_one_threshold),
         "sqlCorrelationApproximate": approximate,
         "exceptions": found["exceptions"].request_occurrences(request_id) if "exceptions" in found else [],
@@ -529,6 +546,7 @@ def request_profile(ctx: SharpitContext, request_id: str) -> dict[str, Any]:
         "sections": [],
         "correlationTiers": [],
         "approximate": approximate,
+        "childrenSampled": children_sampled,
     }
 
 

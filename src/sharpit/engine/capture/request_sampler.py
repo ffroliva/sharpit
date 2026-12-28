@@ -121,6 +121,16 @@ class RequestSampler:
         """Whether a request was left out, or the last one arrived above the threshold."""
         return self.above_threshold or self.unsampled > 0
 
+    @property
+    def currently_above_threshold(self) -> bool:
+        """Whether arrivals in the current rolling second exceed the threshold (BootUI ``currentlyAboveThreshold``)."""
+        window = max(0, self._clock() - self._origin) // _SUB_WINDOW
+        rolling = 0
+        for packed in self._arrivals:
+            if 0 <= window - (packed >> _BITS) < _SUB_WINDOWS:
+                rolling += packed & _COUNT
+        return rolling > self.settings.threshold_per_second
+
     def left_out(self, of_the_others: str) -> list[str]:
         """A warning with whole-run counts once any request was left out, else empty."""
         if self.unsampled == 0:

@@ -169,7 +169,9 @@ def test_no_error_message_holds_a_declared_value(pytester: pytest.Pytester, work
     body, options = ERRORS[says]
     pytester.makeini(INI)
     pytester.makepyfile(test_app=f"import pytest\n{body}\n")
-    result = pytester.runpytest_subprocess(*f"--sharpit --sharpit-no-advisors -q {options} {workers}".split())
+    # only what the run says is read: without a worker it needs no process of its own
+    run = pytester.runpytest_subprocess if workers else pytester.runpytest_inprocess
+    result = run(*f"--sharpit --sharpit-no-advisors -q {options} {workers}".split())
     lines = [line for line in (*result.outlines, *result.errlines) if says in line]
     assert result.ret != 0
     assert {tuple(_windows(line)) for line in lines} == {()}

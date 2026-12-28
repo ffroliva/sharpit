@@ -128,6 +128,7 @@ OPTIONAL_LIBRARIES: dict[str, tuple[str, ...]] = {
         "database-advisor",
         "postgresql",
         "mysql",
+        "oracle",
     ),
     "OpenTelemetry": ("traces",),
     "prometheus-client": ("metrics",),

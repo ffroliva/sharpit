@@ -224,11 +224,11 @@ def _connection_item(
         return _failed_checkout_item(event, ds, offset_ms, thread, thread_kind)
     wait, statements = int_or_none(event.get("waitNanos")), int_or_none(event.get("statements"))
     waited = "wait not measured" if wait is None else f"waited {wait // 1_000} µs"
-    ran = (
-        "number of statements unknown"
-        if statements is None
-        else f"{statements} statement{'' if statements == 1 else 's'}"
-    )
+    if statements is None:
+        ran = "number of statements unknown"
+    else:
+        suffix = "" if statements == 1 else "s"
+        ran = f"{statements} statement{suffix}"
     return {
         "source": "connection",
         "label": "Connection held" + ("" if ds is None else f" from {ds}"),
@@ -379,11 +379,12 @@ def _rest_client_item(
 ) -> dict[str, Any]:
     status = int_or_none(event.get("status"))
     failed = bool(event.get("failed"))
-    outcome = "failed" if failed or status is None else str(status)
+    unanswered = "cancelled" if event.get("cancelled") and not failed else "failed"
+    outcome = unanswered if failed or status is None else str(status)
     method = text_or_none(event.get("method")) or ""
-    authority = text_or_none(event.get("authority")) or ""
+    host = text_or_none(event.get("host")) or ""
     path = text_or_none(event.get("path")) or ""
-    summary = f"{method} {authority}{path} → {outcome}".strip()
+    summary = f"{method} {host}{path} → {outcome}".strip()
     return {
         "source": "rest-client",
         "label": summary,
@@ -464,6 +465,36 @@ def timeline_item(event: Mapping[str, object], request_start: int, masker: Maske
     return None if builder is None else builder(event, offset_ms, dur_micros, thread, thread_kind)
 
 
+def _orm_flush_item(
+    flush: Mapping[str, object],
+    event_ms: int,
+    request_start: int,
+    bound: str,
+    thread: str | None,
+    thread_kind: str | None,
+) -> dict[str, Any]:
+    auto = flush.get("auto")
+    if auto:
+        label = "Auto-flush before a query"
+    elif "auto" in flush and auto is None:
+        label = "Flush of unknown origin"
+    else:
+        label = "Flush"
+    nanos = int_or_none(flush.get("durationNanos", 0))
+    entities = int_or(flush.get("entities"), 0)
+    noun = "entity" if entities == 1 else "entities"
+    return {
+        "source": "orm",
+        "label": label,
+        "detail": f"{bound}{entities} {noun} in context",
+        "offsetMillis": event_ms + int_or(flush.get("offsetNanos"), 0) // 1_000_000 - request_start,
+        "durationMicros": None if nanos is None else nanos // 1_000,
+        "severity": "WARN" if auto else "OK",
+        "thread": thread,
+        "threadKind": thread_kind,
+    }
+
+
 def orm_flushes(event: Mapping[str, object], request_start: int) -> list[dict[str, Any]]:
     """Expand ``flushTimeline`` entries on an ORM event into timeline items."""
     raw_flushes = event.get("flushTimeline")
@@ -473,28 +504,11 @@ def orm_flushes(event: Mapping[str, object], request_start: int) -> list[dict[st
     thread = text_or_none(event.get("thread"))
     thread_kind = text_or_none(event.get("threadKind"))
     bound = "at least " if event.get("entitiesLowerBound") else ""
-    items: list[dict[str, Any]] = []
-    for raw_flush in cast("Iterable[object]", raw_flushes):
-        if not isinstance(raw_flush, Mapping):
-            continue
-        flush = cast("Mapping[str, object]", raw_flush)
-        auto = flush.get("auto")
-        origin = "Flush of unknown origin" if "auto" in flush and auto is None else "Flush"
-        nanos = int_or_none(flush.get("durationNanos", 0))
-        entities = int_or(flush.get("entities"), 0)
-        items.append(
-            {
-                "source": "orm",
-                "label": "Auto-flush before a query" if auto else origin,
-                "detail": f"{bound}{entities} {'entity' if entities == 1 else 'entities'} in context",
-                "offsetMillis": event_ms + int_or(flush.get("offsetNanos"), 0) // 1_000_000 - request_start,
-                "durationMicros": None if nanos is None else nanos // 1_000,
-                "severity": "WARN" if auto else "OK",
-                "thread": thread,
-                "threadKind": thread_kind,
-            }
-        )
-    return items
+    return [
+        _orm_flush_item(cast("Mapping[str, object]", raw_flush), event_ms, request_start, bound, thread, thread_kind)
+        for raw_flush in cast("Iterable[object]", raw_flushes)
+        if isinstance(raw_flush, Mapping)
+    ]
 
 
 def sql_start_nanos(event: Mapping[str, object]) -> int | None:

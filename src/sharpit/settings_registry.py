@@ -80,7 +80,7 @@ def _min_two_int(raw: object) -> int:
 
 
 def _row_limit(raw: object) -> int:
-    """PostgreSQL/MySQL row limits: 1..2147483646, so ``limit + 1`` (one past, to detect truncation) fits an int4."""
+    """The database panels' row limits, 1..2147483646: ``limit + 1`` (one past, to detect truncation) fits an int4."""
     n = _int(raw)
     if n > 2147483646:
         raise ValueError(raw)
@@ -388,6 +388,14 @@ SPECS: dict[str, tuple[_Parser, Any]] = {
     "mysql_max_lock_waits": (_row_limit, None),
     "mysql_max_replication_channels": (_row_limit, None),
     "mysql_max_settings": (_row_limit, None),
+    "oracle_max_sessions": (_row_limit, None),
+    "oracle_max_statements": (_row_limit, None),
+    "oracle_max_waits": (_row_limit, None),
+    "oracle_max_indexes": (_row_limit, None),
+    "oracle_max_tables": (_row_limit, None),
+    "oracle_max_tablespaces": (_row_limit, None),
+    "oracle_max_locks": (_row_limit, None),
+    "oracle_max_settings": (_row_limit, None),
     "database_advisor_max_tables": (_int, None),
     "database_advisor_max_columns": (_int, None),
     "database_advisor_max_indexes_per_table": (_int, None),
@@ -456,6 +464,8 @@ _ENTRY_LIMIT = "Entry count limit, not a credential."
 _INDEX_LIMIT = "Index count limit, not a credential."
 _TABLE_LIMIT = "Table count limit, not a credential."
 _SESSION_LIMIT = "Session count limit, not a credential."
+_STATEMENT_LIMIT = "Statement count limit, not a credential."
+_SETTING_LIMIT = "Setting count limit, not a credential."
 _RATE_LIMIT = "Requests per second, not a credential."
 
 _NON_CREDENTIAL_FIELDS = {
@@ -555,24 +565,32 @@ _NON_CREDENTIAL_FIELDS = {
     "resources_jfr_max_duration": "Profiling duration limit, not a credential.",
     "security_logs_max_logs": "Log count limit, not a credential.",
     "postgresql_max_sessions": _SESSION_LIMIT,
-    "postgresql_max_statements": "Statement count limit, not a credential.",
+    "postgresql_max_statements": _STATEMENT_LIMIT,
     "postgresql_max_indexes": _INDEX_LIMIT,
     "postgresql_max_tables": _TABLE_LIMIT,
     "postgresql_max_vacuum_tables": "Vacuum table count limit, not a credential.",
     "postgresql_max_replicas": "Replica count limit, not a credential.",
-    "postgresql_max_settings": "Setting count limit, not a credential.",
+    "postgresql_max_settings": _SETTING_LIMIT,
     "transactions_enabled": _FLAG,
     "transactions_recording": "Boolean recording option, not a credential.",
     "transactions_max_entries": _ENTRY_LIMIT,
     "transactions_slow_transaction_threshold_millis": "Transaction duration threshold, not a credential.",
     "transactions_connection_hold_threshold_millis": "Connection duration threshold, not a credential.",
     "mysql_max_sessions": _SESSION_LIMIT,
-    "mysql_max_statements": "Statement count limit, not a credential.",
+    "mysql_max_statements": _STATEMENT_LIMIT,
     "mysql_max_indexes": _INDEX_LIMIT,
     "mysql_max_tables": _TABLE_LIMIT,
     "mysql_max_lock_waits": "Lock wait count limit, not a credential.",
     "mysql_max_replication_channels": "Replication channel count limit, not a credential.",
-    "mysql_max_settings": "Setting count limit, not a credential.",
+    "mysql_max_settings": _SETTING_LIMIT,
+    "oracle_max_sessions": _SESSION_LIMIT,
+    "oracle_max_statements": _STATEMENT_LIMIT,
+    "oracle_max_waits": "Wait event count limit, not a credential.",
+    "oracle_max_indexes": _INDEX_LIMIT,
+    "oracle_max_tables": _TABLE_LIMIT,
+    "oracle_max_tablespaces": "Tablespace count limit, not a credential.",
+    "oracle_max_locks": "Lock count limit, not a credential.",
+    "oracle_max_settings": _SETTING_LIMIT,
     "database_advisor_max_tables": _TABLE_LIMIT,
     "database_advisor_max_columns": "Column count limit, not a credential.",
     "database_advisor_max_indexes_per_table": _INDEX_LIMIT,

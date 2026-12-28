@@ -177,6 +177,7 @@ def scenario_get(
             monkeypatch.setattr(OsvClient, "_query_page", lambda self, pending, deadline: [{} for _ in pending])
 
         app = make_app(**options)
+        no_side_effects.installed()
         if scenario in ("post-scan", "post-read"):
             action = f"{route}/{scenario.removeprefix('post-')}"
             action_response = asgi_request(app, "POST", action)

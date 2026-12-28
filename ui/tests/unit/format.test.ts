@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { firstSentence, scannedWhen, upgradeHint } from '../../src/lib/format';
+import { firstSentence, scannedWhen, sourceLabels, upgradeHint } from '../../src/lib/format';
 
 describe('upgradeHint', () => {
   // the server sends only fixed versions above the installed one, sorted ascending by PEP 440
@@ -53,5 +53,27 @@ describe('scannedWhen', () => {
   });
   it('gives the date for an older scan', () => {
     expect(scannedWhen(new Date(2026, 9, 28, 9, 0).getTime(), now)).not.toMatch(/^today/);
+  });
+});
+
+describe('sourceLabels', () => {
+  const named = (...names: string[]) => names.map((name) => ({ name }));
+
+  it('keeps a unique name as it is', () => {
+    expect(sourceLabels(named('primary'))).toEqual(['primary']);
+  });
+  it('numbers each group of equal names in order', () => {
+    expect(sourceLabels(named('primary', 'replica', 'primary', 'replica'))).toEqual([
+      'primary (1)',
+      'replica (1)',
+      'primary (2)',
+      'replica (2)',
+    ]);
+  });
+  it('passes over a number already taken by another source', () => {
+    expect(sourceLabels(named('db', 'db', 'db (1)'))).toEqual(['db (2)', 'db (3)', 'db (1)']);
+  });
+  it('passes over a taken number regardless of source order', () => {
+    expect(sourceLabels(named('db (1)', 'db', 'db'))).toEqual(['db (1)', 'db (2)', 'db (3)']);
   });
 });

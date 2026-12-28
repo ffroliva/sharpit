@@ -12,8 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 import sqlalchemy as sa
-from tests.masking.a10.conftest import a10_surface, fixture_rows, plant_fails
-from tests.masking.scratch_tree import shared_copy
+from tests.masking.a10.conftest import a10_surface, fixture_rows
+from tests.masking.scratch_tree import plant_fails, shared_copy
 
 from sharpit.engine import sqltext
 from sharpit.engine.capture.sqltrace import SqlTraceRecorder

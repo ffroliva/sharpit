@@ -23,6 +23,7 @@ from sharpit.engine.masking import Masker
 from sharpit.engine.sources import dispatch
 from sharpit.engine.sqla.dialect_source import exception_dialect
 from sharpit.engine.sqla.events import add_pool_listener
+from sharpit.engine.sqla.session_events import used_by_session
 from sharpit.engine.sqltext import Dialect, error_text
 
 if TYPE_CHECKING:
@@ -188,7 +189,7 @@ class TransactionRecorder:
                     stubs.append(transaction_journal.incomplete_packet(evicted))
         return dropped, stubs
 
-    def begin(
+    def begin(  # NOSONAR - per-transaction hot path; splitting into a helper adds a call per begin
         self,
         parent: int | None,
         method: str,
@@ -349,6 +350,7 @@ class TransactionRecorder:
         accepts_journal: bool,
         settle: bool,
         begun: bool,
+        orm_session: bool | None = None,
     ) -> tuple[dict[str, str | int | bool | None], int, int] | None:
         """List the row that ended at ``end_ns`` (monotonic), ``now`` (epoch, or None to read it); its journal event."""
         panel: bool = row["_panel"]
@@ -384,6 +386,7 @@ class TransactionRecorder:
             None if error is None else transaction_journal.failure_class(error),
             begun,
             begun and status != "UNKNOWN",
+            orm_session,
         )
 
     def end(
@@ -393,6 +396,7 @@ class TransactionRecorder:
         error: BaseException | None = None,
         settle: bool = False,
         begun: bool = True,
+        orm_session: bool | None = None,
     ) -> None:
         """Close an open row; ``settle=True`` lets ``settle`` re-close it once the DBAPI commit has returned."""
         if entry_id < 0:
@@ -413,7 +417,7 @@ class TransactionRecorder:
             row["sqlStatementCount"] = statements  # before the end: a report reads it once the row has ended
             thread = threading.current_thread().name
             packet = self._record_locked(
-                entry_id, row, status, error, end_ns, None, thread, accepts_journal, settle, begun
+                entry_id, row, status, error, end_ns, None, thread, accepts_journal, settle, begun, orm_session
             )
         if packet is not None:
             self._offer_journal(journal, offer_flat, packet)
@@ -505,6 +509,7 @@ class TransactionRecorder:
             total, evicted, evicted_open = self._total, self._evicted, self._evicted_open
         warnings = [] if self._sql_trace is not None else [NO_SQL_TRACE]
         for row, source in zip(rows, live, strict=True):
+            row["thread"] = self._masker.mask_name(row["thread"])
             if row["endTimestamp"] is None:
                 row["sqlStatementCount"] = self._count_statements(row)
                 if source["endTimestamp"] is not None:  # ended since: that count can hold a later transaction's
@@ -709,7 +714,7 @@ def _pop_last_error(info: dict[str, Any], min_depth: int = 0) -> BaseException |
     return entry[1]
 
 
-def _end(info: dict[str, Any], status: str) -> list[Tracked]:
+def _end(info: dict[str, Any], status: str, orm_session: bool | None = None) -> list[Tracked]:
     """End every open row of the connection; the rows it ended."""
     closing: list[Tracked] = info.get("sharpit_tx", ())
     info["sharpit_tx"] = []
@@ -721,7 +726,7 @@ def _end(info: dict[str, Any], status: str) -> list[Tracked]:
     for ref, entry_id in closing:  # ``_close`` in place: it is one call per transaction
         if (recorder := ref()) is not None:
             try:
-                recorder.end(entry_id, status, error, status == "COMMITTED")
+                recorder.end(entry_id, status, error, status == "COMMITTED", True, orm_session)
             except Exception as exc:  # noqa: BLE001 - never alter the application's transaction
                 dispatch.routing_failed(exc)
     return closing
@@ -756,7 +761,7 @@ def tx_begin(conn: Any) -> None:
 def tx_commit(conn: Any) -> None:
     try:
         info = conn.info  # a property chain: one read per listener
-        info[PENDING_COMMIT] = _end(info, "COMMITTED")
+        info[PENDING_COMMIT] = _end(info, "COMMITTED", used_by_session(conn))
     except Exception as exc:  # noqa: BLE001
         dispatch.routing_failed(exc)
 
@@ -765,7 +770,7 @@ def tx_rollback(conn: Any) -> None:
     try:
         conn_info = conn.info
         _settle(conn_info)
-        _end(conn_info, "ROLLED_BACK")
+        _end(conn_info, "ROLLED_BACK", used_by_session(conn))
     except Exception as exc:  # noqa: BLE001
         dispatch.routing_failed(exc)
 

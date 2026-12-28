@@ -90,3 +90,13 @@ it('renders the section rows and limitations from the POST answer without a seco
   expect(text()).toContain('The pg_stat_statements extension is not installed on this server.');
   expect(h.calls('GET')).toEqual(['api/postgresql']);
 });
+
+it('numbers a name that two databases share, and leaves a unique one as it is', async () => {
+  const one = database([]);
+  const shared = { ...read([]), databases: [one, { ...one, name: 'other' }, one] };
+  h.route((url) => (url === 'api/postgresql' ? json(200, shared) : undefined));
+  h.mount(PostgreSql, { panel: panel('postgresql') });
+  const names = [`${one.name} (1)`, 'other', `${one.name} (2)`];
+  await until(() => expect([...h.target.querySelectorAll('section.block h2.mono')].map((el) => el.textContent)).toEqual(names));
+  expect([...h.target.querySelectorAll('section.block')].slice(0, 3).map((el) => el.getAttribute('aria-label'))).toEqual(names);
+});

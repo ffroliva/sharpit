@@ -8,8 +8,10 @@ the last read live in memory only.
 from __future__ import annotations
 
 import asyncio
+import importlib.metadata
 import threading
 import time
+from collections.abc import Sequence
 from concurrent.futures import Executor
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -40,6 +42,7 @@ _POOL_POLL = 0.05
 NOT_READ = "No Oracle read has run. Run Oracle read explicitly to contact existing SQLAlchemy engines."
 POLICY_CHANGED = "Exposure policy changed; the cached report was invalidated without contacting Oracle."
 DISCARDED = "Exposure policy changed during collection; its result was discarded. Run a new read."
+NO_DRIVER = "No Oracle SQLAlchemy engine is configured, and the python-oracledb driver is not installed."
 NOT_AN_ORACLE_ENGINE = "A non-Oracle SQLAlchemy engine was skipped without borrowing a connection."
 TOO_MANY = f"Datasource collection is limited to {MAX_SOURCES} targets."
 WITHHELD = "Collection failed; driver/error text is withheld for safety."
@@ -81,11 +84,36 @@ def _policy(ctx: SharpitContext) -> _Policy:
     return ctx.settings.expose_values, ctx.masker
 
 
+def unavailable_reason(ctx: SharpitContext) -> str | None:
+    """Why the panel has nothing to read, from what is known without a connection. An engine is registered when it first
+    connects, so with the driver installed one can still come (BootUI's rule for a datasource without a URL)."""
+    if (reason := sqla.unavailable_reason()) is not None:
+        return reason
+    registry = ctx.capture.engine_registry
+    if registry is not None and any(engine.dialect.name == "oracle" for _name, engine in registry.engines()):
+        return None
+    try:  # the distribution's metadata: nothing is imported (find_spec belongs to appsource alone)
+        importlib.metadata.distribution("oracledb")
+    except importlib.metadata.PackageNotFoundError:
+        return NO_DRIVER
+    return None
+
+
+def has_async_engine(ctx: SharpitContext) -> bool:
+    """Whether a registered Oracle engine is async (its pool belongs to the application's event loop)."""
+    return dbread.has_async_engine(ctx, ("oracle",))
+
+
+def unavailable_report(reason: str) -> InsightReport:
+    """A ``DISABLED`` report that read nothing, for a read sharpit refused to start."""
+    return insight_report("DISABLED", reason)
+
+
 def oracle_report(ctx: SharpitContext) -> InsightReport:
     """The last read, or a ``NOT_READ`` report: looks for no engine and never connects; drops the cache if the policy
     changed."""
     if (reason := sqla.unavailable_reason()) is not None:
-        return insight_report("DISABLED", reason)
+        return unavailable_report(reason)
     state = ctx.peek("oracle")
     if not isinstance(state, OracleState):
         return insight_report("NOT_READ", NOT_READ)
@@ -97,7 +125,7 @@ def oracle_report(ctx: SharpitContext) -> InsightReport:
 async def read_oracle(ctx: SharpitContext) -> InsightReport:
     """Read every registered Oracle engine (single-flight, held until every worker thread returns)."""
     if (reason := sqla.unavailable_reason()) is not None:
-        return insight_report("DISABLED", reason)
+        return unavailable_report(reason)
     single = ctx.lazy(f"singleflight:{OPERATION}", SingleFlight)
     release = single.try_acquire(OPERATION)
     if release is None:
@@ -133,34 +161,11 @@ async def _read(ctx: SharpitContext, policy: _Policy, comparisons: Comparisons, 
     engines = registry.engines() if registry is not None else []
     budget = ReadBudget.start(READ_BUDGET, clock=_clock)
     executor = ctx.lazy("oracle.executor", lambda: DaemonExecutor(2, thread_name_prefix="sharpit-oracle"))
-    reader = _Reader(*policy, comparisons, budget, executor, flight)
+    limits = RowLimits.from_settings(ctx.settings)
+    reader = _Reader(*policy, limits, comparisons, budget, executor, flight)
     cut = len(engines) > MAX_SOURCES
-    limitations = [TOO_MANY] if cut else []
-    sources: list[DataSource] = []
-    reached: set[str] = set()
-    pools: set[object] = set()  # an engine and its copies with other options share one
-    try:
-        for name, engine in engines[:MAX_SOURCES]:
-            shown = text(name, reader.masker) or ""
-            if engine.dialect.name != "oracle":
-                reader.diagnostics.append({"source": shown, "level": "INFO", "message": NOT_AN_ORACLE_ENGINE})
-                continue
-            if engine.pool in pools:
-                continue
-            if budget.exhausted():
-                limitations.append(f"{shown}: not reached because collection stopped.")
-                continue
-            reached.add(name)
-            source = await reader.read(name, shown, engine)
-            if source is not None:
-                sources.append(source)
-            if source is None or source["status"] != "ERROR" or source["message"] in (POOL_FULL, NO_CONNECTION):
-                pools.add(engine.pool)
-    finally:
-        # an abandoned worker already in collect asks nothing more; one that gets its connection late still sends
-        # SET TRANSACTION READ ONLY, the account query and a rollback before identify sees the deadline
-        budget.deadline = float("-inf")
-    comparisons.retain(reached)
+    sources, unreached = await reader.read_all(engines[:MAX_SOURCES])
+    limitations = ([TOO_MANY] if cut else []) + unreached
     status = _status(sources, limitations)
     limitations += [
         f"{source['name']}: {section['title']} retained {section['rowCount']} rows; additional rows were omitted by "
@@ -194,11 +199,42 @@ class _Reader:
 
     exposure: Exposure
     masker: Masker
+    limits: RowLimits
     comparisons: Comparisons
     budget: ReadBudget
     executor: Executor
     flight: Flight
     diagnostics: list[Diagnostic] = field(default_factory=lambda: [])
+
+    async def read_all(self, engines: Sequence[tuple[str, Any]]) -> tuple[list[DataSource], list[str]]:
+        """Read distinct Oracle pools within the budget; return collected sources and unreached notices."""
+        sources: list[DataSource] = []
+        limitations: list[str] = []
+        reached: set[str] = set()
+        pools: set[object] = set()  # an engine and its copies with other options share one
+        try:
+            for name, engine in engines:
+                shown = text(name, self.masker) or ""
+                if engine.dialect.name != "oracle":
+                    self.diagnostics.append({"source": shown, "level": "INFO", "message": NOT_AN_ORACLE_ENGINE})
+                    continue
+                if engine.pool in pools:
+                    continue
+                if self.budget.exhausted():
+                    limitations.append(f"{shown}: not reached because collection stopped.")
+                    continue
+                reached.add(name)
+                source = await self.read(name, shown, engine)
+                if source is not None:
+                    sources.append(source)
+                if source is None or source["status"] != "ERROR" or source["message"] in (POOL_FULL, NO_CONNECTION):
+                    pools.add(engine.pool)
+        finally:
+            # an abandoned worker already in collect asks nothing more; one that gets its connection late still sends
+            # SET TRANSACTION READ ONLY, the account query and a rollback before identify sees the deadline
+            self.budget.deadline = float("-inf")
+        self.comparisons.retain(reached)
+        return sources, limitations
 
     async def read(self, name: str, shown: str, engine: Any) -> DataSource | None:
         """The engine's entry in the report; None for a server that is not Oracle Database 19c or later."""
@@ -213,7 +249,7 @@ class _Reader:
                 state = State(
                     conn,
                     self.budget,
-                    RowLimits(),
+                    self.limits,
                     self.masker,
                     self.exposure,
                     shown,
@@ -241,7 +277,12 @@ class _Reader:
             )
         except TimeoutError:
             # what was read is dropped: the thread may still write it, and a section that it did not reach looks empty
-            reason = (dbread.BUDGET_RAN_OUT if started else NO_CONNECTION) if self.budget.exhausted() else WITHHELD
+            if not self.budget.exhausted():
+                reason = WITHHELD
+            elif started:
+                reason = dbread.BUDGET_RAN_OUT
+            else:
+                reason = NO_CONNECTION
             return empty_data_source(shown, reason)
         except Exception as exc:  # noqa: BLE001 - every failure of one engine is that engine's entry
             if not finished:
@@ -280,3 +321,18 @@ def _reason(exc: Exception) -> str:
     if module is not None and isinstance(exc, module.exc.TimeoutError):
         return POOL_FULL
     return queries.reason_of(exc, "datasource metadata") if oracle_code(exc) else WITHHELD
+
+
+def summary(report: InsightReport) -> dict[str, Any]:
+    """McpScanSummaries.oracle: the read's status and each datasource's and section's coverage, without rows."""
+    return {
+        "reportTool": "get_oracle_report",
+        "status": report["status"],
+        "message": report["message"],
+        "readAt": report["readAt"],
+        "dataSourcesRead": report["dataSourcesRead"],
+        "truncated": report["truncated"],
+        "dataSources": dbread.summary_items(report["dataSources"]),
+        "diagnostics": len(report["diagnostics"]),
+        "limitations": report["limitations"],
+    }

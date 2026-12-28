@@ -490,7 +490,7 @@ def test_allow_swallowed_reason_is_masked_in_report_and_terminal(pytester: pytes
         pytest.param(
             ("-n", "0"),
             "allow_swallowed=True",
-            "test_bare.py::test_lookup: @pytest.mark.sharpit requires a reason for accepted findings",
+            "@pytest.mark.sharpit requires a reason for accepted findings: test_bare.py::test_lookup",
             id="missing-reason-serial",
         ),
         pytest.param(
@@ -502,7 +502,7 @@ def test_allow_swallowed_reason_is_masked_in_report_and_terminal(pytester: pytes
         pytest.param(
             ("-n", "2", "--dist=each"),
             "allow_swallowed=True",
-            "test_bare.py::test_lookup: @pytest.mark.sharpit requires a reason for accepted findings",
+            "@pytest.mark.sharpit requires a reason for accepted findings: test_bare.py::test_lookup",
             id="missing-reason-each",
         ),
     ],

@@ -17,7 +17,8 @@
    standard-library modules in ``CLI_STDLIB`` below.
 5. Interpreter state (0.5.0 spec §4.4, §9): calls that change it (``tracemalloc.start``, ``gc.callbacks`` mutation,
    ``sys.settrace``/``setprofile``, ``sys.monitoring.use_tool_id``, ...) only in the test-session modules. Call
-   sites, not imports: a ``gc.get_objects()`` heap walk stays legal anywhere.
+   sites, not imports: a ``gc.get_objects()`` heap walk stays legal anywhere. One file outside them,
+   ``engine/sensors/gc_pauses.py``, may append its callback to ``gc.callbacks`` and remove it, and nothing else.
 """
 
 from __future__ import annotations
@@ -70,6 +71,10 @@ GATEKEEPERS: dict[str, set[str]] = {
     "arq": {"sharpit/engine/collectors/scheduled/arq.py"},
     "smtplib": {"sharpit/engine/capture/mail.py"},
     "aiosmtplib": {"sharpit/engine/capture/mail.py"},
+    "httpx": set(),  # wrapped via sys.modules, as the next three
+    "requests": set(),
+    "urllib3": set(),
+    "aiohttp": set(),
     "jinja2": set(),  # watched through sys.modules
     "cryptography": set(),  # watched through sys.modules, as the next two
     "Crypto": set(),
@@ -137,6 +142,9 @@ INTERPRETER_STATE_CALLS: frozenset[str] = frozenset(
 )
 RUNTIME_STATE_MODULES = {"sharpit/engine/sensors"}
 SESSION_MODULES = {"sharpit/pytest_plugin", "sharpit/engine/testsession"}
+# the one callback that measures collections while the application serves: this file, and only these two calls
+GC_PAUSE_SENSOR = "sharpit/engine/sensors/gc_pauses.py"
+_GC_PAUSE_CALLS = frozenset({"gc.callbacks.append", "gc.callbacks.remove"})
 _STRICT_RUNTIME_STATE_CALLS = frozenset(
     {
         "sys.addaudithook",
@@ -547,6 +555,8 @@ def interpreter_state_violations(root: Path | None = None) -> list[str]:
     for path in sorted((root or SRC / "sharpit").rglob("*.py")):
         rel = _rel(path)
         for line, name in sorted(set(_state_changes(ast.parse(path.read_text(encoding="utf-8"))))):
+            if rel == GC_PAUSE_SENSOR and name in _GC_PAUSE_CALLS:
+                continue
             allowed = (
                 RUNTIME_STATE_MODULES
                 if name in _STRICT_RUNTIME_STATE_CALLS or name.startswith(_PROCESS_STATE_PREFIXES)
@@ -1099,6 +1109,51 @@ def test_interpreter_state_call_sites_only_in_session_modules(tmp_path: Path, mo
     assert real == []
 
 
+def _planted_sensor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, source: str) -> list[str]:
+    monkeypatch.setitem(globals(), "SRC", tmp_path / "src")
+    sensors = tmp_path / "src" / "sharpit" / "engine" / "sensors"
+    sensors.mkdir(parents=True)
+    (sensors / name).write_text(source, encoding="utf-8")
+    return interpreter_state_violations()
+
+
+def test_the_pause_sensor_may_append_and_remove_its_callback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = "import gc\ngc.callbacks.append(print)\ngc.callbacks.remove(print)\n"
+    assert _planted_sensor(tmp_path, monkeypatch, "gc_pauses.py", source) == []
+
+
+@pytest.mark.parametrize("name", ["lane.py", "gc_pauses_more.py"])
+def test_a_sibling_of_the_pause_sensor_may_not_register_a_callback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    source = "import gc\ngc.callbacks.append(print)\ngc.callbacks.remove(print)\n"
+    assert _planted_sensor(tmp_path, monkeypatch, name, source) == [
+        f"sharpit/engine/sensors/{name}:2 calls gc.callbacks.append",
+        f"sharpit/engine/sensors/{name}:3 calls gc.callbacks.remove",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("change", "reported"),
+    [
+        ("gc.callbacks.clear()", "gc.callbacks.clear"),
+        ("gc.callbacks.insert(0, print)", "gc.callbacks.insert"),
+        ("gc.callbacks[:] = []", "gc.callbacks"),
+        ("gc.callbacks = []", "gc.callbacks"),
+        ("del gc.callbacks[0]", "gc.callbacks"),
+        ("gc.disable()", "gc.disable"),
+        ("gc.freeze()", "gc.freeze"),
+        ("gc.set_threshold(0)", "gc.set_threshold"),
+    ],
+)
+def test_the_pause_sensor_changes_nothing_else_of_the_collector(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str, reported: str
+) -> None:
+    assert _planted_sensor(tmp_path, monkeypatch, "gc_pauses.py", f"import gc\n{change}\n") == [
+        f"sharpit/engine/sensors/gc_pauses.py:2 calls {reported}"
+    ]
+
+
 @pytest.mark.parametrize(
     "source, expected",
     [
@@ -1250,6 +1305,7 @@ def test_side_effect_guard_is_compatible_with_sysmon_coverage(tmp_path: Path) ->
             "-n",
             "2",
             "--cov=src/sharpit",
+            "--cov-report=",  # the run is the check: a report parses every module of the package
             "tests/engine/test_import_boundary.py::test_sysmon_coverage_child_does_not_crash",
         ],
         capture_output=True,
@@ -1344,6 +1400,34 @@ def test_mail_libraries_stay_behind_their_gatekeepers(tmp_path: Path, monkeypatc
         "sharpit/engine/leak.py imports smtplib",
         "sharpit/engine/leak.py imports aiosmtplib",
     ]
+
+
+def test_http_clients_stay_behind_their_gatekeeper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """httpx, requests, urllib3 and aiohttp are the host's: no module imports them, engine/capture/outbound.py, which
+    wraps their methods, included."""
+    monkeypatch.setitem(globals(), "SRC", tmp_path / "src")
+    pkg = tmp_path / "src" / "sharpit" / "engine"
+    (pkg / "capture").mkdir(parents=True)
+    libraries = ("httpx", "requests", "urllib3", "aiohttp")
+    text = "".join(f"import {library}\n" for library in libraries)
+    (pkg / "leak.py").write_text(text, encoding="utf-8")
+    (pkg / "capture" / "outbound.py").write_text(text, encoding="utf-8")
+
+    violations = [v.split(":")[0] for v in gatekeeper_violations()]
+
+    assert violations == [
+        f"sharpit/engine/{module}.py imports {library}"
+        for module in ("capture/outbound", "leak")
+        for library in libraries
+    ]
+
+
+def test_the_rules_name_every_method_the_outbound_capture_replaces() -> None:
+    from sharpit.engine.capture import outbound
+
+    rules = (SRC.parent / "AGENTS.md").read_text(encoding="utf-8")
+    replaced = [*(client.key for client in outbound._CLIENTS), ".".join(outbound._HEAD)]
+    assert [name for name in replaced if f"`{name}`" not in rules] == []
 
 
 # 0.5.0 SQL output architecture, section 10 step 3: the ``sqltext`` package and its boundary.

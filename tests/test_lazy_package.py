@@ -214,8 +214,21 @@ MODULES = sorted(
 
 
 FIRST_IMPORTS = """
-    import importlib, importlib.util, json, sys, traceback
+    import collections, dataclasses, functools, importlib, importlib.machinery, importlib.util, json, sys, traceback
 
+    # a module's bytecode is read once and run at each import: reading it again was half of the time
+    reads = collections.Counter()
+    read = importlib.machinery.SourceFileLoader.get_code
+
+    @functools.cache
+    def code(path, name):
+        reads[name] += 1
+        return read(importlib.machinery.SourceFileLoader(name, path), name)
+
+    importlib.machinery.SourceFileLoader.get_code = lambda loader, name: code(loader.path, name)
+    # so is the text of the methods that dataclasses writes for a class: compiling it was a third of the rest
+    compiled = functools.cache(lambda text: compile(text, "<string>", "exec"))
+    dataclasses.exec = lambda text, *namespaces: exec(compiled(text), *namespaces)
     failed = {}
     for module in json.loads(sys.argv[1]):
         for name in [name for name in sys.modules if name.partition(".")[0] == "sharpit"]:
@@ -226,7 +239,8 @@ FIRST_IMPORTS = """
             missing = (exc.name or "").partition(".")[0] if isinstance(exc, ModuleNotFoundError) else ""
             if not missing or importlib.util.find_spec(missing) is not None:  # else: an optional package is absent
                 failed[module] = traceback.format_exc()[-1500:]
-    print(json.dumps(failed))
+    reused = compiled.cache_info().hits > 0
+    print(json.dumps({"failed": failed, "most_reads": max(reads.values()), "methods_reused": reused}))
 """
 CHUNKS = 8
 
@@ -238,7 +252,8 @@ def test_every_module_imports_as_the_first_sharpit_import(chunk: int) -> None:
     modules = MODULES[chunk::CHUNKS]
 
     assert len(modules) > 1
-    assert _last_json(_python(FIRST_IMPORTS, json.dumps(modules))) == {}
+    found = _last_json(_python(FIRST_IMPORTS, json.dumps(modules)))
+    assert found == {"failed": {}, "most_reads": 1, "methods_reused": True}
 
 
 def test_a_cycle_that_only_a_first_import_shows_is_found(tmp_path: Path) -> None:
@@ -248,7 +263,7 @@ def test_a_cycle_that_only_a_first_import_shows_is_found(tmp_path: Path) -> None
     (package / "one.py").write_text("from sharpit.two import B\nA = 1\n")
     (package / "two.py").write_text("B = 2\nfrom sharpit.one import A\n")  # imported first, it hides the cycle
 
-    failed = _last_json(_python(FIRST_IMPORTS, json.dumps(["sharpit.two", "sharpit.one"]), PYTHONPATH=str(tmp_path)))
+    found = _last_json(_python(FIRST_IMPORTS, json.dumps(["sharpit.two", "sharpit.one"]), PYTHONPATH=str(tmp_path)))
 
-    assert isinstance(failed, dict)
-    assert list(failed) == ["sharpit.one"]
+    assert isinstance(found, dict)
+    assert list(found["failed"]) == ["sharpit.one"]

@@ -6,6 +6,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from sharpit.engine.capture import outbound
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
 from sharpit.engine.collectors.insights.requests import Request, project_requests
 from sharpit.engine.collectors.insights.snapshot import Snapshot
@@ -219,22 +220,19 @@ def _shape_diffs(target: _Metrics, baseline: _Metrics) -> list[tuple[str, int, i
 
 
 def _explained_delta_nanos(target: _Metrics, base: _Metrics, snapshot: Snapshot, *, sql_verified: bool) -> int:
-    explained = 0
+    """The time the outlier spent more in recorded work. A source without an event holds zero nanos on both sides."""
+    deltas = [
+        ("connection", target.connection_wait - base.connection_wait),
+        ("rest-client", target.rest_nanos - base.rest_nanos),
+        ("ai", target.ai_nanos - base.ai_nanos),
+        ("messaging", target.messaging_nanos - base.messaging_nanos),
+        ("orm", target.orm_flush_nanos - base.orm_flush_nanos),
+    ]
     if sql_verified:
-        explained += max(0, target.sql_nanos - base.sql_nanos)
-    elif snapshot.available("orm") and (target.orm or base.orm):
-        explained += max(0, target.orm_statement_nanos - base.orm_statement_nanos)
-    if snapshot.available("connection") and (target.connection or base.connection):
-        explained += max(0, target.connection_wait - base.connection_wait)
-    if snapshot.available("rest-client") and (target.rest_calls > 0 or base.rest_calls > 0):
-        explained += max(0, target.rest_nanos - base.rest_nanos)
-    if snapshot.available("ai") and (target.ai_nanos > 0 or base.ai_nanos > 0):
-        explained += max(0, target.ai_nanos - base.ai_nanos)
-    if snapshot.available("messaging") and (target.messaging_nanos > 0 or base.messaging_nanos > 0):
-        explained += max(0, target.messaging_nanos - base.messaging_nanos)
-    if snapshot.available("orm") and (target.orm or base.orm):
-        explained += max(0, target.orm_flush_nanos - base.orm_flush_nanos)
-    return explained
+        deltas.append(("sql", target.sql_nanos - base.sql_nanos))
+    else:
+        deltas.append(("orm", target.orm_statement_nanos - base.orm_statement_nanos))
+    return sum(max(0, delta) for source, delta in deltas if snapshot.available(source))
 
 
 def _compare(
@@ -570,6 +568,8 @@ def _limitations(snapshot: Snapshot, target: _Metrics, baseline: _Metrics) -> li
         result.append("Unverified SQL preparations do not establish DBAPI execution counts or database time.")
     if not snapshot.available("rest-client"):
         result.append("Outbound HTTP calls are not recorded, so their time is not compared here.")
+    elif target.rest_calls or baseline.rest_calls:
+        result.append(outbound.LIMITATION)
     return result
 
 

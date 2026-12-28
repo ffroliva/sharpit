@@ -5,7 +5,7 @@ import { panelImplemented } from './panels04';
 export const NAV: readonly { title: string; ids: readonly string[] }[] = [
   { title: 'Overview', ids: ['overview', 'activity'] },
   { title: 'Runtime', ids: ['health', 'threads', 'startup', 'scheduled', 'metrics', 'log-tail', 'exceptions', 'http-exchanges', 'http-probe', 'traces', 'security-logs'] },
-  { title: 'Database', ids: ['sql-trace', 'database-connection-pools', 'alembic', 'data', 'transactions', 'postgresql', 'mysql', 'database-advisor', 'sqlalchemy-statistics'] },
+  { title: 'Database', ids: ['sql-trace', 'database-connection-pools', 'alembic', 'data', 'transactions', 'postgresql', 'mysql', 'oracle', 'database-advisor', 'sqlalchemy-statistics'] },
   { title: 'Configuration', ids: ['config', 'mappings', 'loggers', 'beans', 'mcp-server', 'cli'] },
   { title: 'Advisors', ids: ['rest-api', 'vulnerabilities', 'pentesting', 'runtime-insights', 'security', 'architecture', 'fastapi-security', 'fastapi'] },
 ];

@@ -12,6 +12,7 @@ try:
 except ImportError:  # pluggy before the public re-export
     from pluggy._result import Result
 
+from sharpit.engine.masking import more
 from sharpit.engine.testsession.facts import PhaseFacts
 from sharpit.engine.testsession.partial import partial_run
 from sharpit.pytest_plugin import secret_output, swallowed
@@ -96,7 +97,7 @@ def _apply_gate_failures(state: Any, test: Any, report_obj: Any, messages: list[
     if not messages:
         return
     report_obj.longrepr = f"{report_obj.longrepr}\n" if report_obj.failed else ""
-    report_obj.longrepr = f"{report_obj.longrepr}{secret_output.shown(state, '\n'.join(messages))}"
+    report_obj.longrepr = f"{report_obj.longrepr}{more(secret_output.shown(state, '\n'.join(messages)))}"
     report_obj.outcome = "failed"
     test.outcome = "failed" if report_obj.when == "call" else "error"
 
@@ -263,7 +264,7 @@ def pytest_sessionfinish(session: Any, exitstatus: int) -> None:
         elif exitstatus != pytest.ExitCode.USAGE_ERROR:
             # xdist does not forward the worker's UsageError or its exit status.
             session.exitstatus = pytest.ExitCode.USAGE_ERROR
-            sys.stderr.write(f"ERROR: {marker_error}\n")
+            sys.stderr.write(f"ERROR: {more(marker_error)}\n")
         return
     if exitstatus == pytest.ExitCode.USAGE_ERROR:  # pytest's own usage errors (-m, -k, paths): no run, no report
         return

@@ -25,9 +25,9 @@ sharpit enforces strict safety invariants:
 - **Database panels and health checks**:
   - The health check (POST) pings configured database engines and runs user health callables.
   - Database panels run read-only SQL through the app's own engines.
-  - The PostgreSQL panel, the MySQL panel (MySQL and MariaDB) and the Database Advisor (these three and SQLite) run their queries only after the database confirmed that the session or transaction is read-only. On any other database sharpit sends no query for them.
+  - The PostgreSQL panel, the MySQL panel (MySQL and MariaDB) and the Database Advisor (these three and SQLite) run their queries only after the database confirmed that the session or transaction is read-only. On any other database sharpit sends no query for these three.
   - The Alembic panel makes no such check. When it is refreshed, it uses the application's engine on any database, unless the engine's pool shares one connection with the application, which sharpit refuses: SQLAlchemy looks up whether the version table exists, and then sharpit sends one `SELECT version_num` on that table, whose name comes from the Alembic configuration. On PostgreSQL, MySQL and MariaDB sharpit first sets a statement timeout for the session or transaction, and on MySQL and MariaDB it puts the previous value back; a server without that setting, such as MySQL before 5.7.8, gets no statement timeout.
-  - The read-only path for Oracle is in place, but no panel uses it in this version. Oracle has no query that returns the state, so a read needs all of these: `SET TRANSACTION READ ONLY` succeeded, driver autocommit is off, the account is neither SYS, SYSDBA nor another administrative account, and the read sends only SELECT statements inside that transaction. Limits: sharpit checks that its own statement is a SELECT, not what a function called by it does, and it checks before the application's event listeners run: a listener that replaces the statement or runs its own on the same connection is not stopped.
+  - The Oracle panel reads only after an explicit request (`POST` or the CLI, never MCP). Its fixed statements read `V$` and dictionary views, never a table of the application and never a view that needs the Diagnostics Pack or the Tuning Pack. Oracle has no query that returns the read-only state, so a read needs all of these: `SET TRANSACTION READ ONLY` succeeded, driver autocommit is off, the account is neither SYS, SYSDBA nor another administrative account, and the read sends only SELECT statements inside that transaction. Limits: sharpit checks that its own statement is a SELECT, not what a function called by it does, and it checks before the application's event listeners run: a listener that replaces the statement or runs its own on the same connection is not stopped.
 - **Vulnerability scan network egress**: Outbound network requests occur only during an explicit vulnerability scan (POST), which sends installed package names and versions (up to `SHARPIT_VULNERABILITIES_MAX_PACKAGES`, 500 by default) to OSV, the default provider, or to the configured Sonatype Nexus IQ server or Snyk API, or reads a project from the configured OWASP Dependency-Track server, to which it uploads the package list only when that is switched on, and, when EPSS is enabled, sends CVE IDs to FIRST EPSS:
   - The OSV client in `src/sharpit/engine/collectors/vulns/osv.py` queries OSV;
   - The EPSS client in `src/sharpit/engine/collectors/vulns/epss.py` queries FIRST EPSS;
@@ -63,7 +63,47 @@ The user and password in `jdbc:oracle:<driver>:user/password@host` and `oracle[+
 
 ### API keys without a telling name
 
-A value is masked for its name (`api_key=...`, a setting such as `OPENAI_API_KEY`, an `Authorization` header) or for its shape. The shapes of `sk-ant-` and `sk-proj-` keys, GitHub, Slack and Stripe tokens and AWS access key ids are recognized where they stand alone. Two cases are not, and sharpit shows them in log messages, error texts, names, request paths and settings with an ordinary name: a key that starts with a bare `sk-` and no vendor word after it, because identifiers share that shape, and a recognized key joined to a word in front of it by `_` or `-`, such as `prod_<key>` (an AWS access key id only by `_`). Keep such a key in a setting whose name ends in `_API_KEY`, `_TOKEN` or `_SECRET`, and do not log it.
+A value is masked for its name (`api_key=...`, a setting such as `OPENAI_API_KEY`, an `Authorization` header) or for its shape. The shapes of `sk-ant-` and `sk-proj-` keys, Google API keys, GitHub, GitLab, Slack and Stripe tokens and AWS access key ids are recognized where they stand alone and, as the last step of an output, where they are joined to a name, such as `prod_<key>` or `worker-<key>-1`. sharpit shows these cases in log messages, error texts, names, request paths and settings with an ordinary name:
+
+- a key that starts with a bare `sk-` and no vendor word after it, because identifiers share that shape;
+- a key directly after a letter or a digit (`worker<key>`) that could be the end of an ordinary name such as `task_test_suite_for_payments`. It is hidden when a part of it between `_` and `-` holds a capital letter and a small letter that stands alone between capitals or digits, and an AWS access key id after a capital letter when it holds a digit. About 3 % of random keys of 24 letters and digits, and 0.5 % of those of 36, have no such part;
+- a key with fewer than 16 characters after its prefix, such as one that a length limit has cut;
+- a joined key in one of the fields listed under *What the last step leaves out*.
+
+Keep such a key in a setting whose name ends in `_API_KEY`, `_TOKEN` or `_SECRET`, and do not log it.
+
+An ordinary name is hidden as well when it holds a vendor prefix, at its start or after a character that is no letter or digit, and 16 or more letters, digits, `_` or `-` after it: `orders_pk_live_customer_accounts` is shown as `orders_******`.
+
+### Private keys
+
+A text that holds `BEGIN ... PRIVATE KEY` is cut there: everything from the marker to the end of the text is hidden, ordinary words after the key included, also where a line break or a tab stands inside the marker or where another rule has hidden its start. Where another rule has hidden the whole marker, the lines after it are recognized only by their `-----END ... PRIVATE KEY-----`. Without that line, or behind a `/` in a path or a Side Effects row, the rest of the key is shown.
+
+### What the last step leaves out
+
+The last step hides a joined key and a private key in the answers and streams of the console, the results of its MCP server and of its command-line tools, a downloaded email, and the reports, terminal lines and stderr lines of the pytest plugin. It is off at `FULL` exposure, and at `MASKED` exposure when secret masking is switched off. The pytest plugin always applies it. These texts leave without it, as the other rules show them:
+
+- A field that a caller sends back to an action or a lookup, which finds nothing by a hidden name. Only the listings named here keep it; a copy of the value in another answer is hidden:
+
+  | Listing | Field |
+  |---|---|
+  | Loggers, Log Tail | the name of the logger |
+  | Dismissed findings, Database Advisor | the identity of a dismissed finding |
+  | Dismissed rules | the rule id |
+  | Configuration | the name of a setting, its source and the list of sources |
+  | Mappings | the pattern of a route |
+  | HTTP Exchanges | the path of a request, without its query |
+  | HTTP route summary | the route and its id |
+  | Metrics | the name of a metric and the keys and values of its tags |
+  | Data | the names of a repository |
+  | Connection Pools | the name of a pool and of its database |
+  | Alembic | the name of a database |
+  | Security Logs | the principal and the type of an event |
+  | Vulnerabilities | the name of a package |
+  | Cache, answer to clearing | the names of the cleared caches |
+
+- The baseline file of the pytest plugin (`--sharpit-write-baseline`). It keeps the identity of each finding (its fingerprint, rule and target) and its message without this step, because a later run compares with them. Read it before it is committed.
+- What sharpit writes to the log of the application: its configuration warnings, and the traceback of a failure of its own.
+- The `id` of a JSON-RPC call, which the answer repeats as the caller sent it.
 
 ### Request input reaching commands, file paths, SQL and outbound URLs
 

@@ -547,51 +547,43 @@
     },
     {
       "name": "bootui.oracle.max-indexes",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for oracle_max_indexes",
-      "reason": "Oracle panel (BootUI 2.8.0, PR #1890); sharpit ports it in 0.13.0."
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.oracle.max-locks",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for oracle_max_locks",
-      "reason": "Oracle panel (BootUI 2.8.0, PR #1890); sharpit ports it in 0.13.0."
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.oracle.max-sessions",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for oracle_max_sessions",
-      "reason": "Oracle panel (BootUI 2.8.0, PR #1890); sharpit ports it in 0.13.0."
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.oracle.max-settings",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for oracle_max_settings",
-      "reason": "Oracle panel (BootUI 2.8.0, PR #1890); sharpit ports it in 0.13.0."
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.oracle.max-statements",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for oracle_max_statements",
-      "reason": "Oracle panel (BootUI 2.8.0, PR #1890); sharpit ports it in 0.13.0."
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.oracle.max-tables",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for oracle_max_tables",
-      "reason": "Oracle panel (BootUI 2.8.0, PR #1890); sharpit ports it in 0.13.0."
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.oracle.max-tablespaces",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for oracle_max_tablespaces",
-      "reason": "Oracle panel (BootUI 2.8.0, PR #1890); sharpit ports it in 0.13.0."
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.oracle.max-waits",
-      "status": "missing",
-      "difference": "No sharpit setting field/parser for oracle_max_waits",
-      "reason": "Oracle panel (BootUI 2.8.0, PR #1890); sharpit ports it in 0.13.0."
+      "status": "matched",
+      "difference": null
     },
     {
       "name": "bootui.overrides-file",

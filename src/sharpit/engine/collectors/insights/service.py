@@ -6,20 +6,21 @@ journal lock. Insight text is built only from journal fields, which are masked a
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import logging
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, cast
 
 from sharpit.engine import sqla
-from sharpit.engine.capture import transactions
+from sharpit.engine.capture import outbound, transactions
 from sharpit.engine.capture.route_totals import RouteTotalsSnapshot
 from sharpit.engine.collectors.insights import listing, not_exercised
 from sharpit.engine.collectors.insights import pool_sizing as sizing
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
-from sharpit.engine.collectors.insights.kinds import pool_demand
+from sharpit.engine.collectors.insights.kinds import event_loop_blocking, pool_demand
 from sharpit.engine.collectors.insights.registry import KINDS
 from sharpit.engine.collectors.insights.requests import project_requests
 from sharpit.engine.collectors.insights.snapshot import (
@@ -37,6 +38,7 @@ from sharpit.engine.collectors.insights.sqlcapture import NOT_RECORDED_SUFFIX, S
 from sharpit.engine.collectors.insights.sqlcapture import UNREADABLE as SQL_CAPTURE_UNREADABLE
 from sharpit.engine.collectors.insights.sqlcapture import for_context as sql_capture_for
 from sharpit.engine.collectors.insights.text import UNDER_DEFAULT_FLOOR, counted, stable_hash
+from sharpit.engine.sensors import gc_pauses
 from sharpit.engine.spi import RouteInfo
 from sharpit.engine.sqla import leases
 from sharpit.engine.sqla.leases import OpenConnections, Pools
@@ -153,6 +155,7 @@ def _check(observation: Observation, status: str, eligible: int, findings: int, 
 
 def _partial(observation: Observation, snapshot: Snapshot) -> str | None:
     sources = observation.reads | {s for s in observation.optional_reads if snapshot.available(s)}
+    sources |= getattr(observation, "reads_when_dropped", frozenset())
     dropped = sum(snapshot.dropped(source) for source in sources)
     if not dropped:
         return None
@@ -195,6 +198,14 @@ def _check_status(worked: bool, partial: str | None) -> str:
 def _ids(ids: Sequence[str], mask: Mask) -> list[str]:
     """Ids are metadata: METADATA_ONLY (``None``) keeps them, any other mask answer, even "", replaces them."""
     return [i if (m := mask(i)) is None else m for i in ids]
+
+
+def _mask_constants_once(observation: Observation, mask: Mask) -> Mask:
+    """``mask`` for the findings of one kind in one report: its fixed advice, repeated for each route, is masked once.
+    Any other text may hold something of the host, so none is kept and each is masked."""
+    constant: frozenset[str] = getattr(observation, "constant_texts", frozenset())
+    once = functools.cache(mask)
+    return lambda text: once(text) if text in constant else mask(text)
 
 
 def _row(
@@ -352,17 +363,11 @@ def _report(
     }  # fmt: skip
 
 
-def _with_capture(snapshot: Snapshot, capture: SqlCapture, open_tx: tuple[dict[str, object], ...]) -> Snapshot:
-    """``snapshot`` with this report's SQL-capture state and, when transactions are recorded, its open transactions."""
-    return cast(  # pyright: ignore[reportUnnecessaryCast]
-        "Snapshot",
-        replace(
-            snapshot,
-            sql_capture_recorded=capture.recorded,
-            sql_capture_complete=capture.recorded and capture.reason is None,
-            open_transactions=open_tx if "transaction" in snapshot.records else (),
-        ),
-    )
+class PoolLookups(NamedTuple):
+    """What the registered engines say of a pool, by its data source name."""
+
+    size: PoolSizes | None = None  # None: no pool size is known (``RuntimeInsightsService.setPoolSizes``)
+    shared: SharedPools | None = None  # None: no pool is known to share its connection
 
 
 def _checkout_capture(snapshot: Snapshot, capture: SqlCapture, paused: bool) -> sizing.Capture:
@@ -388,8 +393,7 @@ class InsightsService:
         panel_enabled: PanelEnabled | None = None,
         sql_capture: Callable[[], SqlCapture] | None = None,
         producing: Producing | None = None,
-        pool_sizes: PoolSizes | None = None,
-        shared_pools: SharedPools | None = None,
+        pool_lookups: PoolLookups | None = None,
         declared_routes: Callable[[], Sequence[RouteInfo] | None] | None = None,
         disabled_reason: DisabledReason | None = None,
         open_transactions: Callable[[], tuple[dict[str, object], ...]] | None = None,
@@ -399,8 +403,7 @@ class InsightsService:
     ) -> None:
         self.journal = journal
         self.declared_routes = declared_routes
-        self.shared_pools = shared_pools  # None: no pool is known to share its connection
-        self.pool_sizes = pool_sizes  # None: no pool size is known (``RuntimeInsightsService.setPoolSizes``)
+        self.pool_lookups = pool_lookups or PoolLookups()
         self.producing = producing  # None: every produced source's producer can run
         self.disabled_reason = disabled_reason
         self.open_transactions = open_transactions
@@ -531,14 +534,25 @@ class InsightsService:
             self.ai_token_threshold,
             self.panel_enabled,
             self.producing,
-            self.pool_sizes,
-            self.shared_pools,
+            self.pool_lookups.size,
+            self.pool_lookups.shared,
             self.disabled_reason,
         )
         # after the journal: a pool that fills in between then reads as full, never as proof that nobody waited
-        snapshot = replace(snapshot, open_connections=open_connections, pools=self._pools())
+        pools = self._pools()
         capture = self._capture()
-        return _with_capture(snapshot, capture, open_tx), capture
+        read = cast(  # pyright: ignore[reportUnnecessaryCast]
+            "Snapshot",
+            replace(
+                snapshot,
+                open_connections=open_connections,
+                pools=pools,
+                sql_capture_recorded=capture.recorded,
+                sql_capture_complete=capture.recorded and capture.reason is None,
+                open_transactions=open_tx if "transaction" in snapshot.records else (),
+            ),
+        )
+        return read, capture
 
     def _pools(self) -> Pools:
         """The pools are the host's objects: when one cannot be read, every wait is unknown and the report goes on."""
@@ -563,8 +577,8 @@ class InsightsService:
         evaluate = observation.evaluate
         if evaluate is None:
             return _check(observation, "NOT_APPLICABLE", 0, 0, NOT_IMPLEMENTED), []
-        reads_sql = bool(observation.reads & SQL_SOURCES)
-        if not capture.recorded and reads_sql and not _has_retained_sql(observation, snapshot):
+        required = _required_sql(observation, snapshot)
+        if not capture.recorded and required and not _has_retained_sql(required, snapshot):
             return _check(observation, "UNAVAILABLE", 0, 0, capture.reason), []
         partial, unseen = _partial(observation, snapshot), _unseen(observation, snapshot)
         caveat = _sql_capture_caveat(observation, snapshot, capture)
@@ -586,14 +600,21 @@ class InsightsService:
         status = _check_status(evaluation.worked, partial)
         reason = " ".join(r for r in reasons if r) or None
         check = _check(observation, status, evaluation.eligible, len(evaluation.findings), reason)
-        return check, [_row(observation, f, partial, unseen, self._mask) for f in evaluation.findings]
+        mask = _mask_constants_once(observation, self._mask)
+        return check, [_row(observation, f, partial, unseen, mask) for f in evaluation.findings]
 
 
-def _has_retained_sql(observation: Observation, snapshot: Snapshot) -> bool:
-    """Whether any retained request has a child of a SQL/connection source this observation reads."""
-    sources = tuple(source for source in ("sql", "connection") if source in observation.reads & SQL_SOURCES)
-    if not sources:
-        return False
+def _required_sql(observation: Observation, snapshot: Snapshot) -> frozenset[str]:
+    """The SQL sources the check cannot do without: ``event-loop-blocking`` has SQL alone to judge while no outbound
+    HTTP call is recorded (``sqlOnlyEventLoop``)."""
+    if observation.kind == event_loop_blocking.KIND and not snapshot.available(outbound.SOURCE):
+        return frozenset({"sql"})
+    return observation.reads & SQL_SOURCES
+
+
+def _has_retained_sql(required: frozenset[str], snapshot: Snapshot) -> bool:
+    """Whether any retained request has a child of one of these SQL/connection sources."""
+    sources = tuple(source for source in ("sql", "connection") if source in required)
     return any(any(request.children[s] for s in sources) for request in project_requests(snapshot, *sources))
 
 
@@ -626,6 +647,13 @@ def _detail(
     }  # fmt: skip
 
 
+def _gc_unavailable(ctx: SharpitContext) -> str | None:
+    pauses = ctx.capture.gc_pauses
+    if pauses is None or pauses.measuring():  # None: the journal takes no request, which is that source's reason
+        return None
+    return gc_pauses.NOT_ASSESSED if gc_pauses.free_threaded() else gc_pauses.NOT_MEASURED
+
+
 def _producing(ctx: SharpitContext, panel_enabled: Callable[[str], bool], source: str) -> bool:
     """A source whose listener is not armed here is not recorded, however enabled."""
     if source == "http":  # a too-late install added no capture middleware: no request is recorded
@@ -634,6 +662,10 @@ def _producing(ctx: SharpitContext, panel_enabled: Callable[[str], bool], source
         return not panel_enabled("transactions") or transactions.following(ctx)
     if source == "orm":
         return sqla.following_sessions(ctx)
+    if source == gc_pauses.SOURCE:
+        return _gc_unavailable(ctx) is None
+    if source == outbound.SOURCE:
+        return outbound.observing(ctx)
     # no recorder (capture or its panel off): the SQL-capture state already says why, as it does for ``sql``
     return source != "connection" or ctx.capture.sql_trace is None or sqla.following_connections(ctx)
 
@@ -671,6 +703,8 @@ def insights_service(ctx: SharpitContext) -> InsightsService:
     def disabled_reason(source: str) -> str | None:
         if source == "transaction" and not ctx.settings.transactions_enabled:
             return "Transactions are disabled via SHARPIT_TRANSACTIONS_ENABLED=false."
+        if source == gc_pauses.SOURCE:
+            return _gc_unavailable(ctx)
         return sqla.sessions_unavailable_reason(ctx) if source == "orm" else None
 
     def open_transactions() -> tuple[dict[str, object], ...]:
@@ -686,8 +720,7 @@ def insights_service(ctx: SharpitContext) -> InsightsService:
             panel_enabled,
             lambda: sql_capture_for(ctx),
             producing,
-            pool_size,
-            shared_pool,
+            PoolLookups(pool_size, shared_pool),
             ctx.introspector.routes,
             disabled_reason,
             open_transactions,

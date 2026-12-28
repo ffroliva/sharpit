@@ -55,7 +55,7 @@ def budget_for(
         and (settings["allow_swallowed"] or settings["allow_n_plus_one"] or settings["allow_unbounded_read"])
     ):
         node_id = getattr(item, "nodeid", getattr(item, "name", str(item)))
-        raise pytest.UsageError(f"{node_id}: @pytest.mark.sharpit requires a reason for accepted findings")
+        raise pytest.UsageError(f"@pytest.mark.sharpit requires a reason for accepted findings: {node_id}")
     return Budget(
         queries,
         bool(settings["allow_n_plus_one"]),

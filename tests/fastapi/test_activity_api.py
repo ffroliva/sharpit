@@ -292,6 +292,7 @@ def test_activity_report_emits_origins_in_bootui_order():
         "pageInfo",
         "persistenceOption",
         "origins",
+        "sampling",
     ]
     http_report = client.get(API).json()
     mcp_report = _rpc(client, "get_live_activity", {})["structuredContent"]

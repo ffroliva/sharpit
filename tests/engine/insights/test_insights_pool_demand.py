@@ -412,11 +412,19 @@ def test_the_hold_time_outside_sql_names_its_leading_route():
     assert hold.outbound_ns == 45 * MS
     assert run.only()["whatToCheck"][2] == (
         "Connections of `db` spent 82% of their SQL-qualified hold time outside SQL execution (led by "
-        "`GET /orders/quote`; including outbound remote/AI calls; check the Transactions panel to shorten lease time "
-        "before growing the pool)."
+        "`GET /orders/quote`; including outbound remote/AI calls; check `transaction-across-remote-call` and the "
+        "Transactions panel to shorten lease time before growing the pool)."
     )
-    assert any("Outbound HTTP calls are not recorded" in text for text in run.only()["limitations"])
+    assert not any("outbound HTTP calls" in text for text in run.only()["limitations"])
     assert any("does not explain a timeout" in text for text in run.only()["limitations"])
+
+
+def test_the_hold_time_in_outbound_http_and_ai_calls_counts_what_ran_at_the_same_time_once():
+    run = Run(FULL)
+    http = spent("rest-client", 10, 50), spent("rest-client", 40, 40)  # [10, 80] ms together
+    run.request("GET /quote", connection(0, 100), spent("sql", 0, 10), *http, spent("ai", 70, 20), timeout())
+    assert run.measured().hold.outbound_ns == 80 * MS
+    assert "including outbound remote/AI calls" in run.only()["whatToCheck"][2]
 
 
 @pytest.mark.parametrize("thread", ["AnyIO worker thread", "MainThread"], ids=["sync-route", "async-route"])

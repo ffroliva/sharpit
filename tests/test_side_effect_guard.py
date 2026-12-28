@@ -5,6 +5,7 @@ from __future__ import annotations
 import gc
 import linecache
 import os
+import re
 import sys
 import threading
 import tokenize
@@ -189,6 +190,50 @@ def test_finish_reports_a_read_that_changed_something_and_leaves_the_fixture_to_
     assert guard.finished is False
 
 
+def test_an_installation_may_register_a_hook_and_a_read_after_it_may_not(tmp_path: Path) -> None:
+    guard = SideEffectGuard(tmp_path / "state")
+    undo = _append_gc_callback(tmp_path)
+    try:
+        guard.installed()
+        guard.verify()
+    finally:
+        undo()
+    with pytest.raises(AssertionError, match=r"interpreter state changed: gc\.callbacks"):
+        guard.verify()
+
+
+@pytest.mark.parametrize(
+    ("change", "reported"),
+    [
+        ("gc.set_threshold", "gc threshold"),
+        ("gc.disable", "gc enabled"),
+        ("sys.settrace", r"sys\.settrace"),
+        ("sys.setprofile", r"sys\.setprofile"),
+    ],
+)
+def test_an_installation_that_changed_another_interpreter_setting_is_reported(
+    tmp_path: Path, change: str, reported: str
+) -> None:
+    guard = SideEffectGuard(tmp_path)
+    undo = CHANGES[change](tmp_path)
+    try:
+        guard.installed()
+        error = _verify_error(guard)
+    finally:
+        undo()
+    assert error is not None, f"verify() did not report {change}"
+    assert re.search(f"interpreter state changed: {reported}", str(error))
+
+
+def test_an_installation_that_wrote_or_called_out_is_still_reported(tmp_path: Path) -> None:
+    guard = SideEffectGuard(tmp_path)
+    guard.violations.append("socket.connect")
+    (tmp_path / "written").write_text("x", encoding="utf-8")
+    guard.installed()
+    with pytest.raises(AssertionError, match=r"socket\.connect; state dir changed: .*written"):
+        guard.verify()
+
+
 def test_what_a_shutdown_changes_after_finish_does_not_fail_the_reads(no_side_effects: SideEffectGuard) -> None:
     no_side_effects.finish()
     no_side_effects.violations.append("sys.monitoring.free_tool_id")
@@ -268,6 +313,8 @@ def _sweep_error(
     guard.block_network()
     try:
         sweep(guard)
+    except AssertionError as error:  # a sweep checks its reads itself, before the shutdown
+        return str(error)
     finally:
         guard.unblock_network()
         guard.unwatch_sources()
@@ -358,3 +405,16 @@ def test_a_directory_made_in_the_cwd_is_still_a_side_effect(
     error = _sweep_error(lambda _guard: (Path.cwd() / name).mkdir(parents=True), tmp_path, monkeypatch)
     assert error is not None
     assert "cwd changed" in error
+
+
+def test_an_effect_after_the_reads_is_still_reported_and_the_released_callback_is_not(tmp_path: Path) -> None:
+    """A read can leave work to a thread that writes only during the shutdown."""
+    guard = SideEffectGuard(tmp_path)
+    undo = CHANGES["gc.callbacks"](tmp_path)
+    guard.installed()
+    guard.reads_done()
+    undo()
+    released = _verify_error(guard)
+    (guard.state_dir / "late.txt").write_text("written by a thread of a read")
+    assert released is None
+    assert re.search(r"state dir changed: .*late\.txt", str(_verify_error(guard)))
