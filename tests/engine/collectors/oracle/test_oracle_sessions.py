@@ -96,8 +96,12 @@ def _with_clock(answer: Answer) -> State:
 
 
 def _clock(*values: str | None) -> Answer:
+    return _parameters(*(("time_at_dbtimezone", value) for value in values))
+
+
+def _parameters(*known: tuple[str, str | None]) -> Answer:
     names = ("name", "value", "isdefault", "ismodified", "ispdb_modifiable")
-    return names, [("time_at_dbtimezone", value, "TRUE", "FALSE", "TRUE") for value in values]
+    return names, [(name, value, "TRUE", "FALSE", "TRUE") for name, value in known]
 
 
 # measured on Oracle Database Free 23.26 with the time zone +05:30 for the container: SYSDATE follows it with USER_SQL
@@ -110,11 +114,32 @@ def _clock(*values: str | None) -> Answer:
         (_clock("USER_SQL"), None),
         (_clock("DATABASE"), None),
         (_clock(None), None),
+        (_parameters(("fixed_date", None)), 4),
+        (_parameters(("fixed_date", "NONE")), 4),
+        (_parameters(("fixed_date", "2026-01-01-00:00:00")), None),
+        (_parameters(("sysdate_at_dbtimezone", "FALSE")), 4),  # of Autonomous Database: documented, not measured
+        (_parameters(("sysdate_at_dbtimezone", "TRUE")), None),
+        (_parameters(("sysdate_at_dbtimezone", None)), None),
         (oracle_error("ORA-00942"), None),
         ((_clock()[0], [("processes", "300", "TRUE", "FALSE", "TRUE")] * (RowLimits().max_settings + 1)), None),
         ((_clock()[0], [undecodable("hunter2")]), None),
     ],
-    ids=["off", "no such parameter", "user_sql", "database", "no value", "denied", "cut before it", "lost before it"],
+    ids=[
+        "off",
+        "no such parameter",
+        "user_sql",
+        "database",
+        "no value",
+        "no fixed date",
+        "fixed date none",
+        "a fixed date",
+        "sysdate of the server",
+        "sysdate of the container",
+        "sysdate unknown",
+        "denied",
+        "cut before it",
+        "lost before it",
+    ],
 )
 def test_the_age_of_a_transaction_is_unknown_unless_the_server_has_one_clock(answer: Answer, shown: int | None) -> None:
     current = _with_clock(answer)
@@ -126,8 +151,14 @@ def test_the_section_says_why_the_ages_are_unknown(value: str, said: bool) -> No
     assert ("TIME_AT_DBTIMEZONE" in str(_section(_with_clock(_clock(value)))["reason"])) is said
 
 
-def test_the_parameter_of_the_clock_is_not_a_setting_of_the_report() -> None:
-    assert [setting["name"] for setting in _with_clock(_clock("off")).settings] == []
+def test_the_parameters_of_the_clock_are_no_settings_of_the_report() -> None:
+    known = _parameters(("fixed_date", None), ("sysdate_at_dbtimezone", "FALSE"), ("time_at_dbtimezone", "off"))
+    assert [setting["name"] for setting in _with_clock(known).settings] == []
+
+
+@pytest.mark.parametrize("name", ["fixed_date", "sysdate_at_dbtimezone", "time_at_dbtimezone"])
+def test_the_server_is_asked_for_each_parameter_of_the_clock(name: str) -> None:
+    assert f"'{name}'" in sql_vitals.PARAMETERS
 
 
 # ported: OracleInsightServiceTests.collectsPrivilegedSectionsComputesDeltasAndRedactsStatementLiterals
@@ -481,7 +512,9 @@ def _name(column: str, said: str, exposure: Exposure = Exposure.MASKED, mask_sec
     ],
     ids=["60", "61", "64", "65", "60 in 2-byte signs", "62 in 2-byte signs", "an address without its end"],
 )
-def test_a_name_that_the_server_may_have_cut_is_hidden(column: str, said: str, hidden: bool, mask_secrets: bool) -> None:
+def test_a_name_that_the_server_may_have_cut_is_hidden(
+    column: str, said: str, hidden: bool, mask_secrets: bool
+) -> None:
     current = _name(column, said, mask_secrets=mask_secrets)
     shown = "clientIdentifier" if column == "client_identifier" else column
     assert _column(current, shown) == [MASK if hidden else said]

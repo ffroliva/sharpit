@@ -25,8 +25,8 @@ _SESSTAT = "SYS.V_$SESSTAT"
 _LOCK = "SYS.V_$LOCK"
 _NO_TRANSACTIONS = f"{_TRANSACTION} is inaccessible; open transaction ages and undo blocks are unknown."
 _NO_AGES = (
-    "Transaction ages are unknown: SYSDATE follows the time zone of the container and START_DATE does not, or "
-    "TIME_AT_DBTIMEZONE could not be read."
+    "Transaction ages are unknown: TIME_AT_DBTIMEZONE, SYSDATE_AT_DBTIMEZONE or FIXED_DATE gives SYSDATE another time "
+    "than START_DATE, or these parameters could not be read."
 )
 _CUT_NAMES = (
     "A name of a client that is about as long as its column is withheld: the server may have cut it, and a secret "

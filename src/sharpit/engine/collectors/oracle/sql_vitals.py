@@ -123,7 +123,7 @@ PARAMETERS = (
     " 'control_management_pack_access', 'commit_write', 'commit_logging', 'commit_wait',"
     " 'ddl_lock_timeout', 'max_idle_time', 'max_idle_blocker_time', 'optimizer_mode',"
     " 'optimizer_index_cost_adj', 'optimizer_use_invisible_indexes', 'parallel_max_servers',"
-    " 'resource_limit', 'time_at_dbtimezone'"
+    " 'resource_limit', 'time_at_dbtimezone', 'fixed_date', 'sysdate_at_dbtimezone'"
     ")"
     " ORDER BY name"
     " FETCH FIRST :cap ROWS ONLY"

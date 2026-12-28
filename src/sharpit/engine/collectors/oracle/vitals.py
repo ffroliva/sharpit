@@ -15,7 +15,13 @@ from sharpit.engine.masking import MASK
 _LEVELS = ("BASIC", "TYPICAL", "ALL")
 _PARAMETERS = "SYS.V_$PARAMETER"
 _NLS = "SYS.NLS_SESSION_PARAMETERS"
-_CLOCK = "time_at_dbtimezone"
+# With these values, or without the parameter, SYSDATE tells the time of the views' own dates. SYSDATE_AT_DBTIMEZONE is
+# a parameter of Autonomous Database: documented, not measured.
+_CLOCK = {
+    "time_at_dbtimezone": {"OFF"},
+    "fixed_date": {"", "NONE"},
+    "sysdate_at_dbtimezone": {"FALSE"},
+}
 _BASIC = "STATISTICS_LEVEL is BASIC; DB time-model and segment timing statistics are disabled."
 _NOT_TIMED = "TIMED_STATISTICS is FALSE; the server does not measure times, so they are unknown."
 _BLOCKS = {"session logical reads", "physical reads", "db block changes", "consistent gets", "db block gets"}
@@ -46,7 +52,7 @@ def _parameters(state: State) -> tuple[bool, bool]:
     for row in outcome.rows.values if outcome.rows else ():
         name, value, modified = state.text(row["name"]), row["value"], row["ismodified"]
         raw[(name or "").lower()] = str(value or "").strip().upper()
-        if (name or "").lower() == _CLOCK:
+        if (name or "").lower() in _CLOCK:
             continue  # read for the ages of the transactions; BootUI does not report it
         state.settings.append(
             {
@@ -60,7 +66,7 @@ def _parameters(state: State) -> tuple[bool, bool]:
         )
     _statistics(state, raw)
     if outcome.rows is not None and not outcome.rows.truncated and outcome.rows.reason is None:
-        state.one_clock = raw.get(_CLOCK, "OFF") == "OFF"  # older servers have no such parameter
+        state.one_clock = all(raw[name] in usual for name, usual in _CLOCK.items() if name in raw)
     return outcome.denied, outcome.rows is None
 
 
