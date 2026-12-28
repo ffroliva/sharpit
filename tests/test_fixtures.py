@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from _shard import timing_files
 from conftest import FIXTURES, SideEffectGuard, golden
 from sharpit.engine.sqltext.identity import KEY_NAME, load_key
 from sharpit.settings import SharpitSettings
@@ -102,11 +103,13 @@ def test_a_new_level_baseline_keeps_the_files_of_the_first(
     no_side_effects.rebaseline()
 
 
-def test_a_heap_walk_leaves_the_collected_tests_out(request: pytest.FixtureRequest) -> None:
+def test_a_heap_walk_leaves_the_collected_tests_out_unless_a_timing_file_runs(request: pytest.FixtureRequest) -> None:
+    timing = {Path(__file__).parents[1] / name for name in timing_files()}
+    whole_heap = any(item.path in timing for item in request.session.items)  # a full local run holds them, a shard not
     made_here = [request]
     found = {id(value) for value in gc.get_objects()}
     assert id(made_here) in found
-    assert id(request.node) not in found
+    assert (id(request.node) in found) is whole_heap
 
 
 def test_a_state_folder_is_the_one_an_install_makes_with_a_key_of_its_own(
