@@ -17,6 +17,7 @@ ALL_PANEL_IDS = {
     "transactions",
     "postgresql",
     "mysql",
+    "oracle",
     "traces",
     "security",
     "security-logs",

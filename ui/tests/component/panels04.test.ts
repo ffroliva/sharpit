@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
-import { PANEL_04_IDS } from '../../src/lib/panels04';
+import { PANEL_04_IDS, panelImplemented } from '../../src/lib/panels04';
 import type { Panel04Id } from '../../src/lib/types';
 import { harness, panel } from './support';
 
 /** Each 0.4 panel's placeholder view (F1b); its owning lane replaces only this file and flips its two flag files. */
-const VIEWS: Record<Panel04Id, string> = {
+const VIEWS: Record<Exclude<Panel04Id, 'oracle'>, string> = {
   data: 'Data',
   transactions: 'Transactions',
   postgresql: 'PostgreSql',
@@ -26,8 +26,8 @@ const modules = import.meta.glob<{ default: Parameters<ReturnType<typeof harness
 const app = readFileSync('src/App.svelte', 'utf8'); // vitest runs from ui/
 const h = harness();
 
-it('names a placeholder view for every 0.4 panel', () => {
-  expect(Object.keys(VIEWS).sort()).toEqual([...PANEL_04_IDS].sort());
+it('names a view for every 0.4 panel that has a page', () => {
+  expect(Object.keys(VIEWS).sort()).toEqual(PANEL_04_IDS.filter(panelImplemented).sort());
 });
 
 it.each(Object.entries(VIEWS))('renders the %s placeholder with its panel title', (id, view) => {

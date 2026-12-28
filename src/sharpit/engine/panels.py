@@ -51,6 +51,7 @@ PANELS: tuple[Panel, ...] = (
     Panel("transactions", "Transactions", True, "/transactions"),
     Panel("postgresql", "PostgreSQL", True, "/postgresql"),
     Panel("mysql", "MySQL", True, "/mysql"),
+    Panel("oracle", "Oracle", True, "/oracle"),
     Panel("traces", "Traces", True, "/traces"),
     Panel("security", "Security", True, "/security"),
     Panel("security-logs", "Security Logs", False, "/security-logs"),

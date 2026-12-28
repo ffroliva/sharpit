@@ -80,7 +80,7 @@ def _min_two_int(raw: object) -> int:
 
 
 def _row_limit(raw: object) -> int:
-    """PostgreSQL/MySQL row limits: 1..2147483646, so ``limit + 1`` (one past, to detect truncation) fits an int4."""
+    """The database panels' row limits, 1..2147483646: ``limit + 1`` (one past, to detect truncation) fits an int4."""
     n = _int(raw)
     if n > 2147483646:
         raise ValueError(raw)
@@ -388,6 +388,14 @@ SPECS: dict[str, tuple[_Parser, Any]] = {
     "mysql_max_lock_waits": (_row_limit, None),
     "mysql_max_replication_channels": (_row_limit, None),
     "mysql_max_settings": (_row_limit, None),
+    "oracle_max_sessions": (_row_limit, None),
+    "oracle_max_statements": (_row_limit, None),
+    "oracle_max_waits": (_row_limit, None),
+    "oracle_max_indexes": (_row_limit, None),
+    "oracle_max_tables": (_row_limit, None),
+    "oracle_max_tablespaces": (_row_limit, None),
+    "oracle_max_locks": (_row_limit, None),
+    "oracle_max_settings": (_row_limit, None),
     "database_advisor_max_tables": (_int, None),
     "database_advisor_max_columns": (_int, None),
     "database_advisor_max_indexes_per_table": (_int, None),
@@ -573,6 +581,14 @@ _NON_CREDENTIAL_FIELDS = {
     "mysql_max_lock_waits": "Lock wait count limit, not a credential.",
     "mysql_max_replication_channels": "Replication channel count limit, not a credential.",
     "mysql_max_settings": "Setting count limit, not a credential.",
+    "oracle_max_sessions": _SESSION_LIMIT,
+    "oracle_max_statements": "Statement count limit, not a credential.",
+    "oracle_max_waits": "Wait event count limit, not a credential.",
+    "oracle_max_indexes": _INDEX_LIMIT,
+    "oracle_max_tables": _TABLE_LIMIT,
+    "oracle_max_tablespaces": "Tablespace count limit, not a credential.",
+    "oracle_max_locks": "Lock count limit, not a credential.",
+    "oracle_max_settings": "Setting count limit, not a credential.",
     "database_advisor_max_tables": _TABLE_LIMIT,
     "database_advisor_max_columns": "Column count limit, not a credential.",
     "database_advisor_max_indexes_per_table": _INDEX_LIMIT,

@@ -49,9 +49,9 @@ are dropped with the reason shown.
 | DB-MYSQL-002 | Tables/columns using the legacy utf8mb3 character set | MySQL | P | implemented | |
 | DB-MYSQL-003 | MySQL/MariaDB AUTO_INCREMENT nearing exhaustion | MySQL | P | implemented | |
 | DB-MYSQL-004 | Unenforced MySQL check constraints | MySQL | P | implemented | |
-| DB-ORACLE-001 | Unusable Oracle indexes | Oracle | dropped | dropped | Oracle has no verified read-only path in sharpit (spec §5.0) |
-| DB-ORACLE-002 | Disabled or unvalidated Oracle constraints | Oracle | dropped | dropped | Oracle has no verified read-only path in sharpit (spec §5.0) |
-| DB-ORACLE-003 | Oracle sequence or identity generator nearing exhaustion | Oracle | dropped | dropped | Oracle has no verified read-only path in sharpit (spec §5.0) |
+| DB-ORACLE-001 | Unusable Oracle indexes | Oracle | dropped | dropped | the Database Advisor does not read Oracle; the `oracle` panel does |
+| DB-ORACLE-002 | Disabled or unvalidated Oracle constraints | Oracle | dropped | dropped | the Database Advisor does not read Oracle; the `oracle` panel does |
+| DB-ORACLE-003 | Oracle sequence or identity generator nearing exhaustion | Oracle | dropped | dropped | the Database Advisor does not read Oracle; the `oracle` panel does |
 | DB-HIB-002 | Declared entity relation name not found in the observed schema | ORM mapping | P | implemented | |
 | DB-HIB-003 | Declared column nullability differs from observed metadata | ORM mapping | P | implemented | |
 | DB-HIB-004 | Declared column length exceeds observed column size | ORM mapping | P | implemented | |
@@ -63,7 +63,7 @@ are dropped with the reason shown.
 | DB-HIB-011 | Declared table index has no matching observed index | ORM mapping | P | implemented | |
 | DB-HIB-012 | Non-nullable association join column allows NULL in the observed schema | ORM mapping | P | implemented | |
 | DB-HIB-013 | Enum constant name exceeds observed character column length | ORM mapping | P | implemented | |
-| DB-HIB-014 | Declared sequence name not found in the observed schema | ORM mapping | P | implemented | PostgreSQL catalog evidence is limited to the connection's current schema; Oracle is not evaluated because sharpit reads no Oracle catalog. |
+| DB-HIB-014 | Declared sequence name not found in the observed schema | ORM mapping | P | implemented | PostgreSQL catalog evidence is limited to the connection's current schema; Oracle is not evaluated because the Database Advisor does not read Oracle. |
 | DB-SQLA-001 | Joined eager loading of a collection should stay bounded | ORM mapping | P | implemented | |
 | DB-RUNTIME-001 | SQL text variations with predicate literals | Runtime SQL | P | implemented | |
 | DB-DRIVER-001 | PostgreSQL driver does not rewrite batched inserts | Driver | dropped | dropped | pgjdbc property; SQLAlchemy 2.0 batches inserts itself (insertmanyvalues) |

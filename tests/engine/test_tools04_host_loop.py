@@ -12,11 +12,12 @@ from sharpit.engine.activation import ActivationStatus
 from sharpit.engine.context import SharpitContext
 from sharpit.engine.singleflight import SingleFlight
 from sharpit.engine.tools import CallContext, ToolCallError, call_tool
-from sharpit.engine.tools04 import database_advisor, hostloop, mysql, postgresql
+from sharpit.engine.tools04 import database_advisor, hostloop, mysql, oracle, postgresql
 from sharpit.settings import load_settings
 
 _CASES = [
     (mysql, "mysql_read", "refresh_mysql", "mysql-read", "MySQL read timed out."),
+    (oracle, "oracle_read", "read_oracle", "oracle-read", "Oracle read timed out."),
     (postgresql, "postgresql_read", "refresh_postgresql", "postgresql-read", "PostgreSQL read timed out."),
     (
         database_advisor,

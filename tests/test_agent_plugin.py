@@ -288,7 +288,8 @@ def test_agents_leave_state_changes_to_approval_even_under_a_grant() -> None:
         "Never set `SHARPIT_EXPOSE_VALUES=FULL`, `SHARPIT_MASK_SECRETS=false`, or `SHARPIT_ALLOW_NON_LOCALHOST=true`",
         "never widen `SHARPIT_TRUSTED_PROXIES` or `SHARPIT_ALLOWED_HOSTS` to make a call work",
         "never lift `SHARPIT_READ_ONLY` or a panel's read-only setting",
-        "`mysql_read` and `postgresql_read` query the database server: run them only when the delegation names them",
+        "`mysql_read`, `oracle_read` and `postgresql_read` query the database server: run them only when the "
+        "delegation names them",
         "Never start, stop, or restart an application",
         "propose it and stop. Never arm sensors in a production process",
     ],
@@ -494,6 +495,7 @@ def test_agents_send_the_application_nothing_without_a_grant() -> None:
     [
         ("playbooks/database-efficiency.md", "read-retained-advisor-violations"),
         ("playbooks/database-efficiency.md", "read-mysql-and-postgresql-operational-evidence"),
+        ("playbooks/database-efficiency.md", "read-oracle-operational-evidence"),
         ("thread-investigation.md", "read-mysql-and-postgresql-operational-evidence"),
     ],
 )

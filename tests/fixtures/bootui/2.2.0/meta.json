@@ -23,7 +23,8 @@
     "dev-services": "not captured from BootUI 2.2.0; this W8 slot (read side W7 D) is compared with the BootUI 2.3.0 golden",
     "email": "not captured from BootUI 2.2.0; this W7 E panel is compared with the BootUI 2.3.0 golden",
     "pentesting": "not captured from BootUI 2.2.0; this panel is compared with the BootUI 2.3.0 golden",
-    "runtime-insights": "not captured from BootUI 2.2.0; this W5c panel is compared with the BootUI 2.3.0 golden"
+    "runtime-insights": "not captured from BootUI 2.2.0; this W5c panel is compared with the BootUI 2.3.0 golden",
+    "oracle": "not captured from BootUI 2.2.0, which has no Oracle panel; BootUI 2.8.0 added it"
   },
   "provisional": []
 }

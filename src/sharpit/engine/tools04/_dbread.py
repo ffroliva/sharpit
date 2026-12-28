@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Mapping
 from typing import Any
 
 from sharpit.engine.context import SharpitContext
@@ -18,15 +18,15 @@ ASYNC_FROM_CLI = (
 TOOL_WAIT_TIMEOUT = READ_BUDGET + 2 * STATEMENT_TIMEOUT + 5
 
 
-def read_tool(
+def read_tool[Report: Mapping[str, Any]](
     call: CallContext,
     *,
     product: str,
     timeout: float,
-    refresh: Callable[[SharpitContext], Coroutine[Any, Any, dict[str, Any]]],
-    summarize: Callable[[dict[str, Any]], dict[str, Any]],
+    refresh: Callable[[SharpitContext], Coroutine[Any, Any, Report]],
+    summarize: Callable[[Report], dict[str, Any]],
     has_async: Callable[[SharpitContext], bool],
-    unavailable: Callable[[str], dict[str, Any]],
+    unavailable: Callable[[str], Report],
 ) -> dict[str, Any]:
     """Tool handlers run on a worker thread: the read goes to the app's loop when it is running, else a fresh one."""
     ctx = call.ctx

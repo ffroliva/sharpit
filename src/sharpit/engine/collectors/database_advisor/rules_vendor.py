@@ -1,5 +1,5 @@
 """Vendor rules (port of BootUI 2.2.0): DB-PG-001..005 and DB-SERVER-001/002 on PostgreSQL, DB-MYSQL-001..003 and
-DB-SCHEMA-010 on MySQL/MariaDB. ``DB-ORACLE-*`` is dropped (no verified read-only path, spec §5.0).
+DB-SCHEMA-010 on MySQL/MariaDB. ``DB-ORACLE-*`` is dropped: the advisor does not read Oracle.
 
 ``read_vendor(conn, bounds)`` runs fixed catalog statements (no parameters, no ``%``) inside the advisor's read-only
 read: on PostgreSQL each in a savepoint, so a denied view does not abort the transaction. Each fact is its rows (at

@@ -40,6 +40,27 @@ def test_pools_report_without_sqlalchemy_emits_pool_library_present_false(monkey
         handle.uninstall_capture()
 
 
+# ported: OracleAbsenceTest.servletStartsWithoutADriverOrDatasource
+def test_the_oracle_panel_without_sqlalchemy_and_without_the_driver(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setitem(sys.modules, "sqlalchemy", None)
+    monkeypatch.setitem(sys.modules, "oracledb", None)
+    app = FastAPI()
+    handle = install(app, enabled="ON", show_banner=False)
+    try:
+        client = _client(app)
+        panel = next(p for p in client.get("/sharpit/api/panels").json()["panels"] if p["id"] == "oracle")
+        report = client.get("/sharpit/api/oracle")
+        read = client.post("/sharpit/api/oracle/read")
+    finally:
+        handle.uninstall_capture()
+    assert panel["available"] is False
+    assert panel["unavailableReason"] == sqla.unavailable_reason()
+    assert report.json()["status"] == "DISABLED"
+    assert report.json()["message"] == sqla.unavailable_reason()
+    assert read.status_code == 200
+    assert read.json()["status"] == "DISABLED"
+
+
 def _client(app: Any) -> TestClient:
     return TestClient(app, base_url="http://localhost", client=LOCAL)
 

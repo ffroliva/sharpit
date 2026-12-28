@@ -420,7 +420,7 @@ def test_guidance_names_only_sharpit_tools(no_side_effects):
         named = set(
             re.findall(
                 r"\b(?:get|clear|pause|resume|enable|disable|vulnerabilities|rest_api|security|database_advisor|"
-                r"architecture|fastapi|postgresql|mysql)_[a-z0-9_]+\b",
+                r"architecture|fastapi|postgresql|mysql|oracle)_[a-z0-9_]+\b",
                 text,
             )
         )

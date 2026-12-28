@@ -8,6 +8,7 @@ the last read live in memory only.
 from __future__ import annotations
 
 import asyncio
+import importlib.metadata
 import threading
 import time
 from concurrent.futures import Executor
@@ -40,6 +41,7 @@ _POOL_POLL = 0.05
 NOT_READ = "No Oracle read has run. Run Oracle read explicitly to contact existing SQLAlchemy engines."
 POLICY_CHANGED = "Exposure policy changed; the cached report was invalidated without contacting Oracle."
 DISCARDED = "Exposure policy changed during collection; its result was discarded. Run a new read."
+NO_DRIVER = "No Oracle SQLAlchemy engine is configured, and the python-oracledb driver is not installed."
 NOT_AN_ORACLE_ENGINE = "A non-Oracle SQLAlchemy engine was skipped without borrowing a connection."
 TOO_MANY = f"Datasource collection is limited to {MAX_SOURCES} targets."
 WITHHELD = "Collection failed; driver/error text is withheld for safety."
@@ -81,11 +83,36 @@ def _policy(ctx: SharpitContext) -> _Policy:
     return ctx.settings.expose_values, ctx.masker
 
 
+def unavailable_reason(ctx: SharpitContext) -> str | None:
+    """Why the panel has nothing to read, from what is known without a connection. An engine is registered when it first
+    connects, so with the driver installed one can still come (BootUI's rule for a datasource without a URL)."""
+    if (reason := sqla.unavailable_reason()) is not None:
+        return reason
+    registry = ctx.capture.engine_registry
+    if registry is not None and any(engine.dialect.name == "oracle" for _name, engine in registry.engines()):
+        return None
+    try:  # the distribution's metadata: nothing is imported (find_spec belongs to appsource alone)
+        importlib.metadata.distribution("oracledb")
+    except importlib.metadata.PackageNotFoundError:
+        return NO_DRIVER
+    return None
+
+
+def has_async_engine(ctx: SharpitContext) -> bool:
+    """Whether a registered Oracle engine is async (its pool belongs to the application's event loop)."""
+    return dbread.has_async_engine(ctx, ("oracle",))
+
+
+def unavailable_report(reason: str) -> InsightReport:
+    """A ``DISABLED`` report that read nothing, for a read sharpit refused to start."""
+    return insight_report("DISABLED", reason)
+
+
 def oracle_report(ctx: SharpitContext) -> InsightReport:
     """The last read, or a ``NOT_READ`` report: looks for no engine and never connects; drops the cache if the policy
     changed."""
     if (reason := sqla.unavailable_reason()) is not None:
-        return insight_report("DISABLED", reason)
+        return unavailable_report(reason)
     state = ctx.peek("oracle")
     if not isinstance(state, OracleState):
         return insight_report("NOT_READ", NOT_READ)
@@ -97,7 +124,7 @@ def oracle_report(ctx: SharpitContext) -> InsightReport:
 async def read_oracle(ctx: SharpitContext) -> InsightReport:
     """Read every registered Oracle engine (single-flight, held until every worker thread returns)."""
     if (reason := sqla.unavailable_reason()) is not None:
-        return insight_report("DISABLED", reason)
+        return unavailable_report(reason)
     single = ctx.lazy(f"singleflight:{OPERATION}", SingleFlight)
     release = single.try_acquire(OPERATION)
     if release is None:
@@ -133,7 +160,8 @@ async def _read(ctx: SharpitContext, policy: _Policy, comparisons: Comparisons, 
     engines = registry.engines() if registry is not None else []
     budget = ReadBudget.start(READ_BUDGET, clock=_clock)
     executor = ctx.lazy("oracle.executor", lambda: DaemonExecutor(2, thread_name_prefix="sharpit-oracle"))
-    reader = _Reader(*policy, comparisons, budget, executor, flight)
+    limits = RowLimits.from_settings(ctx.settings)
+    reader = _Reader(*policy, limits, comparisons, budget, executor, flight)
     cut = len(engines) > MAX_SOURCES
     limitations = [TOO_MANY] if cut else []
     sources: list[DataSource] = []
@@ -194,6 +222,7 @@ class _Reader:
 
     exposure: Exposure
     masker: Masker
+    limits: RowLimits
     comparisons: Comparisons
     budget: ReadBudget
     executor: Executor
@@ -213,7 +242,7 @@ class _Reader:
                 state = State(
                     conn,
                     self.budget,
-                    RowLimits(),
+                    self.limits,
                     self.masker,
                     self.exposure,
                     shown,
@@ -280,3 +309,18 @@ def _reason(exc: Exception) -> str:
     if module is not None and isinstance(exc, module.exc.TimeoutError):
         return POOL_FULL
     return queries.reason_of(exc, "datasource metadata") if oracle_code(exc) else WITHHELD
+
+
+def summary(report: InsightReport) -> dict[str, Any]:
+    """McpScanSummaries.oracle: the read's status and each datasource's and section's coverage, without rows."""
+    return {
+        "reportTool": "get_oracle_report",
+        "status": report["status"],
+        "message": report["message"],
+        "readAt": report["readAt"],
+        "dataSourcesRead": report["dataSourcesRead"],
+        "truncated": report["truncated"],
+        "dataSources": dbread.summary_items(report["dataSources"]),
+        "diagnostics": len(report["diagnostics"]),
+        "limitations": report["limitations"],
+    }
