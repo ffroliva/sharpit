@@ -6,6 +6,7 @@ machine adds noise in a known pattern. A correct harness reports ``TRUE`` whatev
 
 from __future__ import annotations
 
+import gc
 import json
 import re
 from collections.abc import Callable
@@ -237,3 +238,15 @@ def test_a_module_that_times_in_a_child_process_is_skipped_while_a_coverage_trac
         name for name, text in in_child.items() if text.count("    skip_under_coverage()") < sum(fixtures[name])
     ]
     assert unguarded == []
+
+
+def test_the_rounds_run_with_the_heap_the_budgets_were_set_with(request: pytest.FixtureRequest) -> None:
+    """A round that collects garbage pays for the collected tests, which every other test leaves out."""
+
+    def with_the_tests() -> float:
+        return float(any(value is request.node for value in gc.get_objects()))
+
+    assert with_the_tests() == 0
+    measured = paired(with_the_tests, with_the_tests, 1)
+    assert (measured.off, measured.on) == ([1], [1])
+    assert with_the_tests() == 0
