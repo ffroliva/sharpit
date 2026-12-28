@@ -17,7 +17,7 @@ from engine.testsession.tsfakes import attempt_facts, part, render_parts
 from sharpit.engine.advisors.findings import AdvisorRun, Finding
 from sharpit.engine.sources import sqlite as sqlite_source
 from sharpit.engine.testsession import baseline, gates
-from sharpit.engine.testsession.facts import PhaseFacts
+from sharpit.engine.testsession.facts import PhaseFacts, TestKey
 from sharpit.pytest_plugin.report_io import _apply_baseline
 from sharpit.pytest_plugin.session import UNBOUNDED_READ_LIMITATION
 
@@ -199,7 +199,7 @@ def _apply(tmp_path, run: AdvisorRun, entry: Finding) -> tuple[dict, tuple]:
     old = _baseline_of(tmp_path, entry)
     data = render_parts(part(advisor_runs=[run]))
     state = SimpleNamespace(
-        baseline_data=old, partial=False, options=SimpleNamespace(baseline="old.json"), baseline_carried=()
+        baseline_data=old, partial=False, options=SimpleNamespace(baseline="old.json", canaries=()), baseline_carried=()
     )
     _apply_baseline(state, data)
     return data["baseline"], state.baseline_carried
@@ -347,8 +347,10 @@ def _entry_of(tmp_path, rule: str, node: str = OWN) -> baseline.Baseline:
     return _baseline_of(tmp_path, _old_finding(rule, node))
 
 
-def _compare(old: baseline.Baseline, *tests, current=(), incomplete=()) -> baseline.Comparison:
-    return baseline.compare(list(current), old, partial=False, tests=list(tests), incomplete=incomplete)
+def _compare(old: baseline.Baseline, *tests, current=(), incomplete=(), declared=()) -> baseline.Comparison:
+    return baseline.compare(
+        list(current), old, partial=False, tests=list(tests), incomplete=incomplete, declared=declared
+    )
 
 
 def _reasons(result: baseline.Comparison) -> list[str]:
@@ -429,9 +431,13 @@ def test_changed_statement_is_not_fixed(tmp_path) -> None:
     ids=["allow-n-plus-one", "raised-threshold", "raised-max-exceptions", "dropped-max-queries", "count-at-baseline"],
 )
 def test_finding_still_shown_outside_the_gate_is_not_fixed(tmp_path, rule, budget, call) -> None:
-    result = _compare(_entry_of(tmp_path, rule), attempt_facts(OWN, call=call, budget=budget))
+    facts = attempt_facts(OWN, call=call, budget=budget)
+    result = _compare(_entry_of(tmp_path, rule), facts)
     assert result.fixed == ()
     assert _reasons(result) == [STILL_SHOWN]
+    baseline.keep_identity(facts)  # a worker whose node ids are masked says the same
+    facts.key = TestKey("test_m.py::******", facts.key.worker, facts.key.attempt)
+    assert _reasons(_compare(_entry_of(tmp_path, rule), facts)) == [STILL_SHOWN]
 
 
 def test_finding_moved_to_setup_phase_is_not_fixed(tmp_path) -> None:
@@ -530,7 +536,7 @@ def _apply_run(tmp_path, data: dict, *findings: Finding, partial: bool = False) 
     state = SimpleNamespace(
         baseline_data=_baseline_of(tmp_path, *findings),
         partial=partial,
-        options=SimpleNamespace(baseline="old.json"),
+        options=SimpleNamespace(baseline="old.json", canaries=()),
         baseline_carried=(),
     )
     _apply_baseline(state, data, [_clean()])
@@ -598,7 +604,7 @@ def test_report_lists_inconclusive_while_an_advisor_entry_is_carried(tmp_path) -
     old = _baseline_of(tmp_path, Finding("RAPI-1", "rest-api", "HIGH", "GET /m/x", "m"), runtime)
     data = render_parts(part(advisor_runs=[AdvisorRun.of("rest-api", [], _GAP, app="A#1")]))
     state = SimpleNamespace(
-        baseline_data=old, partial=False, options=SimpleNamespace(baseline="old.json"), baseline_carried=()
+        baseline_data=old, partial=False, options=SimpleNamespace(baseline="old.json", canaries=()), baseline_carried=()
     )
     _apply_baseline(state, data, [_clean(OTHER)])
     assert data["baseline"]["inconclusiveFindings"] == [{"fingerprint": runtime.fingerprint, "reason": DID_NOT_RUN}]
@@ -912,3 +918,43 @@ def test_a_baseline_written_by_release_0_12_0_still_loads() -> None:
     }
     owned = [entry for key, entry in loaded.entries.items() if key.startswith("test-runtime:")]
     assert [re.fullmatch(r"[0-9a-f]{16}", entry.owner or "") is not None for entry in owned] == [True] * len(owned)
+
+
+def _leaking(node: str, label: str = "api-token", sink: str = "stdout"):
+    return attempt_facts(node, call=PhaseFacts(secret_outputs=[(label, sink)]))
+
+
+def _secret_finding(label: str, node: str = OWN) -> Finding:
+    return gates._secret_output_findings(_leaking(node, label).phases, node, (), ())[0]
+
+
+LEAKED = "the same declared secret still reaches that stream in another test"
+
+
+@pytest.mark.parametrize(
+    ("known", "others", "reasons"),
+    [
+        (False, [_leaking(OTHER)], [LEAKED]),
+        (True, [_leaking(OTHER)], [LEAKED]),
+        (False, [_leaking(OTHER), _clean(OTHER, attempt=2)], [LEAKED]),
+        (False, [_leaking(OTHER, sink="stderr")], []),
+        (False, [_leaking(OTHER, "other-token")], []),
+    ],
+    ids=["new-there", "existing-there", "in-a-rerun", "other-stream", "other-label"],
+)
+def test_a_secret_is_fixed_only_when_no_test_shows_it(tmp_path: Path, known: bool, others: list, reasons: list) -> None:
+    """A shared fixture's leak belongs to whichever test ran it first: gone from one test proves no fix."""
+    first, second = (_secret_finding("api-token", node) for node in (OWN, OTHER))
+    old = _baseline_of(tmp_path, first, *([second] if known else []))
+    current = [second] if reasons else []
+    result = _compare(old, _clean(OWN), *others, current=current, declared=("api-token", "other-token"))
+    assert _reasons(result) == reasons
+    assert [entry.owner for entry in result.fixed or ()] == ([] if reasons else [baseline.owner_of(OWN)])
+    assert [entry.owner for entry in result.carried] == ([baseline.owner_of(OWN)] if reasons else [])
+
+
+def test_a_label_that_is_no_longer_declared_leaves_only_its_own_entry_inconclusive(tmp_path: Path) -> None:
+    old = _baseline_of(tmp_path, _secret_finding("api-token"), _secret_finding("old-token"))
+    result = _compare(old, _clean(OWN), declared=("api-token",))
+    assert [entry.message.split("'")[1] for entry in result.fixed or ()] == ["api-token"]
+    assert _reasons(result) == [INCOMPLETE]

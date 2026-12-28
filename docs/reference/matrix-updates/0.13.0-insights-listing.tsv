@@ -6,4 +6,3 @@ kind:orm-auto-flush	missing	Remains an unimplemented stub (IMPLEMENTED = False) 
 kind:slow-flush	missing	Remains an unimplemented stub (IMPLEMENTED = False) reporting NOT_APPLICABLE; its BootUI 2.8.0 default-list entry changes nothing while it produces no observations.
 kind:readonly-candidate-transaction	missing	Remains an unimplemented stub (IMPLEMENTED = False) reporting NOT_APPLICABLE; its BootUI 2.8.0 default-list entry changes nothing while it produces no observations.
 kind:transaction-across-remote-call	missing	Remains an unimplemented stub (IMPLEMENTED = False) reporting NOT_APPLICABLE; its BootUI 2.8.0 capacity notes and hold-time fields do not apply while it produces no observations.
-kind:work-after-response	missing	Remains an unimplemented stub (IMPLEMENTED = False) reporting NOT_APPLICABLE; its BootUI 2.8.0 prominence rules do not apply while it produces no observations.

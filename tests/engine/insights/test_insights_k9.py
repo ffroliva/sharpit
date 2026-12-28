@@ -243,13 +243,16 @@ def test_ai_usage_by_route_text_uses_journal_fields_only() -> None:
 
 
 # ported: WorkAfterResponseTests.withoutTheAgentItDoesNotApply
-def test_work_after_response_not_applicable_when_agent_executors_unproduced() -> None:
+def test_work_after_response_not_applicable_when_no_evidence_source_is_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(snapshot_module, "PRODUCED_SOURCES", frozenset({"http"}))
     run = Run()
     run.request("GET /seed/work-after-response", 1)
     check = run.check("work-after-response")
     assert check["status"] == "NOT_APPLICABLE"
-    assert check["reason"] == (
-        "The runtime journal does not record the agent.executors source (SHARPIT_RUNTIME_JOURNAL_SOURCES)."
+    assert "none of the sql, transaction, exception, mail, ai, rest-client, and messaging sources" in str(
+        check["reason"]
     )
     assert all(o["kind"] != "work-after-response" for o in run.report()["observations"])  # type: ignore[attr-defined]
 

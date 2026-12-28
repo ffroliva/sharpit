@@ -7,6 +7,16 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The `work-after-response` Runtime Insights check, ported from BootUI, reports SQL, commits, email, AI calls and
+  failures recorded after the last response body byte. It names where they ran: `BackgroundTasks` or middleware, the
+  exit of a `yield` dependency, or a task or thread that the request started. Outbound HTTP calls and broker messages
+  are not recorded, so they are not reported. The outcome of a commit is
+  reported as unknown unless its error left the request, because a commit is recorded before the database answers it.
+  Work that starts more than 5 minutes after its request, or whose request is not retained, is counted as unknown.
+  Closing a session is not work. The `http` journal event has the new fields `responseEndedAt` and `callEndedAt`.
+  The duration of a request, in that event and in HTTP Exchanges, now includes handing the last body part to the
+  server.
+- `pytest --sharpit` can fail a test that writes a secret to its output. Declare made-up secrets in `sharpit_canaries`; the new `sharpit.secret-output` gate looks for them in the log records, stdout and stderr pytest captured during a test's setup, call and teardown. Off until a secret is declared (#488).
 - `SHARPIT_RUNTIME_JOURNAL_SAMPLING_ENABLED=true`, ported from BootUI, records only some of the requests while more than
   `SHARPIT_RUNTIME_JOURNAL_SAMPLING_THRESHOLD_PER_SECOND` (100) arrive in a second, down to about
   `SHARPIT_RUNTIME_JOURNAL_SAMPLING_TARGET_PER_SECOND` (50) and at least

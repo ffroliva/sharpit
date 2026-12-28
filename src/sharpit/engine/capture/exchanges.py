@@ -16,6 +16,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sharpit.engine.capture.correlation import RequestInfo
+from sharpit.engine.capture.journal_events import (
+    AFTER_RESPONSE_ERROR,
+    AFTER_RESPONSE_ERROR_ORIGIN,
+    CALL_ENDED_AT,
+    DEPENDENCY_EXIT_AT,
+    RESPONSE_ENDED_AT,
+)
 from sharpit.engine.capture.routes import route_of
 from sharpit.engine.capture.streams import ChangeStream
 from sharpit.engine.masking import Masker
@@ -200,6 +207,9 @@ def http_event(
     ``perf_counter_ns`` start, the clock of the sql event's ``completedNanos``; the journal holds flat scalars);
     ``route`` is an extra label (BootUI derives it at read time with ``RouteLabel.of``); ``operation`` is null;
     ``path`` carries path-parameter values as ``HttpPayload.path`` does (masked at read);
+    ``responseEndedAt`` is the monotonic ``perf_counter_ns`` of the last response body byte (``None`` when no full
+    response body completed), next to ``callEndedAt`` (when the ASGI call returned or raised); ``durationNanos`` ends
+    with it, so it includes handing the last body part to the server;
     ``childrenSampled`` is present only when it is false: a request the sampler left out, kept because of how it ended;
     ``noRoute`` is present only when it is true: a 404 that no declared route gave.
     ``started_ns`` and ``finished_ns`` are monotonic."""
@@ -209,6 +219,8 @@ def http_event(
         "epochMillis": started_epoch_ns // 1_000_000,
         "durationNanos": max(0, (info.finished_ns or info.started_ns) - info.started_ns),
         "startNanos": info.started_ns,
+        RESPONSE_ENDED_AT: info.response_ended_ns,
+        CALL_ENDED_AT: info.call_ended_ns,
         "traceId": traceparent_id(request_headers),
         "thread": threading.current_thread().name,
         "requestId": info.id,
@@ -219,6 +231,12 @@ def http_event(
         "status": status,
         "route": f"{info.method} {route}",
     }
+    if info.dependency_exit_ns is not None:
+        event[DEPENDENCY_EXIT_AT] = info.dependency_exit_ns
+    if info.after_response_error is not None:
+        event[AFTER_RESPONSE_ERROR] = info.after_response_error
+    if info.after_response_error_origin is not None:
+        event[AFTER_RESPONSE_ERROR_ORIGIN] = info.after_response_error_origin
     if not info.sampled:
         event["childrenSampled"] = False
     if no_route:
