@@ -27,6 +27,7 @@ import contextlib
 import functools
 import importlib.abc
 import logging
+import re
 import sys
 import threading
 import time
@@ -41,7 +42,7 @@ from sharpit.engine import otel
 from sharpit.engine.capture import wraps
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST, RequestInfo, children_wanted
 from sharpit.engine.capture.journal_events import ON_EVENT_LOOP
-from sharpit.engine.capture.outbound_target import method_of, target_of
+from sharpit.engine.capture.outbound_target import is_other_protocol, method_of, target_of
 from sharpit.engine.capture.traces import span_buffer
 
 if TYPE_CHECKING:
@@ -62,6 +63,8 @@ _PATCHED = "__sharpit_outbound_import__"
 # client)
 _IN_PROCESS = frozenset({"starlette.testclient", "httpx._transports.asgi", "httpx._transports.wsgi"})
 
+_WHOLE_ADDRESS = re.compile(r"[a-zA-Z][a-zA-Z0-9+-]*:|/")  # urllib3's ``_SCHEME_RE``: any other text starts with a host
+
 Args = tuple[Any, ...]
 Kwargs = dict[str, Any]
 
@@ -76,8 +79,10 @@ def _of_request(args: Args, kwargs: Kwargs) -> tuple[object, str]:
 
 
 def _of_pool_manager(args: Args, kwargs: Kwargs) -> tuple[object, str]:
-    url = str(_argument(args, kwargs, 2, "url"))
-    return _argument(args, kwargs, 1, "method"), url if "://" in url else f"http://{url}"  # as urllib3 reads it
+    url = str(_argument(args, kwargs, 2, "url")).replace("\\", "/")  # as urllib3 reads it: a backslash ends the host
+    if not _WHOLE_ADDRESS.match(url):
+        url = f"//{url}"
+    return _argument(args, kwargs, 1, "method"), f"http:{url}" if url.startswith("//") else url
 
 
 def _of_pool(args: Args, kwargs: Kwargs) -> tuple[object, str]:
@@ -338,7 +343,10 @@ def _record(call: _Call, args: Args, kwargs: Kwargs, outcome: _Outcome, ended_ns
         return
     method, url = call.client.describe(args, kwargs)
     target = target_of(url)
-    if target is None:  # ``urllib.request`` also opens files
+    if target is None:
+        if not is_other_protocol(url):
+            for recorder in takers:
+                recorder.lost()
         return
     event: dict[str, str | int | bool | None] = {
         "source": SOURCE,

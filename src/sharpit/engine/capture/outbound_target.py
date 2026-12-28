@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 HIDDEN = "{…}"
 MAX_URL, MAX_SEGMENTS = 8192, 12
 _SCHEMES = frozenset({"http", "https", "ws", "wss", "http+unix"})
+_OTHER_PROTOCOLS = frozenset({"file", "data", "ftp"})  # ``urllib.request`` opens them too
 _METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT", "QUERY"})
 _VERSION = re.compile(r"v\d{1,2}(?:\.\d{1,2})?(?:(?:alpha|beta)\d{0,2})?")
 _IPV6 = re.compile(r"[0-9a-f:.]+")
@@ -141,8 +142,13 @@ def _host(host: str) -> str:
     return ".".join(_host_label(label) for label in host.split("."))
 
 
+def is_other_protocol(url: str) -> bool:
+    """Whether ``url`` is the address of no HTTP call, so that nothing is lost when it is not recorded."""
+    return url.partition(":")[0].strip().lower() in _OTHER_PROTOCOLS
+
+
 def target_of(url: str) -> Target | None:
-    """What is kept of ``url``; ``None`` when it is not the address of an HTTP call (``file:``, ``data:``)."""
+    """What is kept of ``url``; ``None`` when it does not name the host of an HTTP call."""
     parts = urlsplit(url[:MAX_URL])
     if parts.scheme not in _SCHEMES or not parts.hostname:
         return None

@@ -318,6 +318,78 @@ def test_a_method_is_one_of_the_standard_ones(method: object, shown: str) -> Non
     assert method_of(method) == shown
 
 
+# urllib3 takes an address without a scheme: "h.test/x" is host and path, "h:80/x" a scheme, "/x" a path without a host
+MANAGER_ADDRESSES = [
+    "h.test/cb?u=https://x",
+    "h.test:81/users",
+    "//h.test/users",
+    "HTTP://h.test/users",
+    f"http://h.test\\@{SHORT_SECRET}/users",
+    f"{SHORT_SECRET}:8080/users",
+    f"user:{SHORT_SECRET}@h.test/users",
+    f"/{SHORT_SECRET}/users",
+    "?q=https://x",
+    "",
+]
+
+
+@pytest.mark.parametrize("url", MANAGER_ADDRESSES)
+def test_a_pool_manager_and_the_event_read_the_same_host(url: str) -> None:
+    parsed = urllib3.util.parse_url(url)
+    target = target_of(outbound._of_pool_manager((None, "GET", url), {})[1])
+    expected = parsed.host and parsed.host + (f":{parsed.port}" if parsed.port else "")
+    assert (target and target.host) == expected
+
+
+def test_an_address_in_a_query_is_not_the_scheme_of_the_call(app: Installed, server: Server) -> None:
+    with pytest.warns(FutureWarning, match="without a scheme"):
+        urllib3.PoolManager().request("GET", f"127.0.0.1:{server.port}/users?u=https://x")
+    assert [(event["host"], event["path"]) for event in app.events] == [(f"127.0.0.1:{server.port}", "/users")]
+
+
+def _opened(url: str) -> None:
+    urllib.request.urlopen(url).close()
+
+
+def _through_an_adapter(url: str) -> None:
+    class Adapter(requests.adapters.BaseAdapter):
+        def send(self, request: requests.PreparedRequest, *_args: Any, **_options: Any) -> requests.Response:
+            response = requests.Response()
+            response.status_code, response.url = 200, request.url or ""
+            return response
+
+        def close(self) -> None:
+            pass
+
+    session = requests.Session()
+    session.mount(url.partition("//")[0], Adapter())
+    session.get(url)
+
+
+def _through_a_manager(url: str) -> None:
+    with pytest.raises(urllib3.exceptions.LocationValueError):
+        urllib3.PoolManager().request("GET", url)
+
+
+@pytest.mark.parametrize(
+    ("call", "url", "lost"),
+    [
+        (_opened, "data:text/plain,x", 0),
+        (_opened, Path(__file__).as_uri(), 0),
+        (_through_an_adapter, "ftp://h.test/x", 0),
+        (_through_an_adapter, "http+docker://localhost/v1/info", 1),
+        (_through_a_manager, f"/{SHORT_SECRET}/users", 1),
+    ],
+    ids=["data", "file", "ftp", "docker", "no-host"],
+)
+def test_a_call_that_cannot_be_described_is_lost_and_one_of_another_protocol_is_none(
+    app: Installed, call: Callable[[str], None], url: str, lost: int
+) -> None:
+    call(url)
+    assert app.events == []
+    assert app.dropped == lost
+
+
 # --- the end of a call and its outcome --------------------------------------------------------------------------------
 
 
