@@ -143,11 +143,13 @@ def unavailable_report(reason: str) -> dict[str, Any]:
     }
 
 
-def entry_dto(row: dict[str, Any]) -> dict[str, Any]:
-    """``SqlTraceEntryDto`` from a stored row: epoch ms; sharpit's ``traceId`` is the request id, so both carry it."""
+def entry_dto(row: dict[str, Any], masker: Masker) -> dict[str, Any]:
+    """``SqlTraceEntryDto`` from a stored row: epoch ms, the thread name masked; ``traceId`` is sharpit's request id, so
+    both carry it."""
     dto = {
         **row,
         "timestamp": row["timestamp"] // 1_000_000,
+        "thread": masker.mask_name(row["thread"]),
         "requestId": row["traceId"],
         "executionId": None,
         "threadKind": None,
@@ -541,7 +543,7 @@ class SqlTraceRecorder:
             "slowQueryThresholdMillis": self.slow_query_threshold_millis,
             "dataSources": data_sources,
             "stats": stats,
-            "entries": [entry_dto(row) for row in reversed(rows)],
+            "entries": [entry_dto(row, self._masker) for row in reversed(rows)],
             "topStatements": top,
             "warnings": warnings,
             "retention": retention,

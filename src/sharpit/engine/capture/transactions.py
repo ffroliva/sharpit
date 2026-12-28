@@ -509,6 +509,7 @@ class TransactionRecorder:
             total, evicted, evicted_open = self._total, self._evicted, self._evicted_open
         warnings = [] if self._sql_trace is not None else [NO_SQL_TRACE]
         for row, source in zip(rows, live, strict=True):
+            row["thread"] = self._masker.mask_name(row["thread"])
             if row["endTimestamp"] is None:
                 row["sqlStatementCount"] = self._count_statements(row)
                 if source["endTimestamp"] is not None:  # ended since: that count can hold a later transaction's

@@ -63,7 +63,18 @@ The user and password in `jdbc:oracle:<driver>:user/password@host` and `oracle[+
 
 ### API keys without a telling name
 
-A value is masked for its name (`api_key=...`, a setting such as `OPENAI_API_KEY`, an `Authorization` header) or for its shape. The shapes of `sk-ant-` and `sk-proj-` keys, GitHub, Slack and Stripe tokens and AWS access key ids are recognized where they stand alone. Two cases are not, and sharpit shows them in log messages, error texts, names, request paths and settings with an ordinary name: a key that starts with a bare `sk-` and no vendor word after it, because identifiers share that shape, and a recognized key joined to a word in front of it by `_` or `-`, such as `prod_<key>` (an AWS access key id only by `_`). Keep such a key in a setting whose name ends in `_API_KEY`, `_TOKEN` or `_SECRET`, and do not log it.
+A value is masked for its name (`api_key=...`, a setting such as `OPENAI_API_KEY`, an `Authorization` header) or for its shape. The shapes of `sk-ant-` and `sk-proj-` keys, Google API keys, GitHub, GitLab, Slack and Stripe tokens and AWS access key ids are recognized where they stand alone and, as the last step of every output, where they are joined to a name, such as `prod_<key>` or `worker-<key>-1`. sharpit shows these cases in log messages, error texts, names, request paths and settings with an ordinary name:
+
+- a key that starts with a bare `sk-` and no vendor word after it, because identifiers share that shape;
+- a key directly after a letter or a digit (`worker<key>`) that could be the end of an ordinary name such as `task_test_suite_for_payments`. It is hidden when a part of it between `_` and `-` holds a capital letter and a small letter that stands alone between capitals or digits, and an AWS access key id after a capital letter when it holds a digit. About 3 % of random keys of 24 letters and digits, and 0.5 % of those of 36, have no such part;
+- a key with fewer than 16 characters after its prefix, such as one that a length limit has cut;
+- a key in the name of a logger in Loggers and Log Tail: the name is the address under which its level is set.
+
+Keep such a key in a setting whose name ends in `_API_KEY`, `_TOKEN` or `_SECRET`, and do not log it.
+
+### Private keys
+
+A text that holds `BEGIN ... PRIVATE KEY` is hidden from there to its end, also where a line break or a tab stands inside the marker or where another rule has hidden its start. Where another rule has hidden the whole marker, the lines after it are recognized only by their `-----END ... PRIVATE KEY-----`. Without that line, or behind a `/` in a path or a Side Effects row, the rest of the key is shown.
 
 ### Request input reaching commands, file paths, SQL and outbound URLs
 

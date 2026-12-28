@@ -173,6 +173,8 @@ _QUOTED_KEY = re.compile(r"`(\w++)`(?=\s*+[:=])|\[(\w++)\](?=\s*+[:=])")
 
 _SHOWN = (str, bool, int, float, Mapping, list, tuple)  # what JSON and the masker read as they are
 
+_THREAD_KEYS = frozenset({"thread", "endThread"})
+
 
 def _plain(value: object) -> object:
     """A value JSON can show: bytes decoded, sets listed, any other object as its text, so masking can read it."""
@@ -665,8 +667,13 @@ class RuntimeJournal:
         return self._masked(source, events)
 
     def _masked(
-        self, source: str, events: Iterable[dict[str, object]], memo: dict[tuple[str, str | None], object] | None = None
+        self,
+        source: str,
+        events: Iterable[dict[str, object]],
+        memo: dict[tuple[str, str | None], object] | None = None,
+        threads: dict[str, int] | None = None,
     ) -> tuple[dict[str, object], ...]:
+        """``threads`` numbers the thread names that are masked: the readers of a view join events by thread."""
         counts = _COUNTS.get(source, frozenset())
         masker = self.masker
         # one read sees the same texts over and over (a statement's shape, a thread name, a request's id on each of its
@@ -684,7 +691,10 @@ class RuntimeJournal:
                 return _mask(value, key, masker)
             entry = (key, cast("str | None", value))
             if entry not in memo:
-                memo[entry] = _mask(value, key, masker)
+                masked = _mask(value, key, masker)
+                if threads is not None and key in _THREAD_KEYS and masked and masked != value:
+                    masked = f"{masked} #{threads.setdefault(str(value), len(threads) + 1)}"
+                memo[entry] = masked
             return memo[entry]
 
         return tuple({key: shown(key, value) for key, value in event.items()} for event in events)
@@ -740,7 +750,8 @@ class RuntimeJournal:
         memo: dict[tuple[str, str | None], object] = {}
         if totals is not None and counted is not None:
             totals.append(self._masked_totals(counted, memo))
-        return status, {s: self._masked(s, events, memo) for s, events in held.items()}, newest, horizon
+        threads: dict[str, int] = {}
+        return status, {s: self._masked(s, events, memo, threads) for s, events in held.items()}, newest, horizon
 
     def evicted_request_of(self, trace_id: str | None) -> bool:
         """Whether an HTTP request with ``trace_id`` was evicted from the ring."""

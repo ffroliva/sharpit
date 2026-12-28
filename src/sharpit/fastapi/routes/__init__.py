@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable
+from collections.abc import Set as AbstractSet
 from functools import partial
 from importlib import import_module
 from typing import Any, Literal, cast
@@ -38,6 +39,7 @@ from sharpit.engine.collectors.vulns.service import VulnerabilityService
 from sharpit.engine.collectors.vulns.vex import VexError, VulnerabilityTriage, validate_key
 from sharpit.engine.context import SharpitContext, application_family
 from sharpit.engine.mcp import McpServer, payload_too_large
+from sharpit.engine.outgoing import LOGGER_FIELD, NOTHING
 from sharpit.engine.paging import BadRequest, parse_int_param
 from sharpit.engine.panels import PANELS, panels_report
 from sharpit.engine.panels04 import MODULE_PANEL_IDS
@@ -48,6 +50,7 @@ _adapter = cast(Any, import_module("sharpit.fastapi.adapter"))
 _PAYLOAD_TOO_LARGE = "Request payload exceeds limit"
 _ALEMBIC_BODY_CAP = 4096  # {beanName, confirm}
 _VEX_TRIAGE_BODY_CAP = 4096  # small fixed cap: key, state, optional justification
+_MCP_KEEP = frozenset({"id", "result"})  # the caller's own id, and a result whose texts the server has read
 _INVALID_TRIAGE_BODY = "Vulnerability triage requires a JSON object with string fields."
 
 
@@ -94,8 +97,8 @@ def available_reasons(ctx: SharpitContext) -> dict[str, str | None]:
     return _adapter.available_reasons(ctx)
 
 
-def log_events(buffer: Any, resume: Any) -> Any:
-    return _adapter.log_events(buffer, resume)
+def log_events(buffer: Any, resume: Any, masker: Any) -> Any:
+    return _adapter.log_events(buffer, resume, masker)
 
 
 def security_headers(kind: Literal["api", "shell", "asset"]) -> list[tuple[str, str]]:
@@ -106,8 +109,8 @@ def error(status: int, message: str, **extra: Any) -> Response:
     return _adapter.error(status, message, **extra)
 
 
-def json_response(data: Any, status: int = 200) -> Response:
-    return _adapter.json_response(data, status)
+def json_response(data: Any, status: int = 200, keep: AbstractSet[str] = NOTHING) -> Response:
+    return _adapter.json_response(data, status, keep)
 
 
 def _probe_request_body(raw: bytes) -> dict[str, Any] | Response:
@@ -173,7 +176,9 @@ def _read_routes(ctx: SharpitContext) -> list[BaseRoute]:
         return json_response(config_report(ctx, params.get("q"), params.get("source"), overrides_only, offset, limit))
 
     def loggers(request: Request) -> Response:
-        return json_response(loggers_report(request.query_params.get("q"), *_page(request)))
+        return json_response(
+            loggers_report(request.query_params.get("q"), *_page(request)), keep=LOGGER_FIELD["get_loggers"]
+        )
 
     def mappings(request: Request) -> Response:
         return json_response(mappings_flat(ctx, request.query_params.get("q"), *_page(request)))
@@ -219,7 +224,7 @@ def _activity_routes(ctx: SharpitContext) -> list[BaseRoute]:
         return sse_response(ctx, change_events(changes))
 
     def log_tail_recent(_request: Request) -> Response:
-        return json_response(tools.log_tail_lines(ctx))
+        return json_response(tools.log_tail_lines(ctx), keep=LOGGER_FIELD["get_log_tail"])
 
     async def log_tail_stream(request: Request) -> Response:  # NOSONAR - SSE stream runs on the event loop
         buffer = ctx.capture.log_tail
@@ -227,7 +232,7 @@ def _activity_routes(ctx: SharpitContext) -> list[BaseRoute]:
             raise HTTPException(404)
         # Last-Event-ID first: an automatic reconnect sends it while the URL still carries a manual ?after=
         last = request.headers.get("last-event-id") or request.query_params.get("after")
-        return sse_response(ctx, log_events(buffer, buffer.resume_point(last)))
+        return sse_response(ctx, log_events(buffer, buffer.resume_point(last), ctx.masker))
 
     return [
         Route(f"{api}/activity", activity_feed, methods=["GET"]),
@@ -295,7 +300,7 @@ def _logger_routes(ctx: SharpitContext) -> list[BaseRoute]:
         level = cast(dict[str, Any], body).get("level") if isinstance(body, dict) else 0
         if not isinstance(level, str | None):
             return error(400, "Request body must be a JSON object with a string or null 'level'")
-        return json_response(set_level(request.path_params["name"], level))
+        return json_response(set_level(request.path_params["name"], level), keep=LOGGER_FIELD["get_loggers"])
 
     return [
         Route(f"{api}/loggers/{{name:path}}", logger_level, methods=["POST"]),
@@ -681,7 +686,7 @@ def _mcp_routes(ctx: SharpitContext) -> list[BaseRoute]:
         response = (
             Response(status_code=202, headers=dict(security_headers("api")))
             if body is None
-            else json_response(body, status)
+            else json_response(body, status, _MCP_KEEP)
         )
         response.headers.update(dict(extra))
         return response
@@ -727,7 +732,7 @@ def _cli_routes(ctx: SharpitContext) -> list[BaseRoute]:
         args: object = _json_or_none(raw) if raw.strip() else {}  # invalid JSON -> "Tool arguments must be an object"
         call = tools.CallContext(ctx, request.scope, tools.BoundHostLoopProvider(asyncio.get_running_loop()))
         status, body = await run_in_threadpool(tools.cli_invoke, call, request.path_params["tool"], args)
-        return json_response(body, status)
+        return json_response(body, status, LOGGER_FIELD.get(request.path_params["tool"], NOTHING))
 
     return [
         Route(f"{api}/cli", cli, methods=["GET"]),

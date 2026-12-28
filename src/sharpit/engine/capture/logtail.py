@@ -23,6 +23,7 @@ from sharpit.engine.capture.journal import REENTRANT, JournalSink
 from sharpit.engine.capture.lockfree import LockFreeHandler
 from sharpit.engine.capture.streams import LineStream
 from sharpit.engine.masking import Masker
+from sharpit.engine.outgoing import LOGGER_FIELD, outgoing
 from sharpit.engine.sqltext import Dialect, error_text, is_database_exception, log_statement
 
 LINE_KEYS = ("timestamp", "level", "logger", "message", "thread", "messageOmitted")  # BootUI LogLineDto, record order
@@ -95,12 +96,20 @@ class LogTailBuffer:
         return int(seq) if nonce == self.boot_nonce and seq.isascii() and seq.isdecimal() else None
 
 
-async def log_events(buffer: LogTailBuffer, after: int | None) -> AsyncIterator[tuple[str, str | None, str]]:
+def shown_line(line: dict[str, Any], masker: Masker) -> dict[str, Any]:
+    """The line as an output shows it: its message is kept masked, the name of its thread is masked here."""
+    return {**line, "thread": line["thread"] and masker.mask_name(line["thread"])}
+
+
+async def log_events(
+    buffer: LogTailBuffer, after: int | None, masker: Masker
+) -> AsyncIterator[tuple[str, str | None, str]]:
     """SSE events ``(event, id, data)`` for the log stream: the replay after ``after``, then live lines."""
     subscription = buffer.stream.subscribe(asyncio.get_running_loop(), after)
     try:
         async for seq, line in subscription:
-            yield "log", f"{buffer.boot_nonce}-{seq}", json.dumps(line, ensure_ascii=False, separators=(",", ":"))
+            shown = outgoing(shown_line(line, masker), masker, LOGGER_FIELD["get_log_tail"])
+            yield "log", f"{buffer.boot_nonce}-{seq}", json.dumps(shown, ensure_ascii=False, separators=(",", ":"))
     finally:
         subscription.close()
 

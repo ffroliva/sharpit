@@ -24,6 +24,7 @@ from sharpit.engine.capture import activity
 from sharpit.engine.capture.activity_query import ActivityFilter
 from sharpit.engine.capture.exceptions import unknown_group
 from sharpit.engine.capture.exchanges import EXCHANGES_LEFT_OUT, unavailable_report
+from sharpit.engine.capture.logtail import shown_line
 from sharpit.engine.capture.routes import NOT_INSTALLED, REQUESTS_LEFT_OUT, summarize_http_routes
 from sharpit.engine.capture.sqltrace import SqlTraceRecorder
 from sharpit.engine.capture.sqltrace import unavailable_report as sql_trace_unavailable
@@ -405,7 +406,7 @@ INVENTORY_DEFAULT_LIMIT: Final[int] = 25
 def log_tail_lines(ctx: SharpitContext) -> list[dict[str, Any]]:
     """``LogLineDto[]``, oldest first; empty when the panel is disabled (no buffer)."""
     buffer = ctx.capture.log_tail
-    return [] if buffer is None else buffer.recent()
+    return [] if buffer is None else [shown_line(line, ctx.masker) for line in buffer.recent()]
 
 
 def _live_activity_view(ctx: SharpitContext, query: str | None, limit: int | None) -> dict[str, Any]:

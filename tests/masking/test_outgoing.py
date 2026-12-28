@@ -7,8 +7,10 @@ would miss the sign it looks for and show the words next to the key.
 from __future__ import annotations
 
 import ast
+import asyncio
 import json
 import logging
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,6 +30,7 @@ from sharpit.engine.masking import MASK, Exposure, Masker, more
 from sharpit.engine.outgoing import outgoing, outgoing_json
 from sharpit.engine.testsession.sarif import write_sarif
 from sharpit.engine.testsession.sink import report_masker
+from sharpit.fastapi import http
 from sharpit.pytest_plugin import report_io
 from sharpit.pytest_plugin.terminal import _Shown
 
@@ -152,6 +155,25 @@ def test_a_response_hides_a_joined_key_and_says_its_own_length(client: TestClien
     assert "a1B2a1B2" not in response.text
     assert f"migrations-pool_{MASK}" in response.text
     assert int(response.headers["content-length"]) == len(response.content)
+
+
+@pytest.mark.parametrize("rows", [1, 3000])
+def test_a_large_answer_is_read_outside_the_event_loop(rows: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    threads: list[int] = []
+
+    def read(*args: Any) -> bytes:
+        threads.append(threading.get_ident())
+        return outgoing_json(*args)
+
+    async def send(message: Any) -> None:
+        sent.append(message.get("body", b""))
+
+    sent: list[bytes] = []
+    monkeypatch.setattr(http, "outgoing_json", read)
+    response = http.json_response([GLUED] * rows)
+    asyncio.run(response({"type": "http", http.MASKER_KEY: MASKED}, cast("Any", None), send))
+    assert json.loads(b"".join(sent)) == [f"pool_{MASK}"] * rows
+    assert (threads == [threading.get_ident()]) is (rows == 1)
 
 
 def test_an_error_hides_what_the_caller_sent(client: TestClient) -> None:

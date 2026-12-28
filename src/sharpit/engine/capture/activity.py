@@ -216,7 +216,7 @@ def _request_entries(
     return entries
 
 
-def _sql_entries(statements: list[dict[str, Any]], request_ids: set[str]) -> list[dict[str, Any]]:
+def _sql_entries(statements: list[dict[str, Any]], request_ids: set[str], masker: Masker) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     for s in statements:
         rid = s["traceId"]
@@ -230,7 +230,7 @@ def _sql_entries(statements: list[dict[str, Any]], request_ids: set[str]) -> lis
                 detail=None if s["success"] else s["errorMessage"],
                 durationMs=s["durationMillis"],
                 correlationId=rid,
-                thread=s["thread"],
+                thread=masker.mask_name(s["thread"]),
                 parentId=rid if rid in request_ids else None,
             )
         )
@@ -468,7 +468,7 @@ def _buffer_report(
 
     entries = [
         *_request_entries(exchanges, sql_by_request, settings),
-        *_sql_entries(statements, request_ids),
+        *_sql_entries(statements, request_ids, ctx.masker),
         *_exception_entries(groups, request_ids),
     ]
     entries.sort(key=lambda e: e["timestamp"], reverse=True)
@@ -528,7 +528,7 @@ def request_profile(ctx: SharpitContext, request_id: str) -> dict[str, Any]:
         "available": True,
         "unavailableReason": None,
         "request": request,
-        "sql": [entry_dto(s) for s in statements],
+        "sql": [entry_dto(s, ctx.masker) for s in statements],
         "sqlGroups": _groups(statements, ctx.settings.activity_n_plus_one_threshold),
         "sqlCorrelationApproximate": approximate,
         "exceptions": found["exceptions"].request_occurrences(request_id) if "exceptions" in found else [],

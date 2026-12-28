@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
 from sharpit.engine.advisors.registry import ADVISORS
+from sharpit.engine.masking import more
 from sharpit.engine.testsession.baseline import owners_of
 from sharpit.engine.testsession.facts import SessionFacts, TestFacts
 from sharpit.engine.testsession.gates import ADVISOR as TEST_RUNTIME_GATES
@@ -46,10 +47,10 @@ class _Shown:
         self._reporter, self._state = reporter, state
 
     def write_line(self, line: str) -> None:
-        self._reporter.write_line(shown(self._state, line))
+        self._reporter.write_line(more(shown(self._state, line)))
 
     def write_sep(self, sep: str, title: str) -> None:
-        self._reporter.write_sep(sep, shown(self._state, title))
+        self._reporter.write_sep(sep, more(shown(self._state, title)))
 
 
 def _write_summary(terminalreporter: Any, config: Any, state: Any, plugin: Any, data: dict[str, Any]) -> None:

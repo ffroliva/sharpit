@@ -27,7 +27,7 @@ from sharpit.engine.paging import parse_int_param
 from sharpit.engine.sensors.floor import PANEL_REASONS
 from sharpit.fastapi.capture import LOG_TAIL_DETACHED_REASON, wiring_of
 from sharpit.fastapi.handle import SharpitHandle
-from sharpit.fastapi.http import error, json_response
+from sharpit.fastapi.http import MASKER_KEY, error, json_response
 
 __all__ = [
     "GuardMiddleware",
@@ -113,6 +113,7 @@ class GuardMiddleware:
             if scope["type"] == "websocket":  # sharpit has no websocket endpoints: refuse before any guard question
                 await send({"type": "websocket.close", "code": 1000, "reason": ""})
             return
+        scope[MASKER_KEY] = self.ctx.masker
         denial = self._decide(scope)
         if denial is not None:
             response = json_response(denial.body, denial.status)

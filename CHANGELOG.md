@@ -279,6 +279,13 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- A key joined to a name (`worker-<key>`, `pool_<key>_0`) and a private key, from `BEGIN ... PRIVATE KEY` to the end of
+  the text, are hidden in every answer of the console, its MCP server and the command line, in a downloaded email, and in
+  the reports and terminal lines of the pytest plugin. They were shown where no other rule hid the text. `SECURITY.md`
+  names the forms that are not recognized. Logger names in Loggers and Log Tail stay as they are.
+- A secret in the name of a thread is hidden wherever the name is shown. SQL Trace, Live Activity, the request profile,
+  Exceptions, Log Tail and its stream, Email and Transactions showed the name as it was. Insights still tell two threads
+  apart whose names look alike once they are masked.
 - At `METADATA_ONLY` exposure, a secret inside a name is hidden as it is at `MASKED`. A data source whose database is
   named like a key or holds `password=<value>`, for example a SQLite file, was shown as written by the connection pools,
   health, SQL trace, MySQL, PostgreSQL and Alembic panels and by their MCP tools and CLI commands. So was such a value

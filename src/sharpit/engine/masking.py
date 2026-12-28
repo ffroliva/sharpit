@@ -671,9 +671,60 @@ def scrub_binding_literals(text: str | None) -> str | None:
 
 
 # ---- the last step of an output ------------------------------------------------------------------------------------
+# No rule may read a result of ``more``: a rule that hides a value whole would miss the sign it looks for
+# (tests/masking/test_outgoing.py). A key can hold the mark already: a rule that hides numbers leaves its letters.
+_GLUED_KEY = re.compile(
+    rf"(?:(?:AKIA|ASIA)[A-Z0-9*]{{16,}}|(?:{'|'.join(map(re.escape, _VENDOR_PREFIXES))})[A-Za-z0-9_*-]{{16,}})+"
+)
+KEY_SIGNS = ("PRIVATE", "AKIA", "ASIA", *_VENDOR_PREFIXES)  # ``more`` changes no text without one of them
+_LONE_SMALL_LETTER = re.compile(r"[A-Z0-9*][a-z][A-Z0-9*]")
+_PEM_KEY = re.compile(r"PRIVATE[ \t\r\n]+KEY")
+_PEM_JOINT = _PEM_LABEL + "\t\r\n"
+_PEM_BODY = f"{_PEM_JOINT}abcdefghijklmnopqrstuvwxyz+/=-"
+
+
+def _mask_glued_key(m: re.Match[str]) -> str:
+    """Directly after a letter or a digit a prefix can be the end of a word (``task_test_suite_for_payments``). There a
+    vendor key needs a part between ``_`` and ``-`` with a capital and a small letter that stands alone between
+    capitals or digits, and an AWS key after a capital needs a digit."""
+    before = m.string[m.start() - 1 : m.start()]
+    if not before.isalnum():
+        return MASK
+    if m[0].startswith(("AKIA", "ASIA")):
+        glued = not before.isupper() or re.search("[0-9*]", m[0])
+    else:
+        glued = any(_LONE_SMALL_LETTER.search(part) and re.search("[A-Z]", part) for part in re.split("[_-]", m[0]))
+    return MASK if glued else m[0]
+
+
+def _private_key_start(text: str) -> int:
+    """Where the first private key starts, or the length of ``text``. An earlier rule can have hidden the start of its
+    marker, or the marker whole: then its footer tells that the lines before it are the key. Each search starts past the
+    last marker, so it stays linear."""
+    start = 0
+    for key in _PEM_KEY.finditer(text):
+        label = text[start : key.start()]
+        for opener in ("BEGIN", MASK):
+            begin = label.rfind(opener)
+            if begin >= 0 and not label[begin + len(opener) :].strip(_PEM_JOINT):
+                return start + begin
+        if text.startswith(("-----", " BLOCK-----"), key.end()):
+            end = label.rfind("END")
+            footer = end >= 0 and not label[end:].strip(_PEM_JOINT)
+            return start + (len(label.rstrip(_PEM_BODY)) if footer else len(label))
+        start = key.end()
+    return len(text)
+
+
 def more(text: str) -> str:
-    """``text``, which is about to leave, with the keys and private keys hidden that the rules above show."""
-    return text
+    """``text``, which is about to leave, with two things hidden that the rules above show: a key glued to a name, and a
+    private key, from its marker to the end. It hides and decides nothing else."""
+    shown = _GLUED_KEY.sub(_mask_glued_key, text)
+    start = _private_key_start(shown)
+    if start < len(shown):
+        shown = shown[:start] + MASK
+    # a new mark can complete a key before it
+    return text if shown == text else _GLUED_KEY.sub(_mask_glued_key, shown)
 
 
 def _key_text(key: bytes | None) -> str:

@@ -17,6 +17,7 @@ from urllib.parse import quote
 
 from sharpit.engine.advisors.findings import assessed_in_part
 from sharpit.engine.masking import Masker
+from sharpit.engine.outgoing import outgoing
 from sharpit.engine.testsession.files import write_text
 from sharpit.engine.testsession.outcome import unchecked_advisors
 from sharpit.engine.testsession.report import json_text
@@ -219,4 +220,4 @@ def to_sarif(data: Mapping[str, Any], masker: Masker) -> dict[str, Any]:
 
 def write_sarif(path: Path, data: Mapping[str, Any], masker: Masker) -> None:
     """One whole file, never through a symbolic link (the xdist controller alone calls it, from ``write_report``)."""
-    write_text(path, json_text(to_sarif(data, masker)))
+    write_text(path, json_text(outgoing(to_sarif(data, masker), masker)))
