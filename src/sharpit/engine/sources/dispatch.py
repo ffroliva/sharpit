@@ -204,15 +204,15 @@ def _batch(event: SqlEvent) -> int:
 def _on_event_loop(ctx: SharpitContext, event: SqlEvent, dialect: Any) -> bool | None:
     """Whether the statement held the event loop that serves ``ctx``'s application, asked on the statement's thread.
 
-    None when not known: the asyncio loop that serves the application is not known yet (a trio host has none), the
-    dialect does not say whether it is asynchronous, or the thread runs another loop, which may serve nobody
-    (``asyncio.run`` in a worker thread)."""
+    None when not known: the asyncio loop that serves the application is not known yet (a trio host has none) or is
+    one that an earlier server ended, the dialect does not say whether it is asynchronous, or the thread runs another
+    loop, which may serve nobody (``asyncio.run`` in a worker thread)."""
     serving = ctx.capture.loop
     if serving is None:
         return None
     running = _get_running_loop()
     if running is None:
-        return False
+        return False if serving.is_running() else None
     if dialect is None:
         is_async = False if event.source == "sqlite3" else None
     else:

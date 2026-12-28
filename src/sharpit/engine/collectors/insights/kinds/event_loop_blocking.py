@@ -1,12 +1,12 @@
 """``event-loop-blocking``: BootUI ``E/insights/EventLoopBlocking.java`` (v2.8.0).
 
-A statement of a synchronous driver on the event loop that serves the application, per route and call site.
+A statement of a synchronous driver on the event loop that serves the application, per route and call site. One is
+enough; it is said to recur once three requests show it.
 A statement whose thread is not known is counted in the reason, never read as one that did not hold the loop.
 
 Deviations (see ``docs/reference/matrix-updates/0.13.0-event-loop-blocking.tsv``):
 - the ``sql`` event says whether its statement held the loop (``onEventLoop``); BootUI classifies the issuing thread;
-- a finding needs three requests: a statement that runs once, at the first request, holds the loop only then;
-- the sentence gives the time the statements took;
+- the sentence gives the time the statements took, and a time that was not measured is unknown, not zero;
 - sharpit writes no ``PREPARATION`` event and has no HTTP client source, so those branches are absent.
 """
 
@@ -17,7 +17,6 @@ from dataclasses import dataclass, field
 
 from sharpit.engine.capture.journal_events import ON_EVENT_LOOP
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
-from sharpit.engine.collectors.insights.listing import ON_REQUEST
 from sharpit.engine.collectors.insights.requests import Request, ids_withheld, project_requests, text_or_none
 from sharpit.engine.collectors.insights.snapshot import Snapshot
 from sharpit.engine.collectors.insights.sql_readability import (
@@ -38,19 +37,24 @@ IMPLEMENTED = True
 RECURRING_REQUESTS = 3
 COLUMNS = ["Request", "Thread", "Statement", "Time (ms)"]
 WHAT_TO_CHECK = [
-    "Use `create_async_engine` with an async driver, or declare the endpoint or dependency with `def` instead of "
-    "`async def`, so that FastAPI runs it in a worker thread.",
-    "While such a statement runs, the event loop serves nothing else: every other request of this process waits. The "
-    "time is that of the statements; how many waited is not measured. Check the latency under load.",
+    "Run it in a worker thread: declare the endpoint or dependency with `def` instead of `async def`, or, in a "
+    "middleware or a function that also awaits, call it through `run_in_threadpool`. More statements then run at once: "
+    "check the size of the connection pool. A raw `sqlite3` connection works only in the thread that opened it, unless "
+    "`check_same_thread` is false.",
+    "Or use `create_async_engine` with an async driver; raw `sqlite3` has none. A lazy load then fails: load the "
+    "relationship with the query.",
+    "While such a statement runs, the event loop serves no other request: check its latency under load; how many "
+    "requests waited is not measured.",
     "The rule FASTAPI-ASYNC-002 of the FastAPI Advisor reads the source for other blocking calls in `async def` "
     "endpoints (`time.sleep`, `requests`, files); this check has seen these statements run.",
 ]
 LIMITATIONS = [
     "Only statements recorded through SQLAlchemy or `sqlite3` are seen: a synchronous HTTP call, file access, "
     "`time.sleep` or another driver used directly holds the event loop as well and is not reported here.",
-    "The time is that of executing the statement: connecting, fetching its rows later and committing are not in it.",
-    "Only the work of a request counts: not start-up, shutdown, a script or a notebook. A request of a test client "
-    "counts, because its endpoint holds the loop of a server in the same way.",
+    "The time is that of executing the statement: connecting, fetching its rows later and committing are not in it. A "
+    "statement that is still running is not seen until it ends.",
+    "Only the work of an HTTP request counts: not a WebSocket handler, start-up, shutdown, a script or a notebook. A "
+    "request of a test client counts, because its endpoint holds the loop of a server in the same way.",
     "A statement of a background task, or of another task that the request started, counts for that request.",
 ]
 
@@ -121,16 +125,13 @@ def _judge(request: Request, sites: dict[str, _Site]) -> tuple[bool, int]:
 
 
 def _finding(route: str, key: str, site: _Site) -> Finding:
-    noun, recurs = unit(route), len(site.requests) >= RECURRING_REQUESTS
-    pattern = "; it recurs" if recurs else f" ({RECURRING_REQUESTS} {noun}s needed to establish a recurring pattern)"
     return Finding(
         key=f"{route}:{stable_hash(key)}",
         subject=route,
-        sufficient=recurs,
-        # the site last: one that looks like a secret hides everything after it
-        sentence=f"`{route}` ran {counted(len(site.rows), 'SQL statement')} of a synchronous driver on the event loop"
-        f"{site.time}, in {len(site.requests)} of {counted(site.eligible, noun)} that captured this SQL site{pattern}, "
-        f"at {site.label}.",
+        sufficient=True,
+        sentence=f"`{route}` started {counted(len(site.rows), 'SQL statement')} of a synchronous driver on an "
+        f"event-loop thread{site.time}, in {len(site.requests)} of {counted(site.eligible, unit(route))} that captured "
+        f"this SQL site, at {site.label}{'; it recurs.' if len(site.requests) >= RECURRING_REQUESTS else '.'}",
         eligible=site.eligible,
         affected=len(site.requests),
         what_to_check=WHAT_TO_CHECK,
@@ -138,7 +139,6 @@ def _finding(route: str, key: str, site: _Site) -> Finding:
         columns=COLUMNS,
         rows=site.rows,
         limitations=LIMITATIONS,
-        unlisted=None if recurs else ON_REQUEST,
     )
 
 

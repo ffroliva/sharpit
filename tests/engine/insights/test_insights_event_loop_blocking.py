@@ -190,7 +190,7 @@ def test_a_request_that_ran_one_site_on_and_off_the_loop_counts_once() -> None:
         run.request("/orders", _sql(False), _sql(), _sql(False))
     found = run.only()
     assert (found["eligible"], found["affected"]) == (3, 3)
-    assert "ran 3 SQL statements" in found["sentence"]
+    assert "started 3 SQL statements" in found["sentence"]
 
 
 def test_without_a_call_site_the_statement_is_the_site() -> None:
