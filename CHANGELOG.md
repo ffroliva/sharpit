@@ -7,6 +7,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Three ORM Runtime Insights checks (`slow-flush`, `orm-auto-flush`, `large-persistence-context`) and the `ORM flushes`
+  phase of `route-time-breakdown`, ported from BootUI 2.8.0 and adapted for SQLAlchemy 2.0 (`session.no_autoflush`,
+  `insert(Model).values([...])`, `execution_options(yield_per=...)`, `session.expunge_all()`, and column selection).
+  Weak-identity-map entity counts are shown as lower bounds (`at least N`), incomplete ORM timings and unknown-origin
+  flushes are reported as unknown or uncounted rather than zero, and routes without recorded ORM sessions report
+  `NOT_APPLICABLE`.
 - The runtime journal records the `orm` source: one event for each SQLAlchemy ORM session of a request, with its
   statements, connection acquisitions, flushes (automatic, explicit, and at a commit), flush time without the statements,
   and the largest number of entities seen in its identity map, which is a lower bound. Entities, parameters and

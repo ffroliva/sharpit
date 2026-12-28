@@ -289,18 +289,83 @@ def test_ai_calls_are_not_placed_and_the_breakdown_says_their_time_is_unattribut
     assert any("made AI calls" in text and "unattributed" in text for text in limitations)
 
 
-@pytest.mark.parametrize("flushed", [True, False])
-def test_the_breakdown_says_that_the_time_of_orm_flushes_is_unattributed(flushed: bool) -> None:
+# ported: OrmObservationsTests.hibernateFlushTimeIsAPhaseOfItsOwnAndMeasuresSqlWhereStatementsHaveNoDuration
+def test_orm_flush_time_is_a_phase_of_its_own() -> None:
+    run = Run(("http", "sql", "orm"))
+    try:
+        for _ in range(6):
+            request_id = run.request(ORDERS, 100, (10, 30))
+            run.journal.offer(
+                {
+                    "source": "orm",
+                    "requestId": request_id,
+                    "flushes": 1,
+                    "flushNanos": 10 * MS,
+                    "partialFlushes": 2,
+                    "partialFlushNanos": 20 * MS,
+                    "unknownFlushes": 0,
+                    "unknownFlushNanos": 0,
+                    "statementsIncomplete": False,
+                }
+            )
+        row = run.rows()[ORDERS]
+        cells = {c[0]: c for c in run.cells(row)}
+        assert "ORM flushes" in cells
+        assert cells["ORM flushes"] == ["ORM flushes", "150", "30 %", "30"]
+        assert cells["SQL"] == ["SQL", "150", "30 %", "30"]
+        assert cells["Unattributed"] == ["Unattributed", "200", "40 %", "40"]
+        assert any("ORM flush times" in text for text in row["limitations"])
+    finally:
+        run.close()
+
+
+def test_orm_flushes_leading_phase_names_the_orm_insights() -> None:
+    run = Run(("http", "sql", "orm"))
+    try:
+        for _ in range(6):
+            request_id = run.request(ORDERS, 100, (10, 10))
+            run.journal.offer(
+                {
+                    "source": "orm",
+                    "requestId": request_id,
+                    "flushes": 1,
+                    "flushNanos": 60 * MS,
+                    "partialFlushes": 0,
+                    "partialFlushNanos": 0,
+                    "unknownFlushes": 0,
+                    "unknownFlushNanos": 0,
+                    "statementsIncomplete": False,
+                }
+            )
+        row = run.rows()[ORDERS]
+        assert "ORM flushes 60 %" in str(row["sentence"])
+        assert "ORM auto-flushes" in row["whatToCheck"][0]
+        assert "Large ORM sessions" in row["whatToCheck"][0]
+    finally:
+        run.close()
+
+
+def test_incomplete_orm_flush_timings_stay_unattributed_with_a_limitation() -> None:
     run = Run(("http", "sql", "orm"))
     try:
         for _ in range(6):
             request_id = run.request(ORDERS, 40, (10, 10))
-            if flushed:
-                run.journal.offer({"source": "orm", "requestId": request_id, "flushes": 1, "flushNanos": 5 * MS})
-        limitations = run.rows()[ORDERS]["limitations"]
+            run.journal.offer(
+                {
+                    "source": "orm",
+                    "requestId": request_id,
+                    "flushes": 1,
+                    "flushNanos": None,
+                    "partialFlushNanos": None,
+                    "unknownFlushNanos": None,
+                    "statementsIncomplete": True,
+                }
+            )
+        row = run.rows()[ORDERS]
+        assert "ORM flushes" not in {c[0] for c in run.cells(row)}
+        assert any("incomplete ORM flush timings" in text and "unattributed" in text for text in row["limitations"])
     finally:
         run.close()
-    assert any("ORM flush" in text and "unattributed" in text for text in limitations) is flushed
 
 
 def test_route_time_breakdown_seeded_case_and_counterexample(run: Run) -> None:

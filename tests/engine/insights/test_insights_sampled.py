@@ -324,6 +324,16 @@ def _worked_after_its_response(run: Sampled, _: int) -> None:
     run.journal.offer(http_event(info, [], MS, 200, ITEMS))
 
 
+def _orm_work() -> Row:
+    return {
+        "source": "orm", "persistenceUnit": None, "statementsIncomplete": False, "statements": 4,
+        "statementNanos": 20 * MS, "connectionAcquisitions": 1, "acquisitionNanos": None, "flushes": 1,
+        "commitFlushes": 0, "flushNanos": 150 * MS, "partialFlushes": 3, "partialFlushNanos": 10 * MS,
+        "unknownFlushes": 0, "unknownFlushNanos": 0, "dirtyEntities": 600, "entitiesInContext": 600,
+        "entitiesLowerBound": True, "flushTimeline": [],
+    }  # fmt: skip
+
+
 # one of ten sampled requests of a route, which together make the kind answer
 REQUEST_OF: dict[str, Callable[[Sampled, int], object]] = {
     "route-time-breakdown": lambda run, n: run.request(f"GET {ITEMS}", spent("sql", n * 40, 28)),
@@ -338,6 +348,9 @@ REQUEST_OF: dict[str, Callable[[Sampled, int], object]] = {
         f"POST {ITEMS}", {**_write(1), "dataSource": "one"}, {**_write(3), "dataSource": "two"}
     ),
     "unbatched-write-loop": lambda run, _: run.request(f"POST {ITEMS}", *(_write(at) for at in range(12))),
+    "orm-auto-flush": lambda run, _: run.request(f"POST {ITEMS}", _orm_work()),
+    "large-persistence-context": lambda run, _: run.request(f"POST {ITEMS}", _orm_work()),
+    "slow-flush": lambda run, _: run.request(f"POST {ITEMS}", _orm_work()),
     "large-result-set": lambda run, _: run.request(f"GET {ITEMS}", _read(1, 900)),
     "ai-usage-by-route": lambda run, _: run.request(f"GET {ITEMS}", _model_call()),
     "framework-warnings-by-route": lambda run, _: run.request(f"GET {ITEMS}", _warned()),
@@ -364,7 +377,18 @@ def _answer(kind: str, unsampled: int) -> tuple[Row, list[Row]]:
     """The check and the rows of ``kind`` over ten sampled requests, each followed by its share of ``unsampled``: most
     are only counted, one in three was kept with the work of it that failed or was slow."""
     run = Sampled(QUIET)
-    route = "POST" if kind in {"split-transaction-writes", "unbatched-write-loop"} else "GET"
+    route = (
+        "POST"
+        if kind
+        in {
+            "split-transaction-writes",
+            "unbatched-write-loop",
+            "orm-auto-flush",
+            "large-persistence-context",
+            "slow-flush",
+        }
+        else "GET"
+    )
     for n in range(10):
         REQUEST_OF[kind](run, n)
         for left_out in range(unsampled // 10):
