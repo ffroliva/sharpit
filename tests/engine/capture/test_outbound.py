@@ -12,7 +12,7 @@ import http.client
 import importlib
 import inspect
 import json
-import socket
+import ssl
 import sys
 import threading
 import time
@@ -45,6 +45,7 @@ from sharpit.engine.collectors.vulns.epss import EpssClient
 from sharpit.engine.collectors.vulns.osv import OsvClient
 from sharpit.engine.collectors.vulns.provider_transport import ProviderTransport
 
+TLS = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)  # every call is plain HTTP: a default context costs httpx 0.6 s
 HEAD_READ = threading.Event()  # the answer of ``/held`` sends its body only after this
 BODY_SENT_NS: list[int] = []
 SHORT_SECRET = "abcd" + "efghij"  # no rule tells it from a name
@@ -56,6 +57,9 @@ OPTIONS: dict[str, Any] = {"enabled": "ON", "show_banner": False, "config_scan":
 
 def _answer(handler: BaseHTTPRequestHandler) -> None:
     status, headers, body = 200, {}, b"ok"
+    if handler.path.startswith("/drop"):
+        handler.close_connection = True
+        return
     if handler.path.startswith("/redirect"):
         status, headers = 302, {"Location": "/users"}
     elif handler.path.startswith("/error"):
@@ -116,12 +120,12 @@ def app() -> Iterator[Installed]:
 
 
 def _httpx_sync(url: str) -> object:
-    return httpx.get(url, follow_redirects=True)
+    return httpx.get(url, follow_redirects=True, verify=TLS)
 
 
 def _httpx_async(url: str) -> object:
     async def call() -> object:
-        async with httpx.AsyncClient(follow_redirects=True) as client:
+        async with httpx.AsyncClient(follow_redirects=True, verify=TLS) as client:
             return await client.get(url)
 
     return asyncio.run(call())
@@ -276,7 +280,7 @@ def test_the_text_of_an_exception_is_not_stored(app: Installed) -> None:
     def refuse(_request: httpx.Request) -> httpx.Response:
         raise Refused(TOKEN)
 
-    with httpx.Client(transport=httpx.MockTransport(refuse)) as client, pytest.raises(Refused):
+    with httpx.Client(transport=httpx.MockTransport(refuse), verify=TLS) as client, pytest.raises(Refused):
         client.get("https://api.example.test/users")
     assert [(e["failed"], e["status"], e["errorType"], e["failedOrSlow"]) for e in app.events] == [
         (True, None, "Refused", True)
@@ -344,7 +348,7 @@ def test_a_client_that_reads_the_body_ends_at_the_head(app: Installed, server: S
 
 @pytest.mark.usefixtures("held")
 def test_a_streamed_body_is_not_read_and_not_counted(app: Installed, server: Server) -> None:
-    with httpx.Client() as client, client.stream("GET", f"{server.base_uri}/held") as response:
+    with httpx.Client(verify=TLS) as client, client.stream("GET", f"{server.base_uri}/held") as response:
         assert not response.is_stream_consumed
         assert len(app.events) == 1  # the event is there before the body exists
         assert BODY_SENT_NS == []
@@ -370,14 +374,10 @@ def test_a_slow_call_is_flagged(app: Installed, server: Server, monkeypatch: pyt
 
 
 @every_client
-def test_a_failed_call_raises_what_it_raised(app: Installed, client: str) -> None:
+def test_a_failed_call_raises_what_it_raised(app: Installed, server: Server, client: str) -> None:
     # ported: RestClientTraceInterceptorTests.recordsFailureAndRethrowsWhenExecutionThrows
-    with contextlib.closing(socket.socket()) as closed:
-        closed.bind(("127.0.0.1", 0))
-        url = f"http://127.0.0.1:{closed.getsockname()[1]}/users"
-        retries = {"urllib3": lambda: urllib3.PoolManager(retries=False).request("GET", url)}
-        with pytest.raises(Exception) as raised:
-            retries.get(client, lambda: CLIENTS[client](url))()
+    with pytest.raises(Exception) as raised:
+        CLIENTS[client](f"{server.base_uri}/drop")
     (event,) = app.events
     assert (event["failed"], event["status"]) == (True, None)
     assert event["errorType"] == type(raised.value).__name__
@@ -389,7 +389,7 @@ def test_a_cancelled_call_is_recorded_as_cancelled(app: Installed) -> None:
             await asyncio.sleep(60)
             raise AssertionError
 
-        async with httpx.AsyncClient(transport=httpx.MockTransport(never)) as client:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(never), verify=TLS) as client:
             task = asyncio.create_task(client.get("https://api.example.test/users"))
             await asyncio.sleep(0.01)
             task.cancel()
@@ -414,7 +414,7 @@ def _in_app(app: Installed, server: Server, **scope: Any) -> dict[str, Any]:
 
     @app.app.get("/async")
     async def on_loop() -> int:
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(verify=TLS) as client:
             await client.get(f"{server.base_uri}/users")
         return requests.get(f"{server.base_uri}/users").status_code
 
@@ -448,10 +448,10 @@ def test_a_call_in_a_worker_thread_did_not_hold_it(app: Installed, server: Serve
 def test_a_call_made_for_another_is_its_own(app: Installed, server: Server) -> None:
     class Fetched(httpx.Auth):
         def auth_flow(self, request: httpx.Request) -> Iterator[httpx.Request]:
-            httpx.get(f"{server.base_uri}/token")
+            httpx.get(f"{server.base_uri}/token", verify=TLS)
             yield request
 
-    httpx.get(f"{server.base_uri}/users", auth=Fetched())
+    httpx.get(f"{server.base_uri}/users", auth=Fetched(), verify=TLS)
     assert [event["path"] for event in app.events] == ["/token", "/users"]
 
 
@@ -699,7 +699,7 @@ def test_a_client_that_cannot_be_wrapped_is_not_observed_and_not_zero(
     monkeypatch.setattr(httpx.Client, "_send_handling_auth", first)
     app = Installed()
     try:
-        assert httpx.get(f"{server.base_uri}/users").status_code == 200
+        assert httpx.get(f"{server.base_uri}/users", verify=TLS).status_code == 200
         assert app.events == []
         assert app.dropped == 1
         assert httpx.Client.__dict__["_send_handling_auth"] is first
