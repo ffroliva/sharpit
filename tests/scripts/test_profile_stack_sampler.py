@@ -165,5 +165,33 @@ def test_cli_prints_compact_report_and_version_matrix(
     assert "A/A control" in out
     assert "Internal names read by the sampler:" in out
     assert "not measured" in out
-    assert "3. Waiting vs working" in out or "Step 3: Waiting vs working" in out
-    assert "4. Thread churn" in out or "Step 4: Thread churn" in out
+    assert "3. Waiting vs working" in out
+    assert "4. Thread churn" in out
+
+
+def test_thread_churn_samples_canary_frames_without_retaining_them() -> None:
+    cfg = sampler_mod.ProfileConfig(
+        throughput_rounds=1,
+        warmup_rounds=0,
+        async_batch=2,
+        async_waves=1,
+        async_work=30,
+        sync_batch=2,
+        sync_waves=1,
+        sync_work=30,
+        threads_window_s=0.04,
+        threads_work=15,
+        attribution_waves=1,
+        attribution_slices=1,
+        attribution_slice_ms=4.0,
+        idle_duration_s=0.05,
+        churn_seconds=0.35,
+        churn_workers=4,
+    )
+    report = sampler_mod.run_thread_churn(cfg)
+
+    assert report.threads_spawned > 0
+    assert report.canary_frames_sampled > 0
+    assert report.sampler_errors == 0
+    assert report.canaries_alive_end == 0
+    assert report.frames_retained_by_sampler == 0

@@ -625,7 +625,7 @@ def _enqueue_children(obj: object, queue_objs: deque[object]) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Workloads and Step 1: Paired throughput
+# Workloads and 1. Paired throughput
 # ---------------------------------------------------------------------------
 
 
@@ -919,7 +919,7 @@ def _measure_busy_threads_throughput(cfg: ProfileConfig) -> list[ThroughputRow]:
 
 
 def run_throughput(cfg: ProfileConfig) -> list[ThroughputRow]:
-    """Step 1: paired throughput across async endpoint, sync endpoint, and 40 busy threads."""
+    """Measure paired throughput across async endpoint, sync endpoint, and 40 busy threads."""
     app, handle = _build_bench_app(cfg.async_work, cfg.sync_work)
     loop = asyncio.new_event_loop()
     try:
@@ -1435,7 +1435,7 @@ def run_idle_check(cfg: ProfileConfig) -> list[IdleRow]:
 
 
 # ---------------------------------------------------------------------------
-# Step 4: Sustained thread churn, errors, and memory held through frames
+# 4. Sustained thread churn, errors, and memory held through frames
 # ---------------------------------------------------------------------------
 
 
@@ -1451,6 +1451,7 @@ class ChurnReport:
     duration_s: float
     threads_spawned: int
     samples_taken: int
+    canary_frames_sampled: int
     sampler_errors: int
     error_samples: tuple[str, ...]
     canaries_created: int
@@ -1463,11 +1464,18 @@ class ChurnReport:
     mem_peak_kib: float
 
 
+def _churn_cpu_work(iters: int) -> int:
+    total = 0
+    for i in range(iters):
+        total = (total * 31 + i) & 0xFFFF_FFFF
+    return total
+
+
 def _run_churn_wave(count: int, registry: weakref.WeakSet[_FrameCanary]) -> int:
     def _short_thread() -> int:
         canary = _FrameCanary(4096)
         registry.add(canary)
-        return _cpu_depth_1(180) + len(canary.payload)
+        return _churn_cpu_work(3_000) + len(canary.payload)
 
     threads = [threading.Thread(target=_short_thread, name="churn-leaf", daemon=True) for _ in range(count)]
     for th in threads:
@@ -1478,7 +1486,7 @@ def _run_churn_wave(count: int, registry: weakref.WeakSet[_FrameCanary]) -> int:
 
 
 def run_thread_churn(cfg: ProfileConfig) -> ChurnReport:
-    """Step 4: run the 10 ms sampler under sustained thread churn and verify no frames or memory leak."""
+    """Run the 10 ms sampler under sustained thread churn and verify no frames or memory leak."""
     gc.collect()
     was_tracing = tracemalloc.is_tracing()
     if not was_tracing:
@@ -1497,7 +1505,7 @@ def _execute_churn(cfg: ProfileConfig) -> ChurnReport:
     gc.collect()
     start_cur, _ = tracemalloc.get_traced_memory()
 
-    sampler = StackSampler(0.010)
+    sampler = StackSampler(0.010, record_top_frames=True)
     sampler.start()
     started = time.perf_counter()
     midpoint = started + cfg.churn_seconds / 2.0
@@ -1522,10 +1530,12 @@ def _execute_churn(cfg: ProfileConfig) -> ChurnReport:
     canaries_alive_end = len(canaries)
     end_cur, peak_bytes = tracemalloc.get_traced_memory()
     frames_retained = retained_frame_count(sampler)
+    canary_sampled = sum(count for (_mod, qual), count in stats.top_frames.items() if qual == "_churn_cpu_work")
     return ChurnReport(
         duration_s=elapsed,
         threads_spawned=threads_spawned,
         samples_taken=stats.total_samples,
+        canary_frames_sampled=canary_sampled,
         sampler_errors=stats.error_count,
         error_samples=stats.error_samples,
         canaries_created=threads_spawned,
@@ -1640,11 +1650,12 @@ def _print_idle(rows: list[IdleRow]) -> None:
 
 
 def _print_churn(report: ChurnReport) -> None:
-    print("\n=== Step 4: Thread churn stability and frame memory retention (10 ms sampler) ===")
+    print("\n=== 4. Thread churn stability and frame memory retention (10 ms sampler) ===")
     delta_kib = report.mem_end_kib - report.mem_start_kib
     print(
         f"Duration: {report.duration_s:.2f} s | Threads spawned: {report.threads_spawned} | "
-        f"Samples: {report.samples_taken} | Sampler errors: {report.sampler_errors}"
+        f"Samples: {report.samples_taken} (canary frames sampled: {report.canary_frames_sampled}) | "
+        f"Sampler errors: {report.sampler_errors}"
     )
     if report.error_samples:
         print("First errors: " + "; ".join(report.error_samples))
