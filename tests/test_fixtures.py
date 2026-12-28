@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-import conftest
 from conftest import FIXTURES, SideEffectGuard, golden
 from sharpit.settings import SharpitSettings
 
@@ -91,8 +90,9 @@ def test_a_new_level_baseline_keeps_the_files_of_the_first(
     no_side_effects: SideEffectGuard, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     walked: list[Path] = []
-    real = conftest._snapshot  # pyright: ignore[reportPrivateUsage]
-    monkeypatch.setattr(conftest, "_snapshot", lambda root: walked.append(root) or real(root))
+    names = SideEffectGuard.rebaseline.__globals__  # several modules are named conftest: this one is the guard's
+    real = names["_snapshot"]
+    monkeypatch.setitem(names, "_snapshot", lambda root: walked.append(root) or real(root))
     (no_side_effects.state_dir / "written").write_text("x", encoding="utf-8")
     no_side_effects.rebaseline(files=False)
     assert walked == []
