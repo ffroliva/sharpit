@@ -173,9 +173,12 @@ class _Reader:
 
     async def read(self, name: str, shown: str, engine: Any) -> DataSource | None:
         """The engine's entry in the report; None for a server that is not Oracle Database 19c or later."""
+        started = False
         finished: list[State] = []
 
         def collect(conn: Any) -> str | None:
+            nonlocal started
+            started = True
             server = identify(conn, self.budget, self.masker)
             if server.refused is None:
                 state = State(
@@ -209,7 +212,8 @@ class _Reader:
             )
         except TimeoutError:
             # what was read is dropped: the thread may still write it, and a section that it did not reach looks empty
-            return empty_data_source(shown, dbread.BUDGET_RAN_OUT if self.budget.exhausted() else WITHHELD)
+            reason = (dbread.BUDGET_RAN_OUT if started else POOL_FULL) if self.budget.exhausted() else WITHHELD
+            return empty_data_source(shown, reason)
         except Exception as exc:  # noqa: BLE001 - every failure of one engine is that engine's entry
             if not finished:
                 return empty_data_source(shown, _reason(exc))
