@@ -1,0 +1,1593 @@
+"""Measure the cost, attribution accuracy, idle recognition, and churn safety of a Python stack sampler.
+
+Runs four measurements with a minimal daemon-thread sampler built on ``sys._current_frames()``:
+
+1. Paired throughput (sampler off vs on at 10, 20, and 50 ms, alternating sides with an A/A control) for an
+   async FastAPI endpoint, a sync FastAPI endpoint, and 40 busy threads.
+2. Request attribution against an independent function-name ground truth (right, wrong, unknown counts),
+   listing every internal name read, testing ``uvloop`` on Linux, and printing exact commands for other
+   Python, AnyIO, and Starlette versions.
+3. Waiting-vs-working frame classification on ``select``, ``epoll``, ``Queue.get``, ``Condition.wait``,
+   and a working control.
+4. Sustained thread churn (60 s by default) tracking sampler errors and memory retained through frames.
+
+Usage: ``python scripts/dev/profile_stack_sampler.py [--quick] [--step all|throughput|attribution|idle|churn]``
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import contextvars
+import gc
+import hashlib
+import importlib.metadata
+import platform
+import queue
+import selectors
+import socket
+import statistics
+import sys
+import threading
+import time
+import tracemalloc
+import types
+import weakref
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from starlette.responses import PlainTextResponse
+from starlette.types import Message
+
+import fastapi
+import sharpit
+from sharpit import install
+from sharpit.engine.capture.correlation import REQUEST, RequestInfo
+from sharpit.fastapi.adapter import SharpitHandle
+from sharpit.fastapi.capture import CaptureMiddleware
+
+SAMPLE_PERIODS_MS: tuple[int, ...] = (10, 20, 50)
+MAX_REQUESTS = 10_000
+MAX_FRAMES_PER_REQUEST = 64
+MAX_STACK_DEPTH = 128
+BUSY_THREADS = 40
+GT_PREFIX = "_gt_"
+
+IDLE_FRAMES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("selectors", "SelectSelector._select"),
+        ("selectors", "SelectSelector.select"),
+        ("selectors", "PollSelector.select"),
+        ("selectors", "EpollSelector.select"),
+        ("selectors", "DevpollSelector.select"),
+        ("selectors", "KqueueSelector.select"),
+        ("selectors", "_BaseSelectorImpl.select"),
+        ("asyncio.windows_events", "IocpProactor._poll"),
+        ("asyncio.windows_events", "IocpProactor.select"),
+        ("queue", "Queue.get"),
+        ("queue", "SimpleQueue.get"),
+        ("threading", "Condition.wait"),
+        ("threading", "Event.wait"),
+        ("threading", "Thread.join"),
+        ("threading", "Semaphore.acquire"),
+        ("threading", "Barrier.wait"),
+        ("threading", "Thread._wait_for_tstate_lock"),
+    }
+)
+
+FRAMEWORK_PREFIXES: tuple[str, ...] = (
+    "starlette",
+    "fastapi",
+    "anyio",
+    "asyncio",
+    "sharpit",
+    "threading",
+    "concurrent",
+    "selectors",
+    "queue",
+    "uvicorn",
+    "uvloop",
+)
+
+INTERNAL_NAMES_READ: tuple[tuple[str, str, str], ...] = (
+    ("sys._current_frames", "CPython stdlib", "Snapshot the top frame of every live Python thread"),
+    (
+        "frame.f_code / f_back / f_lineno / f_globals / f_locals",
+        "CPython frame",
+        "Walk stacks and read one named local from matched carrier frames (info, context, or self)",
+    ),
+    (
+        "code.co_name / co_qualname",
+        "CPython code",
+        "Identify framework, idle, application, and ground-truth frames",
+    ),
+    (
+        "sharpit.fastapi.capture.CaptureMiddleware.__call__ (local: info)",
+        "sharpit middleware",
+        "Direct RequestInfo lookup on active async request stacks",
+    ),
+    (
+        "asyncio.events.Handle._run (local: self) and Handle._context",
+        "stdlib asyncio",
+        "Context lookup on stdlib asyncio callback frames",
+    ),
+    (
+        "anyio._backends._asyncio.WorkerThread.run (local: context)",
+        "anyio internal",
+        "Context lookup on AnyIO worker threads running sync endpoints and background tasks",
+    ),
+    (
+        "coroutine.cr_frame (with asyncio.current_task, Task.get_coro, Task.get_context)",
+        "Python data model",
+        "Frame-identity check verifying the event loop's current task matches the snapshotted stack",
+    ),
+)
+
+
+@dataclass(frozen=True)
+class ProfileConfig:
+    throughput_rounds: int
+    warmup_rounds: int
+    async_batch: int
+    async_waves: int
+    async_work: int
+    sync_batch: int
+    sync_waves: int
+    sync_work: int
+    threads_window_s: float
+    threads_work: int
+    attribution_waves: int
+    attribution_work_ms: float
+    idle_duration_s: float
+    churn_seconds: float
+    churn_workers: int
+
+
+DEFAULT_CONFIG = ProfileConfig(
+    throughput_rounds=10,
+    warmup_rounds=2,
+    async_batch=8,
+    async_waves=6,
+    async_work=12_000,
+    sync_batch=8,
+    sync_waves=6,
+    sync_work=12_000,
+    threads_window_s=0.25,
+    threads_work=800,
+    attribution_waves=6,
+    attribution_work_ms=25.0,
+    idle_duration_s=1.0,
+    churn_seconds=60.0,
+    churn_workers=6,
+)
+
+QUICK_CONFIG = ProfileConfig(
+    throughput_rounds=4,
+    warmup_rounds=1,
+    async_batch=8,
+    async_waves=2,
+    async_work=8_000,
+    sync_batch=8,
+    sync_waves=2,
+    sync_work=8_000,
+    threads_window_s=0.06,
+    threads_work=800,
+    attribution_waves=2,
+    attribution_work_ms=15.0,
+    idle_duration_s=0.2,
+    churn_seconds=2.0,
+    churn_workers=4,
+)
+
+
+def _dist_version(name: str) -> str:
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return "not available"
+
+
+def environment_versions() -> dict[str, str]:
+    return {
+        "python": platform.python_version(),
+        "platform": sys.platform,
+        "sharpit": sharpit.__version__,
+        "fastapi": _dist_version("fastapi"),
+        "starlette": _dist_version("starlette"),
+        "anyio": _dist_version("anyio"),
+        "uvloop": _dist_version("uvloop"),
+    }
+
+
+def _find_worker_run_code() -> types.CodeType | None:
+    try:
+        import anyio._backends._asyncio as anyio_asyncio  # noqa: PLC0415
+    except ImportError:
+        return None
+    worker_cls = getattr(anyio_asyncio, "WorkerThread", None)
+    run_fn = getattr(worker_cls, "run", None)
+    code = getattr(run_fn, "__code__", None)
+    return code if isinstance(code, types.CodeType) else None
+
+
+def _find_handle_run_code() -> types.CodeType | None:
+    run_fn = getattr(asyncio.events.Handle, "_run", None)
+    code = getattr(run_fn, "__code__", None)
+    return code if isinstance(code, types.CodeType) else None
+
+
+def _find_capture_call_code() -> types.CodeType | None:
+    call_fn = CaptureMiddleware.__dict__.get("__call__")
+    code = getattr(call_fn, "__code__", None)
+    return code if isinstance(code, types.CodeType) else None
+
+
+def _is_framework_module(mod: str) -> bool:
+    return any(mod == prefix or mod.startswith(f"{prefix}.") for prefix in FRAMEWORK_PREFIXES)
+
+
+def _non_framework_frame(frame: types.FrameType) -> tuple[str, str, int] | None:
+    mod = frame.f_globals.get("__name__", "")
+    if _is_framework_module(mod):
+        return None
+    return (mod, frame.f_code.co_qualname, frame.f_lineno)
+
+
+def _gt_frame_name(frame: types.FrameType) -> str | None:
+    name = frame.f_code.co_name
+    return name if name.startswith(GT_PREFIX) else None
+
+
+def is_idle_frame(frame: types.FrameType) -> bool:
+    """Return True when the topmost frame matches the known waiting-frame list."""
+    mod = frame.f_globals.get("__name__", "")
+    qual = frame.f_code.co_qualname
+    return (mod, qual) in IDLE_FRAMES
+
+
+def _frame_in_chain(top: types.FrameType | None, target: types.FrameType) -> bool:
+    cur = top
+    steps = 0
+    while cur is not None and steps < MAX_STACK_DEPTH:
+        if cur is target:
+            return True
+        cur = cur.f_back
+        steps += 1
+    return False
+
+
+def _request_id_from_context(ctx: object) -> str | None:
+    if not isinstance(ctx, contextvars.Context):
+        return None
+    info = ctx.get(REQUEST)
+    if isinstance(info, RequestInfo):
+        return info.id
+    return None
+
+
+@dataclass
+class _RequestBucket:
+    samples: int = 0
+    frames: dict[tuple[str, str, int], int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class AttributionSample:
+    request_id: str | None
+    ground_truth_fn: str
+    source: str
+
+
+@dataclass(frozen=True)
+class SamplerStats:
+    ticks: int
+    total_samples: int
+    idle_samples: int
+    active_samples: int
+    outside_samples: int
+    request_count: int
+    truncated: bool
+    error_count: int
+    error_samples: tuple[str, ...]
+    attribution_samples: tuple[AttributionSample, ...]
+    top_frames: dict[tuple[str, str], int]
+
+
+@dataclass(frozen=True)
+class _PendingAttribution:
+    tid: int
+    anchor_frame: types.FrameType
+    request_id: str
+    app_frame: tuple[str, str, int]
+    gt_name: str | None
+    source: str
+
+
+@dataclass(frozen=True)
+class _WalkResult:
+    app_frame: tuple[str, str, int]
+    gt_name: str | None
+    request_id: str | None
+    source: str
+    pending: _PendingAttribution | None
+
+
+class StackSampler:
+    """Minimal daemon-thread sampler built on ``sys._current_frames()``."""
+
+    def __init__(
+        self,
+        period_s: float,
+        *,
+        loop: asyncio.AbstractEventLoop | None = None,
+        loop_tid: int | None = None,
+        record_attribution: bool = False,
+        target_tids: set[int] | None = None,
+        record_top_frames: bool = False,
+    ) -> None:
+        self._period_s = period_s
+        self._loop = loop
+        self._loop_tid = loop_tid
+        self._record_attribution = record_attribution
+        self._target_tids = target_tids
+        self._record_top_frames = record_top_frames
+        self._worker_code = _find_worker_run_code()
+        self._handle_code = _find_handle_run_code()
+        self._capture_code = _find_capture_call_code()
+        self._stop_event = threading.Event()
+        self._ready_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._self_tid: int | None = None
+        self._ticks = 0
+        self._total_samples = 0
+        self._idle_samples = 0
+        self._active_samples = 0
+        self._outside_samples = 0
+        self._truncated = False
+        self._requests: dict[str, _RequestBucket] = {}
+        self._errors = 0
+        self._error_samples: list[str] = []
+        self._attribution: list[AttributionSample] = []
+        self._top_frames: dict[tuple[str, str], int] = {}
+
+    def start(self) -> None:
+        self._stop_event.clear()
+        self._ready_event.clear()
+        self._thread = threading.Thread(target=self._run, name="sharpit-stack-sampler", daemon=True)
+        self._thread.start()
+        self._ready_event.wait(timeout=2.0)
+
+    def stop(self) -> SamplerStats:
+        self._stop_event.set()
+        if self._thread is not None:
+            self._thread.join(timeout=max(2.0, self._period_s * 10))
+            self._thread = None
+        return self.stats()
+
+    def stats(self) -> SamplerStats:
+        return SamplerStats(
+            ticks=self._ticks,
+            total_samples=self._total_samples,
+            idle_samples=self._idle_samples,
+            active_samples=self._active_samples,
+            outside_samples=self._outside_samples,
+            request_count=len(self._requests),
+            truncated=self._truncated,
+            error_count=self._errors,
+            error_samples=tuple(self._error_samples),
+            attribution_samples=tuple(self._attribution),
+            top_frames=dict(self._top_frames),
+        )
+
+    def _run(self) -> None:
+        self._self_tid = threading.get_ident()
+        self._ready_event.set()
+        if self._stop_event.wait(self._period_s * 0.5):
+            return
+        next_tick = time.perf_counter()
+        while not self._stop_event.is_set():
+            try:
+                self._sample_once()
+            except Exception as exc:  # noqa: BLE001 - churn measurement counts sampler errors
+                self._errors += 1
+                if len(self._error_samples) < 5:
+                    self._error_samples.append(f"{type(exc).__name__}: {exc}")
+            next_tick += self._period_s
+            remaining = next_tick - time.perf_counter()
+            if remaining < -self._period_s:
+                next_tick = time.perf_counter()
+            elif remaining > 0 and self._stop_event.wait(remaining):
+                return
+
+    def _current_task_anchor(self) -> tuple[asyncio.Task[Any] | None, types.FrameType | None]:
+        if self._loop is None:
+            return None, None
+        try:
+            task = asyncio.current_task(self._loop)
+        except RuntimeError:
+            return None, None
+        if task is None:
+            return None, None
+        coro = task.get_coro()
+        cr_frame = getattr(coro, "cr_frame", None)
+        if not isinstance(cr_frame, types.FrameType):
+            return task, None
+        return task, cr_frame
+
+    def _sample_once(self) -> None:
+        self._ticks += 1
+        frames = sys._current_frames()
+        task, cr_frame = self._current_task_anchor()
+        pending: list[_PendingAttribution] = []
+        try:
+            for tid, top_frame in frames.items():
+                if tid == self._self_tid:
+                    continue
+                if self._target_tids is not None and tid not in self._target_tids:
+                    continue
+                self._handle_thread(tid, top_frame, task, cr_frame, pending)
+            if pending:
+                self._confirm_pending(pending)
+        finally:
+            pending.clear()
+            frames.clear()
+            task = None
+            cr_frame = None
+
+    def _handle_thread(
+        self,
+        tid: int,
+        top_frame: types.FrameType,
+        task: asyncio.Task[Any] | None,
+        cr_frame: types.FrameType | None,
+        pending: list[_PendingAttribution],
+    ) -> None:
+        self._total_samples += 1
+        if self._record_top_frames:
+            top_key = (top_frame.f_globals.get("__name__", ""), top_frame.f_code.co_qualname)
+            self._top_frames[top_key] = self._top_frames.get(top_key, 0) + 1
+        if is_idle_frame(top_frame):
+            self._idle_samples += 1
+            return
+        self._active_samples += 1
+        use_task = task if tid == self._loop_tid else None
+        use_cr = cr_frame if tid == self._loop_tid else None
+        walk = self._walk_stack(tid, top_frame, use_task, use_cr)
+        if walk.pending is not None:
+            pending.append(walk.pending)
+        else:
+            self._commit(walk.request_id, walk.app_frame, walk.gt_name, walk.source)
+
+    def _extract_carrier(
+        self,
+        cur: types.FrameType,
+        prev: types.FrameType | None,
+    ) -> tuple[str | None, tuple[types.FrameType, str, str] | None]:
+        code = cur.f_code
+        if code is self._capture_code:
+            info = cur.f_locals.get("info")
+            if isinstance(info, RequestInfo):
+                return info.id, None
+        if prev is not None and code is self._worker_code:
+            req_id = _request_id_from_context(cur.f_locals.get("context"))
+            if req_id is not None:
+                return None, (prev, req_id, "anyio-worker")
+        if prev is not None and code is self._handle_code:
+            handle = cur.f_locals.get("self")
+            req_id = _request_id_from_context(getattr(handle, "_context", None))
+            if req_id is not None:
+                return None, (prev, req_id, "asyncio-handle")
+        return None, None
+
+    def _match_task_id(
+        self,
+        cur: types.FrameType,
+        task: asyncio.Task[Any] | None,
+        cr_frame: types.FrameType | None,
+    ) -> str | None:
+        if task is None or cr_frame is None or cur is not cr_frame:
+            return None
+        return _request_id_from_context(task.get_context())
+
+    def _update_carrier(
+        self,
+        cur: types.FrameType,
+        prev: types.FrameType | None,
+        pending_pair: tuple[types.FrameType, str, str] | None,
+        task: asyncio.Task[Any] | None,
+        cr_frame: types.FrameType | None,
+    ) -> tuple[str | None, tuple[types.FrameType, str, str] | None]:
+        found_direct, found_pending = self._extract_carrier(cur, prev)
+        if found_direct is not None:
+            return found_direct, pending_pair
+        if pending_pair is not None:
+            return None, pending_pair
+        if found_pending is not None:
+            return None, found_pending
+        task_id = self._match_task_id(cur, task, cr_frame)
+        if task_id is not None:
+            return None, (cur, task_id, "current-task")
+        return None, None
+
+    def _walk_stack(
+        self,
+        tid: int,
+        top_frame: types.FrameType,
+        task: asyncio.Task[Any] | None,
+        cr_frame: types.FrameType | None,
+    ) -> _WalkResult:
+        top_tuple = (top_frame.f_globals.get("__name__", ""), top_frame.f_code.co_qualname, top_frame.f_lineno)
+        app_frame: tuple[str, str, int] | None = None
+        gt_name: str | None = None
+        direct_id: str | None = None
+        pending_pair: tuple[types.FrameType, str, str] | None = None
+        cur: types.FrameType | None = top_frame
+        prev: types.FrameType | None = None
+        depth = 0
+        while cur is not None and depth < MAX_STACK_DEPTH:
+            if app_frame is None:
+                app_frame = _non_framework_frame(cur)
+            if self._record_attribution and gt_name is None:
+                gt_name = _gt_frame_name(cur)
+            if direct_id is None:
+                direct_id, pending_pair = self._update_carrier(cur, prev, pending_pair, task, cr_frame)
+            prev = cur
+            cur = cur.f_back
+            depth += 1
+        chosen_frame = app_frame if app_frame is not None else top_tuple
+        return self._resolve_walk(tid, chosen_frame, gt_name, direct_id, pending_pair)
+
+    def _resolve_walk(
+        self,
+        tid: int,
+        chosen_frame: tuple[str, str, int],
+        gt_name: str | None,
+        direct_id: str | None,
+        pending_pair: tuple[types.FrameType, str, str] | None,
+    ) -> _WalkResult:
+        if direct_id is not None:
+            return _WalkResult(chosen_frame, gt_name, direct_id, "capture-middleware", None)
+        if pending_pair is not None:
+            anchor, req_id, source = pending_pair
+            item = _PendingAttribution(tid, anchor, req_id, chosen_frame, gt_name, source)
+            return _WalkResult(chosen_frame, gt_name, None, source, item)
+        return _WalkResult(chosen_frame, gt_name, None, "none", None)
+
+    def _confirm_pending(self, pending: list[_PendingAttribution]) -> None:
+        frames_after = sys._current_frames()
+        try:
+            for item in pending:
+                still_active = _frame_in_chain(frames_after.get(item.tid), item.anchor_frame)
+                req_id = item.request_id if still_active else None
+                source = item.source if still_active else "unconfirmed"
+                self._commit(req_id, item.app_frame, item.gt_name, source)
+        finally:
+            frames_after.clear()
+
+    def _commit(
+        self,
+        req_id: str | None,
+        app_frame: tuple[str, str, int],
+        gt_name: str | None,
+        source: str,
+    ) -> None:
+        if self._record_attribution and gt_name is not None:
+            self._attribution.append(AttributionSample(req_id, gt_name, source))
+        if req_id is None:
+            self._outside_samples += 1
+            return
+        bucket = self._requests.get(req_id)
+        if bucket is None:
+            if len(self._requests) >= MAX_REQUESTS:
+                self._truncated = True
+                return
+            bucket = _RequestBucket()
+            self._requests[req_id] = bucket
+        bucket.samples += 1
+        if app_frame in bucket.frames or len(bucket.frames) < MAX_FRAMES_PER_REQUEST:
+            bucket.frames[app_frame] = bucket.frames.get(app_frame, 0) + 1
+
+
+def retained_frame_count(root: object) -> int:
+    """Count any Python frame or traceback objects reachable from ``root``."""
+    seen: set[int] = set()
+    queue_objs: deque[object] = deque([root])
+    found = 0
+    while queue_objs:
+        obj = queue_objs.popleft()
+        oid = id(obj)
+        if oid in seen:
+            continue
+        seen.add(oid)
+        if isinstance(obj, (types.FrameType, types.TracebackType)):
+            found += 1
+            continue
+        if isinstance(obj, (str, bytes, int, float, bool, type(None), types.CodeType, types.FunctionType, type)):
+            continue
+        _enqueue_children(obj, queue_objs)
+    return found
+
+
+def _enqueue_children(obj: object, queue_objs: deque[object]) -> None:
+    if isinstance(obj, dict):
+        queue_objs.extend(obj.keys())
+        queue_objs.extend(obj.values())
+    elif isinstance(obj, (list, tuple, set, frozenset, deque)):
+        queue_objs.extend(obj)
+    elif hasattr(obj, "__dict__"):
+        queue_objs.append(obj.__dict__)
+
+
+# ---------------------------------------------------------------------------
+# Workloads and Step 1: Paired throughput
+# ---------------------------------------------------------------------------
+
+
+def _cpu_leaf(iters: int) -> int:
+    total = 0
+    for i in range(iters):
+        total = (total * 31 + i) & 0xFFFF_FFFF
+    return total
+
+
+def _cpu_depth_3(iters: int) -> int:
+    return _cpu_leaf(iters)
+
+
+def _cpu_depth_2(iters: int) -> int:
+    return _cpu_depth_3(iters)
+
+
+def _cpu_depth_1(iters: int) -> int:
+    return _cpu_depth_2(iters)
+
+
+def _make_scope(path: str) -> dict[str, Any]:
+    return {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode("ascii"),
+        "root_path": "",
+        "query_string": b"",
+        "headers": [(b"host", b"localhost"), (b"user-agent", b"bench")],
+        "client": ("127.0.0.1", 50000),
+        "server": ("localhost", 80),
+    }
+
+
+async def _receive_empty() -> Message:
+    return {"type": "http.request", "body": b"", "more_body": False}
+
+
+async def _send_noop(_message: Message) -> None:
+    return None
+
+
+def _build_bench_app(async_work: int, sync_work: int) -> tuple[fastapi.FastAPI, SharpitHandle]:
+    app = fastapi.FastAPI()
+
+    @app.get("/async-work")
+    async def async_work_ep() -> PlainTextResponse:  # pyright: ignore[reportUnusedFunction]
+        half = max(1, async_work // 2)
+        acc = _cpu_depth_1(half)
+        await asyncio.sleep(0)
+        acc ^= _cpu_depth_1(half)
+        return PlainTextResponse(str(acc & 0xFF))
+
+    @app.get("/sync-work")
+    def sync_work_ep() -> PlainTextResponse:  # pyright: ignore[reportUnusedFunction]
+        acc = _cpu_depth_1(sync_work)
+        return PlainTextResponse(str(acc & 0xFF))
+
+    handle = install(app, enabled="ON", show_banner=False)
+    return app, handle
+
+
+async def _run_asgi_waves(app: fastapi.FastAPI, path: str, batch: int, waves: int) -> float:
+    started = time.perf_counter()
+    for _ in range(waves):
+        tasks = [asyncio.create_task(app(_make_scope(path), _receive_empty, _send_noop)) for _ in range(batch)]
+        await asyncio.gather(*tasks)
+    elapsed = time.perf_counter() - started
+    return (batch * waves) / elapsed
+
+
+def _busy_work_leaf(payload: bytes, iters: int) -> int:
+    digest = hashlib.sha256(payload).digest()
+    return _cpu_leaf(iters) ^ digest[0]
+
+
+def _busy_work_depth_2(payload: bytes, iters: int) -> int:
+    return _busy_work_leaf(payload, iters)
+
+
+def _busy_work_depth_1(payload: bytes, iters: int) -> int:
+    return _busy_work_depth_2(payload, iters)
+
+
+class _BusyThreadPool:
+    """Pool of continuously busy worker threads (mixed GIL-releasing C and Python stack work)."""
+
+    def __init__(self, count: int, iters: int) -> None:
+        self._count = count
+        self._iters = iters
+        self._stop = False
+        self._counts = [0] * count
+        self._payload = b"a" * 16_384
+        self._threads = [
+            threading.Thread(target=self._worker, args=(idx,), name=f"busy-worker-{idx}", daemon=True)
+            for idx in range(count)
+        ]
+        for th in self._threads:
+            th.start()
+        time.sleep(0.05)
+
+    def _worker(self, idx: int) -> None:
+        payload = self._payload
+        iters = self._iters
+        while not self._stop:
+            _busy_work_depth_1(payload, iters)
+            self._counts[idx] += 1
+
+    def measure_window(self, window_s: float) -> float:
+        before = sum(self._counts)
+        started = time.perf_counter()
+        time.sleep(window_s)
+        elapsed = time.perf_counter() - started
+        after = sum(self._counts)
+        return (after - before) / elapsed
+
+    def close(self) -> None:
+        self._stop = True
+        for th in self._threads:
+            th.join(timeout=2.0)
+
+
+@dataclass(frozen=True)
+class ThroughputRow:
+    workload: str
+    mode: str
+    unit: str
+    rounds: int
+    a_best: float
+    b_best: float
+    a_median: float
+    b_median: float
+    best_loss_pct: float
+    median_loss_pct: float
+    spread_pct: float
+    active_samples: int
+    total_samples: int
+
+
+def _paired_throughput(
+    workload: str,
+    mode: str,
+    unit: str,
+    run_a: Callable[[], tuple[float, int, int]],
+    run_b: Callable[[], tuple[float, int, int]],
+    *,
+    rounds: int,
+    warmup: int,
+) -> ThroughputRow:
+    for _ in range(warmup):
+        run_a()
+        run_b()
+    a_vals: list[float] = []
+    b_vals: list[float] = []
+    b_active = 0
+    b_total = 0
+    for idx in range(rounds):
+        if idx % 2 == 0:
+            a_tps, _, _ = run_a()
+            b_tps, active, total = run_b()
+        else:
+            b_tps, active, total = run_b()
+            a_tps, _, _ = run_a()
+        a_vals.append(a_tps)
+        b_vals.append(b_tps)
+        b_active += active
+        b_total += total
+    a_best = max(a_vals)
+    b_best = max(b_vals)
+    best_loss = (a_best - b_best) / a_best * 100.0
+    pair_losses = [(a - b) / a * 100.0 for a, b in zip(a_vals, b_vals, strict=True)]
+    return ThroughputRow(
+        workload=workload,
+        mode=mode,
+        unit=unit,
+        rounds=rounds,
+        a_best=a_best,
+        b_best=b_best,
+        a_median=statistics.median(a_vals),
+        b_median=statistics.median(b_vals),
+        best_loss_pct=best_loss,
+        median_loss_pct=statistics.median(pair_losses),
+        spread_pct=max(pair_losses) - min(pair_losses),
+        active_samples=b_active,
+        total_samples=b_total,
+    )
+
+
+def _measure_endpoint_throughput(
+    workload: str,
+    app: fastapi.FastAPI,
+    loop: asyncio.AbstractEventLoop,
+    path: str,
+    batch: int,
+    waves: int,
+    cfg: ProfileConfig,
+) -> list[ThroughputRow]:
+    loop_tid = threading.get_ident()
+
+    def run_off() -> tuple[float, int, int]:
+        return loop.run_until_complete(_run_asgi_waves(app, path, batch, waves)), 0, 0
+
+    def make_on(period_ms: int) -> Callable[[], tuple[float, int, int]]:
+        def _run() -> tuple[float, int, int]:
+            sampler = StackSampler(period_ms / 1000.0, loop=loop, loop_tid=loop_tid)
+            sampler.start()
+            try:
+                tps = loop.run_until_complete(_run_asgi_waves(app, path, batch, waves))
+            finally:
+                stats = sampler.stop()
+            return tps, stats.active_samples, stats.total_samples
+
+        return _run
+
+    rows = [
+        _paired_throughput(
+            workload,
+            "A/A off vs off",
+            "req/s",
+            run_off,
+            run_off,
+            rounds=cfg.throughput_rounds,
+            warmup=cfg.warmup_rounds,
+        )
+    ]
+    rows.extend(
+        _paired_throughput(
+            workload,
+            f"{period_ms} ms",
+            "req/s",
+            run_off,
+            make_on(period_ms),
+            rounds=cfg.throughput_rounds,
+            warmup=cfg.warmup_rounds,
+        )
+        for period_ms in SAMPLE_PERIODS_MS
+    )
+    return rows
+
+
+def _measure_busy_threads_throughput(cfg: ProfileConfig) -> list[ThroughputRow]:
+    pool = _BusyThreadPool(BUSY_THREADS, cfg.threads_work)
+    try:
+
+        def run_off() -> tuple[float, int, int]:
+            return pool.measure_window(cfg.threads_window_s), 0, 0
+
+        def make_on(period_ms: int) -> Callable[[], tuple[float, int, int]]:
+            def _run() -> tuple[float, int, int]:
+                sampler = StackSampler(period_ms / 1000.0)
+                sampler.start()
+                try:
+                    tps = pool.measure_window(cfg.threads_window_s)
+                finally:
+                    stats = sampler.stop()
+                return tps, stats.active_samples, stats.total_samples
+
+            return _run
+
+        rows = [
+            _paired_throughput(
+                f"{BUSY_THREADS} busy threads",
+                "A/A off vs off",
+                "ops/s",
+                run_off,
+                run_off,
+                rounds=cfg.throughput_rounds,
+                warmup=cfg.warmup_rounds,
+            )
+        ]
+        rows.extend(
+            _paired_throughput(
+                f"{BUSY_THREADS} busy threads",
+                f"{period_ms} ms",
+                "ops/s",
+                run_off,
+                make_on(period_ms),
+                rounds=cfg.throughput_rounds,
+                warmup=cfg.warmup_rounds,
+            )
+            for period_ms in SAMPLE_PERIODS_MS
+        )
+        return rows
+    finally:
+        pool.close()
+
+
+def run_throughput(cfg: ProfileConfig) -> list[ThroughputRow]:
+    """Step 1: paired throughput across async endpoint, sync endpoint, and 40 busy threads."""
+    app, handle = _build_bench_app(cfg.async_work, cfg.sync_work)
+    loop = asyncio.new_event_loop()
+    try:
+        # Build the middleware stack before timing starts.
+        loop.run_until_complete(app(_make_scope("/async-work"), _receive_empty, _send_noop))
+        loop.run_until_complete(app(_make_scope("/sync-work"), _receive_empty, _send_noop))
+        rows: list[ThroughputRow] = []
+        rows.extend(
+            _measure_endpoint_throughput(
+                "async endpoint", app, loop, "/async-work", cfg.async_batch, cfg.async_waves, cfg
+            )
+        )
+        rows.extend(
+            _measure_endpoint_throughput("sync endpoint", app, loop, "/sync-work", cfg.sync_batch, cfg.sync_waves, cfg)
+        )
+        rows.extend(_measure_busy_threads_throughput(cfg))
+        return rows
+    finally:
+        loop.close()
+        handle.uninstall_capture()
+
+
+# ---------------------------------------------------------------------------
+# Step 2: Attribution with independent function-name ground truth + uvloop
+# ---------------------------------------------------------------------------
+
+
+def _rename_fn(fn: types.FunctionType, new_name: str) -> Any:
+    new_code = fn.__code__.replace(co_name=new_name, co_qualname=new_name)
+    renamed = types.FunctionType(new_code, fn.__globals__, new_name, fn.__defaults__, fn.__closure__)
+    return renamed
+
+
+def _make_async_gt_worker(name: str, ground_truth: dict[str, str], work_ms: float) -> Any:
+    async def _template() -> int:
+        info = REQUEST.get()
+        if isinstance(info, RequestInfo):
+            ground_truth[info.id] = name
+        deadline = time.perf_counter() + work_ms / 1000.0
+        acc = 0
+        while time.perf_counter() < deadline:
+            acc ^= _cpu_leaf(120)
+            await asyncio.sleep(0)
+        return acc
+
+    return _rename_fn(_template, name)
+
+
+def _make_sync_gt_worker(name: str, ground_truth: dict[str, str], work_ms: float) -> Any:
+    def _template() -> int:
+        info = REQUEST.get()
+        if isinstance(info, RequestInfo):
+            ground_truth[info.id] = name
+        deadline = time.perf_counter() + work_ms / 1000.0
+        acc = 0
+        while time.perf_counter() < deadline:
+            acc ^= _cpu_leaf(150)
+        return acc
+
+    return _rename_fn(_template, name)
+
+
+def _make_outside_gt_worker(name: str, stop_event: threading.Event) -> Any:
+    def _template() -> int:
+        acc = 0
+        while not stop_event.is_set():
+            acc ^= _cpu_leaf(150)
+        return acc
+
+    return _rename_fn(_template, name)
+
+
+@dataclass(frozen=True)
+class AttributionRow:
+    category: str
+    total: int
+    right: int
+    wrong: int
+    unknown: int
+
+    @property
+    def right_pct(self) -> float:
+        return (self.right / self.total * 100.0) if self.total else 0.0
+
+
+@dataclass(frozen=True)
+class UvloopReport:
+    available: bool
+    detail: str
+    cross_thread_ok: bool | None
+    attribution: AttributionRow | None
+
+
+@dataclass(frozen=True)
+class AttributionReport:
+    rows: tuple[AttributionRow, ...]
+    uvloop: UvloopReport
+
+
+def evaluate_attribution(
+    samples: tuple[AttributionSample, ...],
+    ground_truth: dict[str, str],
+    prefix: str,
+    *,
+    expect_outside: bool = False,
+) -> AttributionRow:
+    """Compare each sampler attribution against the independent function-name ground truth."""
+    right = wrong = unknown = 0
+    for sample in samples:
+        if not sample.ground_truth_fn.startswith(prefix):
+            continue
+        if expect_outside:
+            if sample.request_id is None:
+                right += 1
+            else:
+                wrong += 1
+            continue
+        if sample.request_id is None:
+            unknown += 1
+        elif ground_truth.get(sample.request_id) == sample.ground_truth_fn:
+            right += 1
+        else:
+            wrong += 1
+    return AttributionRow(prefix, right + wrong + unknown, right, wrong, unknown)
+
+
+def _build_attribution_app(
+    ground_truth: dict[str, str],
+    work_ms: float,
+    async_slots: int,
+    sync_slots: int,
+    child_slots: int,
+) -> tuple[fastapi.FastAPI, SharpitHandle]:
+    app = fastapi.FastAPI()
+
+    for idx in range(async_slots):
+        worker = _make_async_gt_worker(f"{GT_PREFIX}async_{idx}", ground_truth, work_ms)
+
+        async def _async_route(_w: Any = worker) -> PlainTextResponse:
+            return PlainTextResponse(str(await _w()))
+
+        app.add_api_route(f"/attr/async/{idx}", _async_route, methods=["GET"])
+
+    for idx in range(sync_slots):
+        worker = _make_sync_gt_worker(f"{GT_PREFIX}sync_{idx}", ground_truth, work_ms)
+
+        def _sync_route(_w: Any = worker) -> PlainTextResponse:
+            return PlainTextResponse(str(_w()))
+
+        app.add_api_route(f"/attr/sync/{idx}", _sync_route, methods=["GET"])
+
+    for idx in range(child_slots):
+        worker = _make_async_gt_worker(f"{GT_PREFIX}child_{idx}", ground_truth, work_ms)
+
+        async def _child_route(_w: Any = worker) -> PlainTextResponse:
+            val = await asyncio.create_task(_w())
+            return PlainTextResponse(str(val))
+
+        app.add_api_route(f"/attr/child/{idx}", _child_route, methods=["GET"])
+
+    handle = install(app, enabled="ON", show_banner=False)
+    return app, handle
+
+
+async def _drive_slot_waves(app: fastapi.FastAPI, path_prefix: str, slots: int, waves: int) -> None:
+    for _ in range(waves):
+        tasks = [
+            asyncio.create_task(app(_make_scope(f"{path_prefix}/{idx}"), _receive_empty, _send_noop))
+            for idx in range(slots)
+        ]
+        await asyncio.gather(*tasks)
+
+
+def _check_uvloop(cfg: ProfileConfig) -> UvloopReport:
+    if sys.platform != "linux":
+        return UvloopReport(False, f"not available (platform={sys.platform})", None, None)
+    try:
+        import uvloop  # type: ignore[import-not-found]  # noqa: PLC0415
+    except ImportError:
+        return UvloopReport(False, "not available (uvloop not installed)", None, None)
+
+    ground_truth: dict[str, str] = {}
+    app, handle = _build_attribution_app(ground_truth, cfg.attribution_work_ms, 6, 0, 0)
+    loop = uvloop.new_event_loop()
+    cross_ok = False
+    try:
+        loop.run_until_complete(app(_make_scope("/attr/async/0"), _receive_empty, _send_noop))
+        cross_ok = _probe_cross_thread_current_task(loop)
+        sampler = StackSampler(0.010, loop=loop, loop_tid=threading.get_ident(), record_attribution=True)
+        sampler.start()
+        try:
+            loop.run_until_complete(_drive_slot_waves(app, "/attr/async", 6, cfg.attribution_waves))
+        finally:
+            stats = sampler.stop()
+        row = evaluate_attribution(stats.attribution_samples, ground_truth, f"{GT_PREFIX}async_")
+        detail = f"uvloop {_dist_version('uvloop')}"
+        return UvloopReport(True, detail, cross_ok, AttributionRow("uvloop async", row.total, row.right, row.wrong, row.unknown))
+    finally:
+        loop.close()
+        handle.uninstall_capture()
+
+
+def _probe_cross_thread_current_task(loop: asyncio.AbstractEventLoop) -> bool:
+    observed: list[bool] = []
+    started = threading.Event()
+    done = threading.Event()
+
+    def _observer() -> None:
+        started.wait(timeout=1.0)
+        try:
+            task = asyncio.current_task(loop)
+            observed.append(task is not None and task.get_context() is not None)
+        except Exception:  # noqa: BLE001
+            observed.append(False)
+        finally:
+            done.set()
+
+    async def _busy() -> None:
+        th = threading.Thread(target=_observer, daemon=True)
+        th.start()
+        started.set()
+        deadline = time.perf_counter() + 0.1
+        while not done.is_set() and time.perf_counter() < deadline:
+            _cpu_leaf(120)
+        th.join(timeout=1.0)
+
+    loop.run_until_complete(_busy())
+    return bool(observed and observed[0])
+
+
+def run_attribution(cfg: ProfileConfig) -> AttributionReport:
+    """Step 2: attribution across async, sync, child-task, and outside-request workloads plus uvloop."""
+    ground_truth: dict[str, str] = {}
+    app, handle = _build_attribution_app(ground_truth, cfg.attribution_work_ms, 8, 8, 4)
+    loop = asyncio.new_event_loop()
+    stop_outside = threading.Event()
+    outside_worker = _make_outside_gt_worker(f"{GT_PREFIX}outside_0", stop_outside)
+    outside_thread = threading.Thread(target=outside_worker, name="outside-control", daemon=True)
+    try:
+        # Warm up routing and middleware stack before recording samples.
+        loop.run_until_complete(app(_make_scope("/attr/async/0"), _receive_empty, _send_noop))
+        loop.run_until_complete(app(_make_scope("/attr/sync/0"), _receive_empty, _send_noop))
+        loop.run_until_complete(app(_make_scope("/attr/child/0"), _receive_empty, _send_noop))
+
+        outside_thread.start()
+        sampler = StackSampler(0.010, loop=loop, loop_tid=threading.get_ident(), record_attribution=True)
+        sampler.start()
+        try:
+            loop.run_until_complete(_drive_slot_waves(app, "/attr/async", 8, cfg.attribution_waves))
+            loop.run_until_complete(_drive_slot_waves(app, "/attr/sync", 8, cfg.attribution_waves))
+            loop.run_until_complete(_drive_slot_waves(app, "/attr/child", 4, cfg.attribution_waves))
+        finally:
+            stats = sampler.stop()
+    finally:
+        stop_outside.set()
+        outside_thread.join(timeout=2.0)
+        loop.close()
+        handle.uninstall_capture()
+
+    samples = stats.attribution_samples
+    rows = (
+        AttributionRow("async endpoint", *_counts(evaluate_attribution(samples, ground_truth, f"{GT_PREFIX}async_"))),
+        AttributionRow("sync endpoint", *_counts(evaluate_attribution(samples, ground_truth, f"{GT_PREFIX}sync_"))),
+        AttributionRow("async child task", *_counts(evaluate_attribution(samples, ground_truth, f"{GT_PREFIX}child_"))),
+        AttributionRow(
+            "outside request",
+            *_counts(evaluate_attribution(samples, ground_truth, f"{GT_PREFIX}outside_", expect_outside=True)),
+        ),
+    )
+    return AttributionReport(rows=rows, uvloop=_check_uvloop(cfg))
+
+
+def _counts(row: AttributionRow) -> tuple[int, int, int, int]:
+    return row.total, row.right, row.wrong, row.unknown
+
+
+def version_matrix_commands() -> tuple[tuple[str, str], ...]:
+    """Exact commands for the required Python, AnyIO, Starlette, and uvloop combinations."""
+    script = "scripts/dev/profile_stack_sampler.py --step attribution"
+    return (
+        ("Python 3.12, oldest anyio + Starlette", f"uv run --isolated --python 3.12 --extra fastapi --resolution lowest python {script}"),
+        ("Python 3.12, newest anyio + Starlette", f"uv run --isolated --python 3.12 --extra fastapi --resolution highest python {script}"),
+        ("Python 3.13, oldest anyio + Starlette", f"uv run --isolated --python 3.13 --extra fastapi --resolution lowest python {script}"),
+        ("Python 3.13, newest anyio + Starlette", f"uv run --isolated --python 3.13 --extra fastapi --resolution highest python {script}"),
+        ("Python 3.14, oldest anyio + Starlette", f"uv run --isolated --python 3.14 --extra fastapi --resolution lowest python {script}"),
+        ("Python 3.14, newest anyio + Starlette", f"uv run --isolated --python 3.14 --extra fastapi --resolution highest python {script}"),
+        ("Linux + uvloop (Python 3.13)", f"uv run --isolated --python 3.13 --extra fastapi --with uvloop python {script}"),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Step 3: Waiting or working (idle frame list recognition)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class IdleRow:
+    scenario: str
+    available: bool
+    samples: int
+    idle_recognised: int
+    top_frame: str
+
+    @property
+    def share_pct(self) -> float:
+        return (self.idle_recognised / self.samples * 100.0) if self.samples else 0.0
+
+
+def _sample_single_thread(
+    scenario: str,
+    target_fn: Callable[[threading.Event, threading.Event], None],
+    duration_s: float,
+) -> IdleRow:
+    entered = threading.Event()
+    stop = threading.Event()
+    tid_box: list[int] = []
+
+    def _wrapper() -> None:
+        tid_box.append(threading.get_ident())
+        target_fn(entered, stop)
+
+    thread = threading.Thread(target=_wrapper, name=f"idle-{scenario}", daemon=True)
+    thread.start()
+    entered.wait(timeout=2.0)
+    time.sleep(0.025)
+    sampler = StackSampler(0.010, target_tids={tid_box[0]}, record_top_frames=True)
+    sampler.start()
+    try:
+        time.sleep(duration_s)
+    finally:
+        stats = sampler.stop()
+        stop.set()
+        thread.join(timeout=2.0)
+    top = "none"
+    if stats.top_frames:
+        best = max(stats.top_frames.items(), key=lambda pair: pair[1])[0]
+        top = f"{best[0]}.{best[1]}"
+    return IdleRow(scenario, True, stats.total_samples, stats.idle_samples, top)
+
+
+def _wait_select(entered: threading.Event, stop: threading.Event) -> None:
+    sock_a, sock_b = socket.socketpair()
+    sel = selectors.SelectSelector()
+    sel.register(sock_a, selectors.EVENT_READ)
+    try:
+        entered.set()
+        while not stop.is_set():
+            sel.select(timeout=0.05)
+    finally:
+        sel.close()
+        sock_a.close()
+        sock_b.close()
+
+
+def _wait_epoll(entered: threading.Event, stop: threading.Event) -> None:
+    epoll_cls = getattr(selectors, "EpollSelector", None)
+    if epoll_cls is None:
+        entered.set()
+        return
+    sel = epoll_cls()
+    try:
+        entered.set()
+        while not stop.is_set():
+            sel.select(timeout=0.05)
+    finally:
+        sel.close()
+
+
+def _wait_proactor(entered: threading.Event, stop: threading.Event) -> None:
+    loop = asyncio.new_event_loop()
+    try:
+
+        async def _idle() -> None:
+            entered.set()
+            while not stop.is_set():
+                await asyncio.sleep(0.05)
+
+        loop.run_until_complete(_idle())
+    finally:
+        loop.close()
+
+
+def _wait_queue(entered: threading.Event, stop: threading.Event) -> None:
+    q: queue.Queue[int] = queue.Queue()
+    entered.set()
+    while not stop.is_set():
+        with contextlib.suppress(queue.Empty):
+            q.get(timeout=0.05)
+
+
+def _wait_condition(entered: threading.Event, stop: threading.Event) -> None:
+    cond = threading.Condition()
+    entered.set()
+    with cond:
+        while not stop.is_set():
+            cond.wait(timeout=0.05)
+
+
+def _busy_control(entered: threading.Event, stop: threading.Event) -> None:
+    entered.set()
+    acc = 0
+    while not stop.is_set():
+        acc ^= _cpu_leaf(150)
+
+
+def run_idle_check(cfg: ProfileConfig) -> list[IdleRow]:
+    """Step 3: share of idle samples recognised by ``IDLE_FRAMES`` plus a working control."""
+    rows: list[IdleRow] = [_sample_single_thread("select", _wait_select, cfg.idle_duration_s)]
+    if hasattr(selectors, "EpollSelector"):
+        rows.append(_sample_single_thread("epoll", _wait_epoll, cfg.idle_duration_s))
+    else:
+        rows.append(IdleRow("epoll", False, 0, 0, f"not available (platform={sys.platform})"))
+    if sys.platform == "win32":
+        rows.append(_sample_single_thread("proactor (win32)", _wait_proactor, cfg.idle_duration_s))
+    rows.append(_sample_single_thread("Queue.get", _wait_queue, cfg.idle_duration_s))
+    rows.append(_sample_single_thread("Condition.wait", _wait_condition, cfg.idle_duration_s))
+    rows.append(_sample_single_thread("working (control)", _busy_control, cfg.idle_duration_s))
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# Step 4: Sustained thread churn, errors, and memory held through frames
+# ---------------------------------------------------------------------------
+
+
+class _FrameCanary:
+    """Object held solely in a worker thread's local variable to detect retained frames."""
+
+    def __init__(self, size: int = 4096) -> None:
+        self.payload = bytearray(size)
+
+
+@dataclass(frozen=True)
+class ChurnReport:
+    duration_s: float
+    threads_spawned: int
+    samples_taken: int
+    sampler_errors: int
+    error_samples: tuple[str, ...]
+    canaries_created: int
+    canaries_alive_mid: int
+    canaries_alive_end: int
+    frames_retained_by_sampler: int
+    mem_start_kib: float
+    mem_mid_kib: float
+    mem_end_kib: float
+    mem_peak_kib: float
+
+
+def _run_churn_wave(count: int, registry: weakref.WeakSet[_FrameCanary]) -> int:
+    def _short_thread() -> int:
+        canary = _FrameCanary(4096)
+        registry.add(canary)
+        return _cpu_depth_1(180) + len(canary.payload)
+
+    threads = [threading.Thread(target=_short_thread, name="churn-leaf", daemon=True) for _ in range(count)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join(timeout=2.0)
+    return count
+
+
+def run_thread_churn(cfg: ProfileConfig) -> ChurnReport:
+    """Step 4: run the 10 ms sampler under sustained thread churn and verify no frames or memory leak."""
+    gc.collect()
+    was_tracing = tracemalloc.is_tracing()
+    if not was_tracing:
+        tracemalloc.start()
+    try:
+        return _execute_churn(cfg)
+    finally:
+        if not was_tracing:
+            tracemalloc.stop()
+
+
+def _execute_churn(cfg: ProfileConfig) -> ChurnReport:
+    canaries: weakref.WeakSet[_FrameCanary] = weakref.WeakSet()
+    # Warm up one wave before baseline memory reading.
+    _run_churn_wave(cfg.churn_workers, canaries)
+    gc.collect()
+    start_cur, _ = tracemalloc.get_traced_memory()
+
+    sampler = StackSampler(0.010)
+    sampler.start()
+    started = time.perf_counter()
+    midpoint = started + cfg.churn_seconds / 2.0
+    deadline = started + cfg.churn_seconds
+    threads_spawned = 0
+    mid_captured = False
+    canaries_alive_mid = 0
+    mem_mid = start_cur
+    try:
+        while time.perf_counter() < deadline:
+            threads_spawned += _run_churn_wave(cfg.churn_workers, canaries)
+            if not mid_captured and time.perf_counter() >= midpoint:
+                gc.collect()
+                canaries_alive_mid = len(canaries)
+                mem_mid, _ = tracemalloc.get_traced_memory()
+                mid_captured = True
+    finally:
+        stats = sampler.stop()
+
+    elapsed = time.perf_counter() - started
+    gc.collect()
+    canaries_alive_end = len(canaries)
+    end_cur, peak_bytes = tracemalloc.get_traced_memory()
+    frames_retained = retained_frame_count(sampler)
+    return ChurnReport(
+        duration_s=elapsed,
+        threads_spawned=threads_spawned,
+        samples_taken=stats.total_samples,
+        sampler_errors=stats.error_count,
+        error_samples=stats.error_samples,
+        canaries_created=threads_spawned,
+        canaries_alive_mid=canaries_alive_mid,
+        canaries_alive_end=canaries_alive_end,
+        frames_retained_by_sampler=frames_retained,
+        mem_start_kib=start_cur / 1024.0,
+        mem_mid_kib=mem_mid / 1024.0,
+        mem_end_kib=end_cur / 1024.0,
+        mem_peak_kib=peak_bytes / 1024.0,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Report formatting and CLI
+# ---------------------------------------------------------------------------
+
+
+def _print_header(versions: dict[str, str], cfg: ProfileConfig) -> None:
+    print(
+        f"Python {versions['python']} ({versions['platform']}) | "
+        f"sharpit {versions['sharpit']} | fastapi {versions['fastapi']} | "
+        f"starlette {versions['starlette']} | anyio {versions['anyio']} | "
+        f"uvloop {versions['uvloop']}"
+    )
+    print(
+        f"Config: throughput_rounds={cfg.throughput_rounds} (warmup={cfg.warmup_rounds} discarded), "
+        f"periods={SAMPLE_PERIODS_MS} ms, churn={cfg.churn_seconds:.1f} s"
+    )
+
+
+def _print_throughput(rows: list[ThroughputRow]) -> None:
+    print("\n=== 1. Paired throughput (A = sampler off, B = sampler on; alternating AB / BA) ===")
+    header = (
+        f"{'Workload':<16} {'Mode':<15} {'Rnd':>3} {'A med':>9} {'B med':>9} "
+        f"{'A best':>9} {'B best':>9} {'Med loss':>9} {'Best loss':>9} {'Spread':>8} {'Act/Tot':>11}"
+    )
+    print(header)
+    print("-" * len(header))
+    for row in rows:
+        samples = f"{row.active_samples}/{row.total_samples}"
+        print(
+            f"{row.workload:<16} {row.mode:<15} {row.rounds:>3d} "
+            f"{row.a_median:>9.1f} {row.b_median:>9.1f} "
+            f"{row.a_best:>9.1f} {row.b_best:>9.1f} "
+            f"{row.median_loss_pct:>+8.2f}% {row.best_loss_pct:>+8.2f}% "
+            f"{row.spread_pct:>7.2f}% {samples:>11}"
+        )
+    print(
+        "Units: req/s (endpoints) or ops/s (40 busy threads); positive loss % means B is slower; "
+        "Spread = max - min paired round loss."
+    )
+    controls = [r for r in rows if r.mode == "A/A off vs off"]
+    parts = [
+        f"{r.workload}: |med|={abs(r.median_loss_pct):.2f}% "
+        f"|best|={abs(r.best_loss_pct):.2f}% spread={r.spread_pct:.2f}%"
+        for r in controls
+    ]
+    print("A/A control (a difference smaller than this is no result): " + "; ".join(parts) + ".")
+
+
+def _print_attribution(report: AttributionReport, versions: dict[str, str]) -> None:
+    print("\n=== Step 2: Attribution against function-name ground truth (10 ms sampler) ===")
+    print(
+        f"Measured environment: Python {versions['python']}, starlette {versions['starlette']}, "
+        f"anyio {versions['anyio']}, fastapi {versions['fastapi']}"
+    )
+    header = f"{'Category':<18} {'Total':>7} {'Right':>7} {'Wrong':>7} {'Unknown':>8} {'Right %':>9}"
+    print(header)
+    print("-" * len(header))
+    for row in report.rows:
+        print(
+            f"{row.category:<18} {row.total:>7d} {row.right:>7d} {row.wrong:>7d} "
+            f"{row.unknown:>8d} {row.right_pct:>8.2f}%"
+        )
+    if report.uvloop.available and report.uvloop.attribution is not None:
+        uv_row = report.uvloop.attribution
+        print(
+            f"uvloop ({report.uvloop.detail}): cross-thread asyncio.current_task(loop)={report.uvloop.cross_thread_ok}; "
+            f"right={uv_row.right}/{uv_row.total} ({uv_row.right_pct:.2f}%), "
+            f"wrong={uv_row.wrong}, unknown={uv_row.unknown}"
+        )
+    else:
+        print(f"uvloop: {report.uvloop.detail}")
+
+    print("\nInternal names read by the sampler:")
+    for symbol, kind, purpose in INTERNAL_NAMES_READ:
+        print(f"  - {symbol} [{kind}]: {purpose}")
+
+    print("\nVersion matrix (other combinations: not measured):")
+    for label, cmd in version_matrix_commands():
+        print(f"  - {label:<40} | not measured | {cmd}")
+
+
+def _print_idle(rows: list[IdleRow]) -> None:
+    print("\n=== Step 3: Waiting vs working frame list recognition (10 ms sampler) ===")
+    header = f"{'Scenario':<20} {'Samples':>8} {'Idle':>8} {'Share':>9} {'Most common top frame'}"
+    print(header)
+    print("-" * (len(header) + 16))
+    for row in rows:
+        if not row.available:
+            print(f"{row.scenario:<20} {'n/a':>8} {'n/a':>8} {'n/a':>9} {row.top_frame}")
+        else:
+            print(
+                f"{row.scenario:<20} {row.samples:>8d} {row.idle_recognised:>8d} "
+                f"{row.share_pct:>8.2f}% {row.top_frame}"
+            )
+
+
+def _print_churn(report: ChurnReport) -> None:
+    print("\n=== Step 4: Thread churn stability and frame memory retention (10 ms sampler) ===")
+    delta_kib = report.mem_end_kib - report.mem_start_kib
+    print(
+        f"Duration: {report.duration_s:.2f} s | Threads spawned: {report.threads_spawned} | "
+        f"Samples: {report.samples_taken} | Sampler errors: {report.sampler_errors}"
+    )
+    if report.error_samples:
+        print("First errors: " + "; ".join(report.error_samples))
+    print(
+        f"Frame canaries (4 KiB local each): created={report.canaries_created}, "
+        f"alive_mid={report.canaries_alive_mid}, alive_end={report.canaries_alive_end} | "
+        f"Frames reachable from sampler: {report.frames_retained_by_sampler}"
+    )
+    print(
+        f"Traced memory: start={report.mem_start_kib:.1f} KiB, mid={report.mem_mid_kib:.1f} KiB, "
+        f"end={report.mem_end_kib:.1f} KiB (delta {delta_kib:+.1f} KiB), peak={report.mem_peak_kib:.1f} KiB"
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--quick", action="store_true", help="run a short proof pass in under 20 s")
+    parser.add_argument(
+        "--step",
+        choices=("all", "throughput", "attribution", "idle", "churn"),
+        default="all",
+        help="run only one step (default: all)",
+    )
+    args = parser.parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure") and (sys.stdout.encoding or "").lower() not in ("utf-8", "utf8"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+
+    cfg = QUICK_CONFIG if args.quick else DEFAULT_CONFIG
+    versions = environment_versions()
+    started = time.perf_counter()
+    _print_header(versions, cfg)
+
+    if args.step in ("all", "throughput"):
+        _print_throughput(run_throughput(cfg))
+    if args.step in ("all", "attribution"):
+        _print_attribution(run_attribution(cfg), versions)
+    if args.step in ("all", "idle"):
+        _print_idle(run_idle_check(cfg))
+    if args.step in ("all", "churn"):
+        _print_churn(run_thread_churn(cfg))
+
+    print(f"\nElapsed: {time.perf_counter() - started:.1f} s.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
