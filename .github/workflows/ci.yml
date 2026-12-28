@@ -947,7 +947,7 @@ jobs:
         with: # zizmor: ignore[cache-poisoning]
           node-version: 22
       - if: needs.changes.outputs.code != 'false' && hashFiles('ui/package.json') != ''
-        run: npm ci --ignore-scripts && npm run build
+        run: npm ci --ignore-scripts && npm run check && npm run build
         working-directory: ui
       - if: needs.changes.outputs.code != 'false' && hashFiles('ui/package.json') != ''
         run: git diff --exit-code -- src/sharpit/ui/static
