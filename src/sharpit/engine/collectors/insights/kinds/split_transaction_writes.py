@@ -447,9 +447,15 @@ def _read_then_write_finding(
     )
 
 
-def _evaluate_route(
-    route: str, route_requests: list[Request], snapshot: Snapshot
-) -> tuple[list[Finding], int, int, int]:
+@dataclass(frozen=True, slots=True)
+class _RouteEvaluation:
+    findings: list[Finding]
+    eligible: int
+    unplaced: int
+    masked_tables: int
+
+
+def _evaluate_route(route: str, route_requests: list[Request], snapshot: Snapshot) -> _RouteEvaluation:
     route_eligible = 0
     unplaced = 0
     masked_tables = 0
@@ -478,7 +484,7 @@ def _evaluate_route(
                 route, display_table, table, sources_known[table], merge_rows, route_eligible, unplaced, snapshot
             )
         )
-    return findings, route_eligible, unplaced, masked_tables
+    return _RouteEvaluation(findings=findings, eligible=route_eligible, unplaced=unplaced, masked_tables=masked_tables)
 
 
 def evaluate(snapshot: Snapshot) -> Evaluation:
@@ -490,11 +496,11 @@ def evaluate(snapshot: Snapshot) -> Evaluation:
     uncounted = 0
     masked_tables = 0
     for route, route_requests in by_route.items():
-        route_findings, route_eligible, unplaced, route_masked = _evaluate_route(route, route_requests, snapshot)
-        findings.extend(route_findings)
-        eligible += route_eligible
-        uncounted += unplaced
-        masked_tables += route_masked
+        result = _evaluate_route(route, route_requests, snapshot)
+        findings.extend(result.findings)
+        eligible += result.eligible
+        uncounted += result.unplaced
+        masked_tables += result.masked_tables
     reasons: list[str] = []
     if uncounted > 0:
         reasons.append(
