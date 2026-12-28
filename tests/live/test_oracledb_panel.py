@@ -558,8 +558,18 @@ def test_the_server_refuses_a_client_identifier_that_it_would_have_to_cut(sync_a
         sid = owner.one("SELECT TO_NUMBER(SYS_CONTEXT('USERENV', 'SID')) FROM dual")
         source = sync_app.read_one(sync_app.engine("sharpit_reader", OWNER_SCHEMA))
         assert _named(source["sessions"], "sid", str(sid))["clientIdentifier"] == said
-        owner.connection.client_identifier = said + "c"
-        assert _code(owner, "SELECT 1 FROM dual") == 28264
+    for longer in (said + "c", "é" * 33):  # 65 characters, and 33 of 66 bytes
+        with sync_app.database.login("sharpit_owner") as owner, sync_app.database.login("sys") as sys:
+            sid = owner.one("SELECT TO_NUMBER(SYS_CONTEXT('USERENV', 'SID')) FROM dual")
+            owner.connection.client_identifier = longer
+            try:
+                owner.do("SELECT 1 FROM dual")
+                code = 0
+            except oracledb.DatabaseError as refused:
+                code = refused.args[0].code
+            kept = sys.one("SELECT client_identifier FROM v$session WHERE sid = :sid", sid=sid)
+            answer(f"Q11 {len(longer)} characters: the code, and the bytes kept", (code, len((kept or "").encode())))
+            assert (code, kept) == (28264, None)
 
 
 @pytest.mark.parametrize("start", ["C:/", "job"], ids=["a path", "no path"])
@@ -809,6 +819,8 @@ def test_the_age_of_a_transaction_while_the_date_is_fixed(sync_app: App) -> None
         answer("Q8 the parameters after NONE", sys.do(known))
         after = _named(sync_app.read_one(engine)["sessions"], "sid", str(sid))
         owner.connection.rollback()
+    with database.login("sharpit_reader") as reader:  # so what this parameter does to the age cannot be measured here
+        assert _code(reader, "ALTER SESSION SET SYSDATE_AT_DBTIMEZONE = TRUE") == 2097
     session = _named(fixed["sessions"], "sid", str(sid))
     assert (session["transactionStatus"], session["transactionAgeSeconds"]) == ("ACTIVE", None)
     assert "FIXED_DATE" in _sections(fixed)["sessions"]["reason"]
@@ -832,23 +844,6 @@ def _reopen(database: Database, *changes: str) -> None:
             if time.monotonic() > deadline:
                 raise
             time.sleep(0.5)
-
-
-def _age_with_the_time_of_the_container(app: App, sid: int) -> int | None:
-    """The age in the panel when its own session has SYSDATE_AT_DBTIMEZONE, which only a session can have here."""
-    change = "ALTER SESSION SET SYSDATE_AT_DBTIMEZONE = TRUE"
-    with app.database.login("sharpit_reader") as reader:
-        try:
-            reader.do(change)
-        except oracledb.DatabaseError as refused:
-            answer("Q4 SYSDATE_AT_DBTIMEZONE = TRUE for a session", refused.args[0].full_code)
-            return None
-        clocks = reader.do(
-            "SELECT TO_CHAR(SYSDATE, 'HH24:MI:SS'), TO_CHAR(SYSTIMESTAMP, 'HH24:MI:SS TZH:TZM') FROM dual"
-        )
-        answer("Q4 SYSDATE_AT_DBTIMEZONE = TRUE for a session: SYSDATE, SYSTIMESTAMP", clocks)
-    source = app.read_one(app.engine("sharpit_reader", change))
-    return _named(source["sessions"], "sid", str(sid))["transactionAgeSeconds"]
 
 
 def test_the_age_of_a_transaction_in_a_container_with_another_time_zone(sync_app: App) -> None:
@@ -876,8 +871,6 @@ def test_the_age_of_a_transaction_in_a_container_with_another_time_zone(sync_app
                 session = _named(source["sessions"], "sid", str(sid))
                 assert session["transactionStatus"] == "ACTIVE"
                 ages[value] = session["transactionAgeSeconds"]
-                if value == "OFF":
-                    ages["SYSDATE_AT_DBTIMEZONE"] = _age_with_the_time_of_the_container(sync_app, sid)
                 owner.connection.rollback()
     finally:
         _reopen(
@@ -887,4 +880,4 @@ def test_the_age_of_a_transaction_in_a_container_with_another_time_zone(sync_app
         )
     answer("Q4 the ages in the panel", ages)
     assert ages.pop("OFF") in range(1, 60)
-    assert ages == {"SYSDATE_AT_DBTIMEZONE": None, "USER_SQL": None, "DATABASE": None}
+    assert ages == {"USER_SQL": None, "DATABASE": None}
