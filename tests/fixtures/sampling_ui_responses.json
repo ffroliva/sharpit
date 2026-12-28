@@ -547,10 +547,10 @@
         {
           "kind": "transaction-across-remote-call",
           "title": "Transactions open across remote calls",
-          "status": "NOT_APPLICABLE",
+          "status": "INSUFFICIENT",
           "eligibleRequests": 0,
           "findings": 0,
-          "reason": "sharpit has not implemented this observation yet."
+          "reason": "No eligible work was recorded for this check."
         },
         {
           "kind": "lazy-sql-after-handler",
@@ -635,7 +635,7 @@
           ],
           "evidenceRows": 0,
           "limitations": [
-            "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded SQL statements.",
+            "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded statements and calls.",
             "A wait for a pooled connection is not measured (SQLAlchemy reports none), so it stays in the span it happened in.",
             "Without the authorization source, which the runtime journal does not record, its evidence is not counted.",
             "Without the messaging source, which the runtime journal does not record, its evidence is not counted.",
@@ -677,7 +677,7 @@
         ],
         "evidenceRows": 0,
         "limitations": [
-          "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded SQL statements.",
+          "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded statements and calls.",
           "A wait for a pooled connection is not measured (SQLAlchemy reports none), so it stays in the span it happened in.",
           "Without the authorization source, which the runtime journal does not record, its evidence is not counted.",
           "Without the messaging source, which the runtime journal does not record, its evidence is not counted.",
@@ -1459,10 +1459,10 @@
         {
           "kind": "transaction-across-remote-call",
           "title": "Transactions open across remote calls",
-          "status": "NOT_APPLICABLE",
+          "status": "INSUFFICIENT",
           "eligibleRequests": 0,
           "findings": 0,
-          "reason": "sharpit has not implemented this observation yet."
+          "reason": "No eligible work was recorded for this check."
         },
         {
           "kind": "lazy-sql-after-handler",
@@ -1547,7 +1547,7 @@
           ],
           "evidenceRows": 0,
           "limitations": [
-            "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded SQL statements.",
+            "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded statements and calls.",
             "A wait for a pooled connection is not measured (SQLAlchemy reports none), so it stays in the span it happened in.",
             "Without the authorization source, which the runtime journal does not record, its evidence is not counted.",
             "Without the messaging source, which the runtime journal does not record, its evidence is not counted.",
@@ -1589,7 +1589,7 @@
         ],
         "evidenceRows": 0,
         "limitations": [
-          "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded SQL statements.",
+          "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded statements and calls.",
           "A wait for a pooled connection is not measured (SQLAlchemy reports none), so it stays in the span it happened in.",
           "Without the authorization source, which the runtime journal does not record, its evidence is not counted.",
           "Without the messaging source, which the runtime journal does not record, its evidence is not counted.",
@@ -2700,10 +2700,10 @@
         {
           "kind": "transaction-across-remote-call",
           "title": "Transactions open across remote calls",
-          "status": "NOT_APPLICABLE",
+          "status": "INSUFFICIENT",
           "eligibleRequests": 0,
           "findings": 0,
-          "reason": "sharpit has not implemented this observation yet."
+          "reason": "No eligible work was recorded for this check."
         },
         {
           "kind": "lazy-sql-after-handler",
@@ -2788,7 +2788,7 @@
           ],
           "evidenceRows": 0,
           "limitations": [
-            "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded SQL statements.",
+            "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded statements and calls.",
             "A wait for a pooled connection is not measured (SQLAlchemy reports none), so it stays in the span it happened in.",
             "Without the authorization source, which the runtime journal does not record, its evidence is not counted.",
             "Without the messaging source, which the runtime journal does not record, its evidence is not counted.",
@@ -2832,7 +2832,7 @@
         ],
         "evidenceRows": 0,
         "limitations": [
-          "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded SQL statements.",
+          "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded statements and calls.",
           "A wait for a pooled connection is not measured (SQLAlchemy reports none), so it stays in the span it happened in.",
           "Without the authorization source, which the runtime journal does not record, its evidence is not counted.",
           "Without the messaging source, which the runtime journal does not record, its evidence is not counted.",
@@ -3961,10 +3961,10 @@
         {
           "kind": "transaction-across-remote-call",
           "title": "Transactions open across remote calls",
-          "status": "NOT_APPLICABLE",
+          "status": "INSUFFICIENT",
           "eligibleRequests": 0,
           "findings": 0,
-          "reason": "sharpit has not implemented this observation yet."
+          "reason": "No eligible work was recorded for this check."
         },
         {
           "kind": "lazy-sql-after-handler",
@@ -4051,7 +4051,7 @@
           ],
           "evidenceRows": 2,
           "limitations": [
-            "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded SQL statements.",
+            "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded statements and calls.",
             "A wait for a pooled connection is not measured (SQLAlchemy reports none), so it stays in the span it happened in.",
             "Without the authorization source, which the runtime journal does not record, its evidence is not counted.",
             "Without the messaging source, which the runtime journal does not record, its evidence is not counted.",
@@ -4097,7 +4097,7 @@
         ],
         "evidenceRows": 2,
         "limitations": [
-          "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded SQL statements.",
+          "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded statements and calls.",
           "A wait for a pooled connection is not measured (SQLAlchemy reports none), so it stays in the span it happened in.",
           "Without the authorization source, which the runtime journal does not record, its evidence is not counted.",
           "Without the messaging source, which the runtime journal does not record, its evidence is not counted.",

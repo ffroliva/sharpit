@@ -6,14 +6,15 @@ Deviations (proposed, by field; the phase maths is ``route_phases``):
 - ``timing``: only its ``startNanos`` is written, flat as the http event's ``startNanos`` (``perf_counter_ns``, the
   clock of the sql event's ``completedNanos``); the handler and response marks and the authentication time are not. A
   request is placed by ``startNanos`` and ``durationNanos`` and a statement by ``completedNanos - durationNanos``
-  against it, as BootUI does; a request without either is unplaced (left out and counted), never placed by wall
-  clock. The stack never marks phases (BootUI's WebFlux branch): no handler-unmarked split, no ``Other filters``,
-  ``Handler`` or ``Response write`` phase, and the WebFlux limitation names sharpit. The sql text is never read.
-- ``authorization`` and ``messaging`` have no producer, ``rest-client`` calls are counted but not placed, and the
-  ``waitNanos`` of ``connection`` is always null, so its wait phase is absent: their phases, the
-  authorization-share and decision-count prominence triggers and the Kafka limitation are absent. ``orm`` flushes are
-  carved out of the unattributed span from each session's total flush time (except when incomplete). ``ai`` events
-  carry no wall-clock start, so their time stays unattributed and a limitation names the requests that made AI calls.
+  against it, as BootUI does, and so are the ``rest-client`` and ``ai`` calls; a request without either is unplaced
+  (left out and counted), never placed by wall clock. The stack never marks phases (BootUI's WebFlux branch): no
+  handler-unmarked split, no ``Other filters``, ``Handler`` or ``Response write`` phase, and the WebFlux limitation
+  names sharpit. The sql text is never read.
+- ``authorization`` and ``messaging`` have no producer, and the ``waitNanos`` of ``connection`` is always null, so its
+  wait phase is absent: their phases, the authorization-share and decision-count prominence triggers and the Kafka
+  limitation are absent. ``orm`` flushes are carved out of the unattributed span from each session's total flush time
+  (except when incomplete). An ``ai`` event always has its end on the request's clock, so BootUI's placement of an AI
+  call by wall clock is absent; a call without a time stays unattributed and a limitation counts the requests.
 - ``resources`` (CPU and allocation) and virtual-thread limitations: http carries neither. The code-paths handler
   split (``setCodePaths``) has no sensor: the handler is never split by method.
 - ``clears``: the journal has no clear, so only eviction ends cold knowledge.
@@ -23,8 +24,10 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+from sharpit.engine.capture import outbound
 from sharpit.engine.collectors.insights import route_phases as phases
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
+from sharpit.engine.collectors.insights.remote_calls import completed_span
 from sharpit.engine.collectors.insights.requests import Request, ids_withheld, project_requests
 from sharpit.engine.collectors.insights.route_phases import Breakdown, Totals
 from sharpit.engine.collectors.insights.snapshot import Snapshot
@@ -56,6 +59,10 @@ SLOWEST = "Open the slowest exemplar request in Live Activity to see its timelin
 FEW_MORE = "Exercise the route a few more times to read where its time goes."
 CHECKS = {
     phases.SQL: "Most of the time is SQL: compare its statements in SQL Trace, and see Repeated SELECTs.",
+    phases.REST_CLIENT: (
+        "Most of the time is outgoing calls: compare their latency in the timeline of a request in Live Activity."
+    ),
+    phases.AI_CALLS: "Most of the time is AI calls: check their tokens and model in AI usage by route.",
     phases.ORM_FLUSHES: (
         "Most of the time is ORM flushing and dirty-checking: see ORM auto-flushes and Large ORM sessions."
     ),
@@ -105,23 +112,13 @@ def _unplaced(unplaced: int) -> list[str]:
     return [f"{counted(unplaced, 'request')} had no monotonic start and {'is' if unplaced == 1 else 'are'} left out."]
 
 
-def _ai(snapshot: Snapshot, warm: list[Breakdown]) -> list[str]:
-    ai = sum(1 for b in warm if b.request.children["ai"]) if snapshot.available("ai") else 0
-    if not ai:
-        return []
-    return [
-        f"{counted(ai, 'request')} made AI calls, which carry no start on the request's clock, so their time "
-        "stays unattributed."
-    ]
-
-
-def _outbound(warm: list[Breakdown]) -> list[str]:
-    if not (calls := sum(1 for b in warm if b.request.children["rest-client"])):
-        return []
-    return [
-        f"{counted(calls, 'request')} made outbound HTTP calls, which this check does not place, so their time stays "
-        "unattributed."
-    ]
+def _calls(warm: list[Breakdown]) -> list[str]:
+    calls = [(b.request.children["ai"], b.request.children[outbound.SOURCE]) for b in warm]
+    untimed = sum(any(completed_span(event) is None for event in (*ai, *http)) for ai, http in calls)
+    notes = [outbound.LIMITATION] if any(http for _, http in calls) else []
+    if untimed:
+        notes.append(f"{counted(untimed, 'request')} made calls whose time was not recorded, so it stays unattributed.")
+    return notes
 
 
 def _orm_flushes(warm: list[Breakdown]) -> list[str]:
@@ -152,9 +149,8 @@ def _limitations(snapshot: Snapshot, cold_known: bool, unplaced: int, warm: list
         *_evicted(snapshot, cold_known),
         *_unplaced(unplaced),
         "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed "
-        "span around the recorded SQL statements.",
-        *_ai(snapshot, warm),
-        *_outbound(warm),
+        "span around the recorded statements and calls.",
+        *_calls(warm),
         *_orm_flushes(warm),
         *_pool_wait(warm),
     ]

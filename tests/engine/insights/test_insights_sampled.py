@@ -362,6 +362,15 @@ def _readonly_tx(run: Sampled, _: int) -> None:
     run.request(f"GET {ITEMS}", tx, select, orm_clean)
 
 
+def _called_out_in_a_transaction(run: Sampled, _: int) -> None:
+    tx: Row = {
+        "source": "transaction", "method": "app.py:1", "startNanos": 0, "durationNanos": 30 * MS, "begun": True,
+        "boundaryKnown": True, "savepoint": False,
+    }  # fmt: skip
+    call = {"source": "rest-client", "method": "GET", "host": "stock", "path": "/items"}
+    run.request(f"GET {ITEMS}", tx, {**call, "durationNanos": 25 * MS, "completedNanos": 27 * MS})
+
+
 # one of ten sampled requests of a route, which together make the kind answer
 REQUEST_OF: dict[str, Callable[[Sampled, int], object]] = {
     "route-time-breakdown": lambda run, n: run.request(f"GET {ITEMS}", spent("sql", n * 40, 28)),
@@ -381,6 +390,7 @@ REQUEST_OF: dict[str, Callable[[Sampled, int], object]] = {
     "slow-flush": lambda run, _: run.request(f"POST {ITEMS}", _orm_work()),
     "connection-reacquisition": lambda run, _: run.request(f"POST {ITEMS}", _orm_work()),
     "readonly-candidate-transaction": _readonly_tx,
+    "transaction-across-remote-call": _called_out_in_a_transaction,
     "large-result-set": lambda run, _: run.request(f"GET {ITEMS}", _read(1, 900)),
     "event-loop-blocking": lambda run, _: run.request(f"GET {ITEMS}", {**_read(1), "onEventLoop": True}),
     "gc-inflated-latency": _paused_by_a_collection,

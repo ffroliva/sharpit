@@ -7,14 +7,24 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The `transaction-across-remote-call` Runtime Insights check, ported from BootUI, reports a transaction that was still
+  open when an outbound HTTP or AI call of 20 ms or more started: the line that opened it, the call, how long the
+  connection was held and, when the pool size is known, the request rate at which the route alone would use every
+  connection. The advice depends on whether the transaction wrote, and says that SQLAlchemy keeps a transaction from
+  the first statement until `commit()`, `rollback()` or `close()`, so a session dependency holds it during an awaited
+  call.
+- `route-time-breakdown` has the phases `REST client` and `AI calls`, ported from BootUI. Calls at the same time, and an
+  HTTP call inside an AI call, count once. A call whose time was not recorded stays unattributed, and a limitation says
+  how many requests had one.
 - The runtime journal records the outgoing HTTP calls of httpx, requests, urllib3, `urllib.request` and aiohttp as
   `rest-client` events, one for each call, and the profile of a request shows them on its timeline: method, host, shape of
   the path, status, duration, and whether the call held the event loop. A path keeps ordinary words such as `users` and
   versions such as `v1`; every other segment reads `{…}`, because the address of a webhook is its credential. The query,
   the user information, headers, bodies and exception texts are never kept. A call ends with the head of its response, so
   the time to read a body is not counted. `errors-behind-2xx`, `route-latency-outliers`, `split-transaction-writes`,
-  `work-after-response` and `route-time-breakdown` read the events. A client that another tool has replaced is named in a
-  log warning as not observed. `SHARPIT_RUNTIME_JOURNAL_SOURCES` without `rest-client` wraps no client.
+  `work-after-response`, `route-time-breakdown`, `connection-reacquisition`, `pool-demand` and the pool sizing report
+  read the events. A client that another tool has replaced is named in a log warning as not observed.
+  `SHARPIT_RUNTIME_JOURNAL_SOURCES` without `rest-client` wraps no client.
 - The `gc-inflated-latency` Runtime Insights check, ported from BootUI, compares a route's slowest requests with its
   others: it reports a route when garbage-collection pauses of 1 ms or more completed during at least two of the slowest
   requests, and at least twice as often as during the others. It says that a pause completed during a request, never that
@@ -52,7 +62,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - The `connection-reacquisition` Runtime Insights check, ported from BootUI 2.8.0 and adapted for SQLAlchemy 2.0,
   reports routes whose ORM session re-acquires a connection from the same engine (excluding multi-engine
   `Session(binds=...)` transactions via the new `maxPoolAcquisitions` field on `orm` events), exempts two borrows
-  known to be cheap around an outbound call, keeps the two-borrow `commit()` then `refresh(obj)` pattern unlisted by
+  known to be cheap around an outbound HTTP or AI call, keeps the two-borrow `commit()` then `refresh(obj)` pattern unlisted by
   default, and suggests `flush()`, `refresh()`, then `commit()` together with `expire_on_commit=False`, and loading
   the relationships that the response reads before the commit, with a warning about stale values.
 - Three ORM Runtime Insights checks (`slow-flush`, `orm-auto-flush`, `large-persistence-context`) and the `ORM
@@ -83,8 +93,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
   that ran on the event loop: a synchronous engine or `sqlite3` used in `async def`. One statement is enough, and from
   three requests on the row says that it recurs. It gives the call site and the time the statements took. The same code
   in `def`, `run_in_threadpool` or `asyncio.to_thread`, and an asynchronous engine, are not reported. Neither
-  are synchronous HTTP calls, which are not recorded, and statements of a WebSocket handler, which belong to no
-  request. The `sql` journal event has the new field `onEventLoop`, which is null when it is not known.
+  are statements of a WebSocket handler, which belong to no request. The check also reports calls of a synchronous HTTP
+  client (`httpx.Client`, `requests`, `urllib3`, `urllib.request`) that ran on the event loop, by method, host and shape
+  of the path. The `sql` journal event has the new field `onEventLoop`, which is null when it is not known.
 - `pytest --sharpit` can fail a test that writes a secret to its output. Declare made-up secrets in `sharpit_canaries`; the new `sharpit.secret-output` gate looks for them in the log records, stdout and stderr pytest captured during a test's setup, call and teardown. Off until a secret is declared (#488).
 - `SHARPIT_RUNTIME_JOURNAL_SAMPLING_ENABLED=true`, ported from BootUI, records only some of the requests while more than
   `SHARPIT_RUNTIME_JOURNAL_SAMPLING_THRESHOLD_PER_SECOND` (100) arrive in a second, down to about

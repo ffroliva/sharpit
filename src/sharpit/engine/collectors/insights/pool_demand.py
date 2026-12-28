@@ -175,7 +175,7 @@ class _Work:
 
     @cached_property
     def outbound(self) -> _Merged:
-        return _Merged(self._ran("ai"))
+        return _Merged([*self._ran("rest-client"), *self._ran("ai")])
 
     @cached_property
     def any_source(self) -> _Merged:
@@ -328,7 +328,7 @@ class _Collector:
     @cached_property
     def requests(self) -> dict[str, Request]:
         """Each request with its work, joined only once a connection or a timeout needs it."""
-        return {r.request_id: r for r in project_requests(self.snapshot, "sql", "ai")}
+        return {r.request_id: r for r in project_requests(self.snapshot, "sql", "rest-client", "ai")}
 
     def _demand(self, data_source: str, pool: int | None) -> Demand:
         key = (data_source, pool if self.by_pool else None)

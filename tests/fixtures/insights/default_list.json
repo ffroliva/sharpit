@@ -223,7 +223,7 @@
       ],
       "evidenceRows": 1,
       "limitations": [
-        "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded SQL statements.",
+        "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded statements and calls.",
         "Without the authorization source, which the runtime journal does not record, its evidence is not counted.",
         "Without the connection source, which the runtime journal does not record, its evidence is not counted.",
         "Without the messaging source, which the runtime journal does not record, its evidence is not counted.",
@@ -250,7 +250,7 @@
       ],
       "evidenceRows": 0,
       "limitations": [
-        "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded SQL statements.",
+        "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded statements and calls.",
         "Without the authorization source, which the runtime journal does not record, its evidence is not counted.",
         "Without the connection source, which the runtime journal does not record, its evidence is not counted.",
         "Without the messaging source, which the runtime journal does not record, its evidence is not counted.",
@@ -277,7 +277,7 @@
       ],
       "evidenceRows": 0,
       "limitations": [
-        "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded SQL statements.",
+        "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded statements and calls.",
         "Without the authorization source, which the runtime journal does not record, its evidence is not counted.",
         "Without the connection source, which the runtime journal does not record, its evidence is not counted.",
         "Without the messaging source, which the runtime journal does not record, its evidence is not counted.",
@@ -304,7 +304,7 @@
       ],
       "evidenceRows": 0,
       "limitations": [
-        "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded SQL statements.",
+        "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded statements and calls.",
         "Without the authorization source, which the runtime journal does not record, its evidence is not counted.",
         "Without the connection source, which the runtime journal does not record, its evidence is not counted.",
         "Without the messaging source, which the runtime journal does not record, its evidence is not counted.",
@@ -383,8 +383,7 @@
       ],
       "evidenceRows": 0,
       "limitations": [
-        "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded SQL statements.",
-        "1 request made AI calls, which carry no start on the request's clock, so their time stays unattributed.",
+        "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded statements and calls.",
         "Without the authorization source, which the runtime journal does not record, its evidence is not counted.",
         "Without the connection source, which the runtime journal does not record, its evidence is not counted.",
         "Without the messaging source, which the runtime journal does not record, its evidence is not counted.",
@@ -411,7 +410,7 @@
       ],
       "evidenceRows": 0,
       "limitations": [
-        "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded SQL statements.",
+        "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded statements and calls.",
         "Without the authorization source, which the runtime journal does not record, its evidence is not counted.",
         "Without the connection source, which the runtime journal does not record, its evidence is not counted.",
         "Without the messaging source, which the runtime journal does not record, its evidence is not counted.",
@@ -438,7 +437,7 @@
       ],
       "evidenceRows": 0,
       "limitations": [
-        "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded SQL statements.",
+        "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded statements and calls.",
         "Without the authorization source, which the runtime journal does not record, its evidence is not counted.",
         "Without the connection source, which the runtime journal does not record, its evidence is not counted.",
         "Without the messaging source, which the runtime journal does not record, its evidence is not counted.",
@@ -465,7 +464,7 @@
       ],
       "evidenceRows": 0,
       "limitations": [
-        "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded SQL statements.",
+        "sharpit marks no handler or response phase, so filters, handler, and response write are one unattributed span around the recorded statements and calls.",
         "Without the authorization source, which the runtime journal does not record, its evidence is not counted.",
         "Without the connection source, which the runtime journal does not record, its evidence is not counted.",
         "Without the messaging source, which the runtime journal does not record, its evidence is not counted.",

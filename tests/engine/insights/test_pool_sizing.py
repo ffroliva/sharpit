@@ -120,6 +120,7 @@ def test_a_timeout_of_the_only_pool_with_holds_outside_sql_says_to_shorten_them(
     run.request("POST /checkout", timeout())
     pool = run.pool()
     assert pool["status"] == SHORTEN
+    assert "`pool-demand`, `transaction-across-remote-call` and `connections-per-request`" in pool["validationSteps"][0]
     assert pool["candidateMaximumPoolSize"] is None
     assert pool["configuration"]["snippet"] is None
     assert pool["observed"]["nonSqlHoldPercent"] == 95
@@ -585,14 +586,24 @@ def test_without_timed_sql_the_shares_of_the_hold_time_are_unknown():
     assert observed["outboundCallHoldPercent"] is None
 
 
-def test_the_outbound_share_covers_ai_calls_and_is_unknown_without_one():
+def test_the_outbound_share_covers_http_and_ai_calls_and_is_unknown_without_one():
     run = Sizing()
     run.request("GET /a", connection(0, 100), spent("sql", 0, 50))
     assert run.pool()["observed"]["nonSqlHoldPercent"] == 50
     assert run.pool()["observed"]["outboundCallHoldPercent"] is None
     run.request("GET /b", connection(200, 100), spent("sql", 200, 50), spent("ai", 260, 20))
     assert run.pool()["observed"]["outboundCallHoldPercent"] == 10
-    assert any("does not read the recorded outbound HTTP calls" in text for text in run.pool()["limitations"])
+    run.request("GET /c", connection(400, 200), spent("sql", 400, 50), spent("rest-client", 460, 60))
+    assert run.pool()["observed"]["outboundCallHoldPercent"] == 20
+    assert not any("outbound HTTP calls" in text for text in run.pool()["limitations"])
+
+
+def test_without_the_source_of_http_calls_the_outbound_share_says_it_covers_ai_calls_only():
+    run = Sizing()
+    run.journal = RuntimeJournal(sources=("http", "sql", "connection", "ai"), masker=Masker(Exposure.MASKED, True))
+    run.request("GET /a", connection(0, 100), spent("sql", 0, 50), spent("ai", 60, 20))
+    said = "Outbound HTTP calls are not recorded, so the share of the hold time in outbound calls covers AI calls only."
+    assert said in run.pool()["limitations"]
 
 
 def test_connections_outside_any_request_leave_the_connections_per_request_unknown():
