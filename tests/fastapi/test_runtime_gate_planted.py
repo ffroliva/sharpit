@@ -22,12 +22,14 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
+from _gate_reports import row, shape, view
+from _gate_reports import sinks as sinks_report
 from fastapi import FastAPI
 from sharpit import install
 from sharpit.engine.sensors import audit
 from sharpit.engine.testsession.runtime_gate import SINK_KIND, Evidence, GateResult, evaluate, judge, merge, read
 
-pytestmark = pytest.mark.needs_sqlalchemy
+pytestmark = [pytest.mark.needs_sqlalchemy, pytest.mark.usefixtures("no_early_sqlite")]
 
 API = "/sharpit/api"
 SENSORS = ("processes", "files", "security-sinks")
@@ -308,9 +310,9 @@ def test_a_request_while_a_sensor_was_off_never_passes(planted: Callable[..., Pl
     assert lane is not None
     with clinic.client() as client:
         assert client.get("/owners?name=Davis").status_code == 200
-        lane.switch(sensor, False)
+        lane.pause(sensor)
         assert client.get("/owners?name=Black").status_code == 200
-        lane.switch(sensor, True)
+        lane.unpause(sensor)
         answers = clinic.answers(client)
     assert _judge(answers).status != "PASS"
 
@@ -327,3 +329,5 @@ def test_a_violation_outlives_a_key_the_gate_does_not_know(planted: Callable[...
         assert client.get("/raw", params={"q": INJECTED[::-1].replace("'", "") + "' OR '1"}).status_code in {200, 500}
         sinks, insights = clinic.answers(client)
     assert _judge((sinks | {"later": 1}, insights)).status == "VIOLATION"
+    # the entries the evaluator's own tests write out have the keys a running application answers
+    assert shape(sinks, insights) == shape(sinks_report(row()), view())

@@ -10,6 +10,7 @@ import asyncio
 import json
 import sqlite3
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -393,9 +394,10 @@ def _gate(tmp_path: Path, hook: Hook, *paths: str, **options: Any) -> GateResult
     handle.uninstall_capture()
     connection.close()
     assert statuses <= {200}
-    return evaluate([SINK_KIND], *reports)[0]
+    return replace(evaluate([SINK_KIND], *reports)[0], details=())
 
 
+@pytest.mark.usefixtures("no_early_sqlite")
 def test_the_runtime_gate_finds_request_input_in_a_file_path(tmp_path: Path, hook: Hook) -> None:
     result = _gate(tmp_path, hook, f"/read/{SEEDED}", f"/read/{SEEDED[::-1]}")
     assert result == GateResult(SINK_KIND, "VIOLATION", "-", 2, (f"{__name__}:Hook.fire",))
@@ -407,10 +409,12 @@ def test_the_runtime_gate_finds_request_input_in_sql_text(tmp_path: Path, hook: 
     assert result.affected == 2
 
 
+@pytest.mark.usefixtures("no_early_sqlite")
 def test_the_runtime_gate_passes_statements_that_bind_the_request_input(tmp_path: Path, hook: Hook) -> None:
     assert _gate(tmp_path, hook, f"/bound/{SEEDED}", f"/fixed/{SEEDED}") == GateResult(SINK_KIND, "PASS")
 
 
+@pytest.mark.usefixtures("no_early_sqlite")
 @pytest.mark.parametrize(
     ("paths", "options", "reason"),
     [
@@ -421,7 +425,8 @@ def test_the_runtime_gate_passes_statements_that_bind_the_request_input(tmp_path
         ((f"/fixed/{SEEDED}",), {"runtime_journal_enabled": False}, "ERROR"),
         ((f"/fixed/{SEEDED}",) * 20, SAMPLED, "PARTIAL_CAPTURE"),
         ((f"/sql/{SEEDED}", f"/fixed/{SEEDED}"), {"sql_trace_enabled": False}, "SQL_NOT_RECORDED"),
-        ((f"/fixed/{SEEDED}",), {}, "SQL_NOT_RECORDED"),
+        ((f"/fixed/{SEEDED}",), {}, "NO_SINK_CHECKS"),
+        ((f"/bound/{SEEDED}",), {"sql_trace_sqlite3_enabled": False}, "SQL_NOT_RECORDED"),
     ],
 )
 def test_the_runtime_gate_does_not_assess_incomplete_evidence(

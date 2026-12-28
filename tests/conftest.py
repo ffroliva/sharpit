@@ -86,6 +86,15 @@ def recorded_audit_hook(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[Any]]:
     audit.hub.release()
 
 
+@pytest.fixture
+def no_early_sqlite(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Attach the sqlite3 source as in a fresh process: a connection another test left open is no gap here."""
+    for name in ("_preexisting", "_count_failed", "_early", "_scanned_references"):
+        monkeypatch.setattr(sqlite, name, getattr(sqlite, name))  # put back what the attach under test writes
+    monkeypatch.setattr(sqlite, "_scanned_at", None)
+    monkeypatch.setattr(sqlite, "_scan", lambda: (0, False, []))
+
+
 @pytest.fixture(autouse=True)
 def _real_audit_hook_not_armed() -> Iterator[None]:
     """Catch tests that permanently arm the process-wide audit hook."""
