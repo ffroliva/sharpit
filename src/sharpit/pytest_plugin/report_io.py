@@ -12,11 +12,14 @@ import pytest
 
 from sharpit import __version__
 from sharpit.engine.advisors.findings import assessed_in_part
+from sharpit.engine.masking import more
+from sharpit.engine.outgoing import outgoing
 from sharpit.engine.sources import sqlite
 from sharpit.engine.testsession import baseline as baseline_io
 from sharpit.engine.testsession import gates, outcome, report, sarif
 from sharpit.engine.testsession.facts import TestFacts, finding_from
 from sharpit.engine.testsession.finish import HOOK_FAILURE_PREFIX, GateOptions, finish, masked_report
+from sharpit.engine.testsession.sink import report_masker
 from sharpit.pytest_plugin import secret_output
 
 
@@ -69,7 +72,7 @@ def write_report(state: Any, session: Any, exitstatus: int) -> None:
         if refusal and exitstatus == 0:
             raise secret_output.usage_error(refusal, state.options.canaries)
         if refusal:  # said here, as pytest prints no summary after an internal error, and its status is kept
-            sys.stderr.write(f"ERROR: {secret_output.shown(state, refusal)}\n")
+            sys.stderr.write(f"ERROR: {more(secret_output.shown(state, refusal))}\n")
         elif not _write_baseline(state, data, tests):  # last, so that no other failed write follows a replaced baseline
             _write_sarif(state, data, sink.masker)
             write_report_files(state, data)
@@ -92,7 +95,7 @@ def write_report(state: Any, session: Any, exitstatus: int) -> None:
 
 def write_report_files(state: Any, data: dict[str, Any]) -> None:
     """The JSON and JUnit reports, written from one masked copy: every report file goes through here."""
-    written = secret_output.shown(state, masked_report(data))
+    written = outgoing(secret_output.shown(state, masked_report(data)), report_masker())
     report.write_json(state.options.report, written)
     if state.options.junit:
         report.write_junit(state.options.junit, written, allow_unknown=_allows_unknown(state, data))

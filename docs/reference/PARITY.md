@@ -708,7 +708,7 @@ the 0.12.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 ## 0.13.0 against BootUI 2.8.0: deviations
 
 Every deviation, partial implementation, adapted behavior, gap, or not-applicable item recorded across
-the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (445 entries):
+the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (446 entries):
 
 | Lane | Key | Status | Reason |
 |---|---|---|---|
@@ -1157,3 +1157,4 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (445 entries):
 | gc-inflated-latency | kind:gc-inflated-latency.advice | adapted | The advice is gc.freeze() after start-up, higher thresholds with gc.set_threshold and fewer long-lived objects, instead of the allocation rate and the heap size of the Memory panel. |
 | gc-inflated-latency | kind:gc-inflated-latency.not-assessed | adapted | The check is not applicable on a free-threaded Python build, while recording is suspended, and when the application took the function out of gc.callbacks; each reason is named. A host that calls gc.disable() or gc.freeze() has few or no pauses, so its requests are measured and nothing is reported. |
 | gc-inflated-latency | journal:gc | adapted | The gc event has the start, the length and the generation of a pause and the number of shorter collections before it. CPython reports neither a cause nor the memory before and after, so collector, gcId, cause and the pool sizes of BootUI's GcPayload are absent, and the request profile does not list pauses. An event is written at the end of the next recorded request, because the function runs inside the collection and may take no lock. |
+| thread-names | masking:thread-names | adapted | BootUI masks the name of a thread in its thread dump; sharpit masks it in every output and, as the last step of an output, hides the joined key and the private key to the end of the text (`masking.more`), after every rule has decided on the text as it came |

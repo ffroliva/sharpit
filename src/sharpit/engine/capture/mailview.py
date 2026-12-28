@@ -83,7 +83,7 @@ def _message(ctx: SharpitContext, entry: MailEntry) -> dict[str, Any]:
         "attachments": [_attachment(a, scrub) for a in message.attachments],
         "sent": entry.sent,
         "traceId": entry.trace_id,
-        "thread": entry.thread,
+        "thread": ctx.masker.mask_name(entry.thread),
         "requestId": entry.request_id,
     }
 

@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from sharpit.engine.advisors.registry import ADVISORS
+from sharpit.engine.masking import more
 from sharpit.engine.sources import sqlite
 from sharpit.engine.testsession import baseline, gates, outcome, redact, sink
 from sharpit.engine.testsession.facts import SessionFacts
@@ -106,7 +107,8 @@ def shown(state: Any, value: Any) -> Any:
 
 
 def usage_error(text: str, canaries: tuple[tuple[str, str], ...]) -> pytest.UsageError:
-    return pytest.UsageError(redact_text(text) if (redact_text := redactor(canaries)) else text)
+    """pytest prints it, so its text ends with the last step of an output."""
+    return pytest.UsageError(more(redact_text(text) if (redact_text := redactor(canaries)) else text))
 
 
 def keep_identities(state: Any, facts: SessionFacts, *, received: bool = False) -> None:

@@ -21,6 +21,7 @@ from sharpit.engine import guard, tools
 from sharpit.engine.advisors.dismissals import Findings
 from sharpit.engine.advisors.retention import AdvisorViolationError
 from sharpit.engine.context import SharpitContext
+from sharpit.engine.outgoing import HANDLES
 from sharpit.fastapi.http import error, json_response
 
 BODY_CAP = 65_536  # bytes: a rule id, an identity and a 200-character note fit many times over
@@ -49,7 +50,7 @@ def build_routes(ctx: SharpitContext) -> list[BaseRoute]:
     adapter = cast(Any, import_module("sharpit.fastapi.adapter"))  # resolved per call: tests patch _read_capped
 
     def listed(_request: Request) -> Response:
-        return json_response(tools.dismissal_store(ctx).list_findings().to_dto())
+        return json_response(tools.dismissal_store(ctx).list_findings().to_dto(), keep=HANDLES["dismissed_findings"])
 
     async def changed(request: Request) -> Response:
         content_type = request.headers.get("content-type", "")
@@ -76,7 +77,7 @@ def build_routes(ctx: SharpitContext) -> list[BaseRoute]:
             findings = await run_in_threadpool(apply)
         except AdvisorViolationError as exc:  # BootUI AdvisorViolationExceptionHandler; messages never quote input
             return error(exc.status, exc.message)
-        return json_response(findings.to_dto())
+        return json_response(findings.to_dto(), keep=HANDLES["dismissed_findings"])
 
     return [
         Route(f"{api}/dismissed-findings", listed, methods=["GET"]),

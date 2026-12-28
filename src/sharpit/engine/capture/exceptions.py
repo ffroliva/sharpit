@@ -172,6 +172,10 @@ def _common(frames: list[dict[str, Any]], enclosing: list[dict[str, Any]]) -> in
     return common
 
 
+def _shown_thread(name: str | None, masker: Masker) -> str | None:
+    return None if name is None else masker.mask_name(name)
+
+
 class _Group:
     def __init__(self, gid: str, class_name: str, now_ms: int) -> None:
         self.id = gid
@@ -189,18 +193,18 @@ class _Group:
         self.status = "OPEN"
         self.regressions = 0
 
-    def summary(self, scrub: Callable[[str | None], str | None]) -> dict[str, Any]:
+    def summary(self, masker: Masker) -> dict[str, Any]:
         last = self.occurrences[0] if self.occurrences else {}
         return {
             "id": self.id,
             "exceptionClassName": self.class_name,
-            "message": scrub(self.message),
+            "message": masker.scrub_literals(self.message),
             "count": self.count,
             "firstSeen": self.first_seen,
             "lastSeen": self.last_seen,
             "location": self.location,
             "applicationException": self.application,
-            "lastThread": last.get("thread"),
+            "lastThread": _shown_thread(last.get("thread"), masker),
             "lastRequestMethod": last.get("requestMethod"),
             "lastRequestPath": last.get("requestPath"),
             "lastHandler": last.get("handler"),
@@ -469,7 +473,7 @@ class ExceptionStore:
     def report(self) -> dict[str, Any]:
         with _guarded(self._lock):
             groups = sorted(self._groups.values(), key=lambda g: g.order, reverse=True)
-            summaries = [g.summary(self.masker.scrub_literals) for g in groups]
+            summaries = [g.summary(self.masker) for g in groups]
             total = sum(g.count for g in groups)
         return {
             "available": self.unavailable_reason is None,
@@ -489,7 +493,7 @@ class ExceptionStore:
                     "message": self.masker.scrub_literals(g.message),
                     "location": g.location,
                     "timestamp": o["timestamp"],
-                    "thread": o["thread"],
+                    "thread": _shown_thread(o["thread"], self.masker),
                     "handler": o["handler"],
                     "source": o["source"],
                     "bindingDiagnostics": o["bindingDiagnostics"],
@@ -507,10 +511,10 @@ class ExceptionStore:
             if group is None:
                 return None
             return {
-                "group": group.summary(self.masker.scrub_literals),
+                "group": group.summary(self.masker),
                 "frames": list(group.frames),
                 "causes": [{**c, "message": self.masker.scrub_literals(c["message"])} for c in group.causes],
-                "occurrences": list(group.occurrences),
+                "occurrences": [{**o, "thread": _shown_thread(o["thread"], self.masker)} for o in group.occurrences],
             }
 
     def set_status(self, gid: str, value: str | None) -> dict[str, Any] | None:
@@ -524,7 +528,7 @@ class ExceptionStore:
             if group is None:
                 return None
             group.status = status
-            updated = group.summary(self.masker.scrub_literals)
+            updated = group.summary(self.masker)
         self._signal()
         return updated
 
