@@ -148,8 +148,10 @@ jobs:
           test_a_read_that_times_out_gives_the_same_connection_back_in_order=2
           test_no_secret_of_another_session_stands_in_the_report=2
           test_a_long_statement_is_cut_by_its_bytes_and_keeps_its_numbers=8
-          test_a_client_name_cut_inside_a_character_leaves_the_other_sessions_in_the_report=2
-          test_a_path_that_the_program_column_cut_is_hidden=1
+          test_a_client_name_that_the_server_cut_is_hidden_and_the_other_sessions_stay=2
+          test_an_address_that_lost_its_end_shows_no_password=2
+          test_what_the_server_does_with_a_long_client_identifier=1
+          test_a_program_that_its_column_cut_is_hidden=2
           test_the_marker_stays_in_the_text_and_leaves_sharpits_statements_out=1
           test_a_wait_for_a_row_lock_and_the_idle_session_after_it=4
           test_an_open_transaction_is_found_by_its_address=2
@@ -157,4 +159,5 @@ jobs:
           test_a_statement_has_one_row_and_its_exact_signature=2
           test_what_goes_out_on_the_first_connection_of_an_engine=1
           test_the_run_time_of_the_two_widest_queries=1
+          test_the_age_of_a_transaction_while_the_date_is_fixed=1
           test_the_age_of_a_transaction_in_a_container_with_another_time_zone=1

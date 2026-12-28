@@ -402,9 +402,11 @@ def test_the_transaction_and_the_connections_of_the_application_survive_a_read(a
 def test_a_read_that_times_out_gives_the_same_connection_back_in_order(app: App) -> None:
     engine = app.engine("sharpit_owner", pool_size=1)
     identity = "SELECT SYS_CONTEXT('USERENV', 'SID') || ',' || SYS_CONTEXT('USERENV', 'SESSIONID') FROM dual"
+    own = 37_000  # not the value that the listener gives a new connection
     with app.checkout(engine) as work:
         before = work.do(identity)
         driver = work.driver()
+        driver.call_timeout = own
     started = time.monotonic()
     with pytest.raises(DBAPIError) as ended:
         app.run(_guarded(engine, lambda conn: conn.exec_driver_sql(SLOW).scalar(), 1.0))
@@ -412,8 +414,9 @@ def test_a_read_that_times_out_gives_the_same_connection_back_in_order(app: App)
     answer("Q9 SQLAlchemy invalidated the connection", ended.value.connection_invalidated)
     assert readonly.oracle_code(ended.value) == "DPY-4024"
     with app.checkout(engine) as work:
-        answer("Q9 same driver connection, same session", (work.driver() is driver, work.do(identity) == before))
-        assert work.driver().call_timeout == APP_TIMEOUT
+        assert work.driver() is driver
+        assert work.do(identity) == before
+        assert work.driver().call_timeout == own
         work.do(INSERT, id=102)  # no read-only transaction is left
         assert work.do("SELECT id FROM tasks WHERE id = 102") == [(102,)]
 
@@ -437,31 +440,40 @@ HELD = "SELECT COUNT(*) FROM v$sqlstats WHERE INSTR(sql_text, :secret) > 0"
 def test_no_secret_of_another_session_stands_in_the_report(app: App) -> None:
     database = app.database
     literal, password, token = _letters(), _letters(), "gh" + "p_" + secrets.token_hex(18)
+    held = _letters()  # a password that the server keeps, because it stands in a block
+    find = "SELECT sql_id FROM v$sqlstats WHERE INSTR(sql_text, :secret) > 0"
     engine = app.engine("sharpit_reader", OWNER_SCHEMA)
     with database.login("sys") as sys, database.login("sharpit_owner") as owner:
         try:
             owner.do(f"SELECT status FROM orders WHERE status = '{literal}'")
             owner.do(f'ALTER USER sharpit_owner IDENTIFIED BY "{password}"')
+            change = f'ALTER USER sharpit_owner IDENTIFIED BY "{held}"'
+            owner.do(f"BEGIN EXECUTE IMMEDIATE '{change}'; END;")
             owner.connection.client_identifier = token
             owner.do("SELECT 1 FROM dual")  # the driver sends the identifier with the next round trip
             assert sys.one(HELD, secret=literal) >= 1
             assert sys.one("SELECT COUNT(*) FROM v$session WHERE client_identifier = :secret", secret=token) == 1
+            blocks = [row[0] for row in sys.do(find, secret=held)]
+            answer("statements that hold the password of a block", len(blocks))
+            listed = {sys.one(find, secret=literal), *blocks}
             kept = sys.do("SELECT sql_text FROM v$sqlstats WHERE UPPER(sql_text) LIKE '%IDENTIFIED BY%'")
             # what the server keeps of it, with the values of this run taken out before they are printed
             answer(
                 "texts with IDENTIFIED BY in V$SQLSTATS",
                 {
-                    text.replace(password, "<password>").replace(str(database.url.password), "<server>")
+                    text.replace(password, "<password>")
+                    .replace(held, "<held>")
+                    .replace(str(database.url.password), "<server>")
                     for (text,) in kept
                 },
             )
             assert sys.one(HELD, secret=password) == 0
             ctx = app.context(("orders", engine))
-            planted = {"literal": literal, "password": password, "client identifier": token}
+            planted = {"literal": literal, "password": password, "held": held, "client identifier": token}
             for exposure, enabled in ((Exposure.MASKED, True), (Exposure.METADATA_ONLY, True), (Exposure.FULL, False)):
                 _expose(ctx, exposure, enabled)
                 report = app.read(ctx)
-                assert report["dataSources"][0]["statements"]
+                assert listed <= {row["sqlId"] for row in report["dataSources"][0]["statements"]}
                 shown = json.dumps(report)
                 leaked = [kind for kind, secret in planted.items() if secret in shown]
                 # FULL shows what a client says of itself, as BootUI does
@@ -499,9 +511,9 @@ def test_a_long_statement_is_cut_by_its_bytes_and_keeps_its_numbers(app: App, si
         assert section["reason"] == queries.DECODED_IN_PART
 
 
-def test_a_client_name_cut_inside_a_character_leaves_the_other_sessions_in_the_report(app: App) -> None:
+def test_a_client_name_that_the_server_cut_is_hidden_and_the_other_sessions_stay(app: App) -> None:
     engine = app.engine("sharpit_reader", OWNER_SCHEMA)
-    names = ("module", "action")  # a client identifier of this length is refused with ORA-28264
+    names = ("module", "action")
     with app.database.login("sharpit_owner") as owner, app.database.login("sys") as sys:
         for name in names:
             setattr(owner.connection, name, "a" + "é" * 100)
@@ -513,14 +525,63 @@ def test_a_client_name_cut_inside_a_character_leaves_the_other_sessions_in_the_r
             assert raw == kept.encode()
         source = app.read_one(engine)
     session = _named(source["sessions"], "sid", str(sid))
-    assert [session[name] for name in names] == [kept, kept]
+    assert [session[name] for name in names] == [MASK, MASK]
     assert _sections(source)["sessions"]["status"] == "AVAILABLE"
+    assert "is withheld" in _sections(source)["sessions"]["reason"]
     assert [one for one in source["sessions"] if one["bootUiProbe"]]
 
 
-def test_a_path_that_the_program_column_cut_is_hidden(sync_app: App) -> None:
+@pytest.mark.parametrize(("exposure", "enabled"), [(Exposure.MASKED, True), (Exposure.FULL, False)])
+def test_an_address_that_lost_its_end_shows_no_password(sync_app: App, exposure: Exposure, enabled: bool) -> None:
+    url, secret = sync_app.database.url, "".join(_letters() for _ in range(8))
+    address = f"postgresql://reporting:{secret}@db/x"
+    login = {"user": "sharpit_owner", "password": url.password, "host": url.host, "port": url.port}
+    names = ("module", "action", "program", "machine")
+    with (
+        oracledb.connect(**login, service_name="FREEPDB1", program=address, machine=address) as connection,
+        sync_app.database.login("sys") as sys,
+    ):
+        client = Login(connection)
+        connection.module = connection.action = address
+        client.do("SELECT 1 FROM dual")
+        sid = client.one("SELECT TO_NUMBER(SYS_CONTEXT('USERENV', 'SID')) FROM dual")
+        raw = sys.do(f"SELECT {', '.join(names)} FROM v$session WHERE sid = :sid", sid=sid)[0]
+        kept = {name: len(value.encode()) for name, value in zip(names, raw, strict=True)}
+        answer("Q10 bytes of 154 that V$SESSION keeps", kept)
+        assert all(value.startswith(address[:40]) and "@" not in value for value in raw)
+        ctx = sync_app.context(("orders", sync_app.engine("sharpit_reader", OWNER_SCHEMA)))
+        _expose(ctx, exposure, enabled)
+        source = sync_app.read(ctx)["dataSources"][0]
+    session = _named(source["sessions"], "sid", str(sid))
+    assert [session[name] for name in names] == [MASK] * 4
+    assert secret[:8] not in json.dumps(source)
+
+
+def test_what_the_server_does_with_a_long_client_identifier(sync_app: App) -> None:
+    database, kept = sync_app.database, "SELECT client_identifier FROM v$session WHERE sid = :sid"
+    sid = "SELECT TO_NUMBER(SYS_CONTEXT('USERENV', 'SID')) FROM dual"
+    with database.login("sys") as sys:
+        for size in (64, 65):
+            with database.login("sharpit_owner") as owner:
+                number = owner.one(sid)
+                owner.connection.client_identifier = "c" * size
+                try:
+                    owner.do("SELECT 1 FROM dual")
+                except oracledb.DatabaseError as refused:
+                    answer(f"Q11 {size} bytes from the driver", refused.args[0].full_code)
+                answer(f"Q11 {size} bytes from the driver are kept as", len(sys.one(kept, sid=number) or ""))
+        with database.login("sharpit_owner") as owner:
+            try:
+                owner.do("BEGIN DBMS_SESSION.SET_IDENTIFIER(RPAD('c', 100, 'c')); END;")
+            except oracledb.DatabaseError as refused:
+                answer("Q11 100 bytes from DBMS_SESSION", refused.args[0].full_code)
+            answer("Q11 100 bytes from DBMS_SESSION are kept as", len(sys.one(kept, sid=owner.one(sid)) or ""))
+
+
+@pytest.mark.parametrize("start", ["C:/", "job"], ids=["a path", "no path"])
+def test_a_program_that_its_column_cut_is_hidden(sync_app: App, start: str) -> None:
     url = sync_app.database.url
-    program = "C:/" + "p" * 200  # the driver takes ASCII only
+    program = start + "p" * 200  # the driver takes ASCII only
     login = {"user": "sharpit_owner", "password": url.password, "host": url.host, "port": url.port}
     with (
         oracledb.connect(**login, service_name="FREEPDB1", program=program) as connection,
@@ -648,8 +709,11 @@ def test_a_statement_has_one_row_and_its_exact_signature(app: App) -> None:
             other.do("ALTER SESSION SET optimizer_ignore_hints = TRUE")
             other.do(statement)
         plans = "SELECT COUNT(*), COUNT(DISTINCT plan_hash_value) FROM v$sql WHERE INSTR(sql_text, :tag) > 0"
-        answer("Q6 cursors and plans of one statement in V$SQL", sys.do(plans, tag=tag))
-        answer("Q6 its rows in V$SQLSTATS", sys.do(plans.replace("v$sql", "v$sqlstats"), tag=tag))
+        cursors, found = sys.do(plans, tag=tag)[0], sys.do(plans.replace("v$sql", "v$sqlstats"), tag=tag)[0]
+        answer("Q6 cursors and plans of one statement in V$SQL", cursors)
+        assert cursors[0] > 1
+        assert found[0] == 1
+        tagged = sys.one("SELECT sql_id FROM v$sqlstats WHERE INSTR(sql_text, :tag) > 0", tag=tag)
         twice = "SELECT COUNT(*) FROM (SELECT sql_id FROM v$sqlstats GROUP BY sql_id, con_id HAVING COUNT(*) > 1)"
         answer("Q6 statements with several rows in V$SQLSTATS", sys.one(twice))
         exact = dict(sys.do("SELECT sql_id, TO_CHAR(force_matching_signature) FROM v$sqlstats"))
@@ -659,6 +723,7 @@ def test_a_statement_has_one_row_and_its_exact_signature(app: App) -> None:
     answer("Q6 signatures of 20 digits in the report", f"{len(longest)} of {len(shown)}")
     assert longest
     assert {key: value for key, value in shown.items() if exact.get(key, value) != value} == {}
+    assert [row["sqlId"] for row in source["statements"]].count(tagged) == 1
     assert len(shown) == len(source["statements"])
 
 
@@ -696,6 +761,7 @@ def test_the_run_time_of_the_two_widest_queries(sync_app: App) -> None:
         answer("Q7 statements in V$SQLSTATS", sys.one("SELECT COUNT(*) FROM v$sqlstats"))
     engine = sync_app.engine("sharpit_reader", OWNER_SCHEMA)
     took: dict[str, list[float]] = {}
+    found: dict[str, set[int]] = {}
 
     def measure(conn: Any) -> None:
         for name, sql, binds in (
@@ -704,12 +770,65 @@ def test_the_run_time_of_the_two_widest_queries(sync_app: App) -> None:
         ):
             for _ in range(5):
                 started = time.perf_counter()
-                queries.read(conn, sql, binds, 100, ReadBudget.start(60))
+                rows = queries.read(conn, sql, binds, 100, ReadBudget.start(60)).values
+                found.setdefault(name, set()).add(len(rows))
                 took.setdefault(name, []).append(round((time.perf_counter() - started) * 1000, 1))
 
-    sync_app.run(_guarded(engine, measure))
+    owner, update = sync_app.database.login, "UPDATE tasks SET id = id WHERE id = 1"
+    with owner("sharpit_owner") as holder, owner("sharpit_owner") as waiter, owner("sys") as sys:
+        holder.do(update)
+        blocked = threading.Thread(target=waiter.do, args=(update,))
+        blocked.start()
+        try:
+            deadline = time.monotonic() + 20
+            while not sys.one("SELECT COUNT(*) FROM v$lock WHERE request > 0"):
+                assert time.monotonic() < deadline
+                time.sleep(0.05)
+            sync_app.run(_guarded(engine, measure))
+        finally:
+            holder.connection.rollback()
+            blocked.join(20)
+    answer("Q7 rows", found)
     answer("Q7 milliseconds", took)
+    assert min(found["V$LOCK"]) >= 2  # the holder and the waiter
+    assert min(found["EXISTS V$SQL"]) > 0
     assert max(sum(took.values(), [])) < STATEMENT_TIMEOUT * 1000
+
+
+def _fix_date(database: Database, value: str) -> str:
+    """Set FIXED_DATE in the container, or in the root when the container refuses; returns where it was set."""
+    for service in ("FREEPDB1", "FREE"):
+        try:
+            with database.login("sys", service) as sys:
+                sys.do(f"ALTER SYSTEM SET FIXED_DATE = {value}")
+                return service
+        except oracledb.DatabaseError as refused:
+            answer(f"Q8 FIXED_DATE = {value} in {service}", refused.args[0].full_code)
+    raise AssertionError("no container takes FIXED_DATE")
+
+
+def test_the_age_of_a_transaction_while_the_date_is_fixed(sync_app: App) -> None:
+    database, engine = sync_app.database, sync_app.engine("sharpit_reader", OWNER_SCHEMA)
+    known = "SELECT name, value FROM v$parameter WHERE name IN ('fixed_date', 'sysdate_at_dbtimezone')"
+    clocks = "SELECT TO_CHAR(start_date, 'YYYY-MM-DD HH24:MI:SS'), TO_CHAR(SYSDATE, 'YYYY-MM-DD HH24:MI:SS')"
+    with database.login("sharpit_owner") as owner, database.login("sys") as sys:
+        answer("Q8 the parameters of the image", sys.do(known))
+        sid = owner.one("SELECT TO_NUMBER(SYS_CONTEXT('USERENV', 'SID')) FROM dual")
+        try:
+            answer("Q8 FIXED_DATE was set in", _fix_date(database, "'2026-01-01-00:00:00'"))
+            owner.do("UPDATE tasks SET note = 'fixed' WHERE id = 1")
+            answer("Q8 the parameters with a fixed date", sys.do(known))
+            answer("Q8 START_DATE and SYSDATE with a fixed date", sys.do(f"{clocks} FROM v$transaction"))
+            fixed = sync_app.read_one(engine)
+        finally:
+            _fix_date(database, "NONE")
+        answer("Q8 the parameters after NONE", sys.do(known))
+        after = _named(sync_app.read_one(engine)["sessions"], "sid", str(sid))
+        owner.connection.rollback()
+    session = _named(fixed["sessions"], "sid", str(sid))
+    assert (session["transactionStatus"], session["transactionAgeSeconds"]) == ("ACTIVE", None)
+    assert "FIXED_DATE" in _sections(fixed)["sessions"]["reason"]
+    assert after["transactionAgeSeconds"] in range(60)
 
 
 def _reopen(database: Database, *changes: str) -> None:
