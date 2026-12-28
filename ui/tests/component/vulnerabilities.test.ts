@@ -91,12 +91,14 @@ describe('Vulnerabilities state machine', () => {
     let finish!: (r: Response) => void;
     fetchMock
       .mockResolvedValueOnce(json(200, inventory()))
+      .mockResolvedValueOnce(json(200, inventory())) // a press of Scan reads the report again
       .mockReturnValueOnce(new Promise<Response>((resolve) => (finish = resolve)));
     render();
     await until(() => expect(phase()).toBe('never-scanned'));
     button(/Scan/).click();
-    await until(() => expect(phase()).toBe('scanning'));
-    const [url, init] = fetchMock.mock.calls[1]!;
+    await until(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(phase()).toBe('scanning');
+    const [url, init] = fetchMock.mock.calls[2]!;
     expect(url).toBe('api/vulnerabilities/scan');
     expect(init?.method).toBe('POST');
     expect(button(/Scanning/).disabled).toBe(true);
@@ -135,6 +137,7 @@ describe('Vulnerabilities state machine', () => {
   it('busy (409) shows the server text next to the button and keeps the previous state', async () => {
     fetchMock
       .mockResolvedValueOnce(json(200, inventory()))
+      .mockResolvedValueOnce(json(200, inventory())) // a press of Scan reads the report again
       .mockResolvedValueOnce(json(409, {
         error: 'sharpit action already in progress', operation: 'vulnerability-scan',
         activeOperation: 'vulnerability-scan', message: "Operation 'vulnerability-scan' cannot start while 'vulnerability-scan' is in progress.",
@@ -152,7 +155,7 @@ describe('Vulnerabilities state machine', () => {
   });
 
   it('failed when the POST errors', async () => {
-    fetchMock.mockResolvedValueOnce(json(200, inventory())).mockResolvedValueOnce(json(500, { error: 'Internal Server Error' }));
+    fetchMock.mockResolvedValueOnce(json(200, inventory())).mockResolvedValueOnce(json(200, inventory())).mockResolvedValueOnce(json(500, { error: 'Internal Server Error' }));
     render();
     await until(() => expect(phase()).toBe('never-scanned'));
     button(/Scan/).click();
@@ -199,7 +202,7 @@ describe('Vulnerabilities state machine', () => {
       key: 'GHSA-h5c8-rqwp-cp95::pypi:jinja2', state: 'FALSE_POSITIVE', justification: null,
     });
     expect(fetchMock.mock.calls[2]![0]).toBe('api/vulnerabilities');
-    expect(target.textContent).toContain('No known vulnerabilities');
+    expect(target.textContent).toContain('No open vulnerabilities');
     expect(target.querySelector('tbody tr')?.classList.contains('dismissed')).toBe(true);
     expect(button(/^(Dismiss|Restore)$/)).toBeUndefined();
     button(/^Edit triage$/).click();
@@ -288,14 +291,14 @@ describe('Vulnerabilities copy and next steps', () => {
   });
 
   it('while scanning, says what is being sent instead of "nothing leaves this machine"', async () => {
-    fetchMock.mockResolvedValueOnce(json(200, inventory())).mockReturnValueOnce(new Promise<Response>(() => {}));
+    fetchMock.mockResolvedValueOnce(json(200, inventory())).mockResolvedValueOnce(json(200, inventory())).mockReturnValueOnce(new Promise<Response>(() => {}));
     render();
     await until(() => expect(phase()).toBe('never-scanned'));
     expect(text()).toContain('Nothing leaves this machine until you press Scan.');
     button(/Scan/).click();
-    await until(() => expect(phase()).toBe('scanning'));
     const total = inventory().total;
-    expect(text()).toContain(`Sending the names and versions of ${total} packages to OSV.dev`);
+    await until(() => expect(text()).toContain(`Sending the names and versions of ${total} packages to OSV.dev`));
+    expect(phase()).toBe('scanning');
     expect(text()).not.toContain('Nothing leaves this machine');
   });
 

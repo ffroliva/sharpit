@@ -163,6 +163,22 @@ export function advisorAssessment(report: any, { vulnerabilities = false } = {})
   };
 }
 
+/**
+ * Not in BootUI: a dependency scan covered everything it was given. The page and the ring of its score read this one
+ * rule, so neither calls a scan clean that the other calls incomplete. `report` comes straight off the wire.
+ */
+export function dependencyEvidenceComplete(report: any): boolean {
+  const limitations = report?.evidence?.limitations;
+  return (
+    report?.scan?.status === 'SCANNED' &&
+    report.scan.packagesSkipped === 0 &&
+    report.evidence?.coverageComplete === true &&
+    Array.isArray(limitations) &&
+    limitations.length === 0 &&
+    report.coverage?.status === 'COMPLETE'
+  );
+}
+
 export function hasCompletedDependency(dependency: {
   assessment?: { queryComplete?: boolean; detailAssessmentComplete?: boolean };
 }): boolean {
