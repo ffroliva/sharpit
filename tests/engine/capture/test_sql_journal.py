@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import gc
 import json
 from collections.abc import Iterator
-from types import SimpleNamespace
+from types import FunctionType, ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -15,6 +16,7 @@ from fastapi import FastAPI  # noqa: E402
 from sharpit import install  # noqa: E402
 from sharpit.engine import sqla  # noqa: E402
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo, internal  # noqa: E402
+from sharpit.engine.sqltext import Dialect  # noqa: E402
 from sharpit.engine.sqltext import effect as effect_module  # noqa: E402
 from sharpit.engine.sqltext.row_limits import MAX_SCAN_LENGTH  # noqa: E402
 
@@ -246,6 +248,29 @@ def test_statements_that_differ_only_in_their_numbers_are_judged_once(monkeypatc
     texts = [f"select a from t{n} where b = {n} limit 10 offset {n}" for n in (1, 20, 300)]
     assert [_deliver(handle, text, "sqlite").get("sqlEffect") for text in texts] == ["read"] * 3
     assert len(judged) == 1
+
+
+def test_the_remembered_answers_hold_no_text_of_a_statement() -> None:
+    literal = "-".join(("kept", "nowhere", "1"))
+    effect = effect_module.remembered_effect(2)
+    assert effect(f"select a from t where b = '{literal}'", Dialect.SQLITE) == "read"
+    seen: set[int] = set()
+    held: list[Any] = [cell.cell_contents for cell in effect.__closure__ or ()]  # type: ignore[attr-defined]
+    while held:
+        thing = held.pop()
+        if id(thing) in seen or isinstance(thing, FunctionType | ModuleType | type):
+            continue
+        seen.add(id(thing))
+        assert not (isinstance(thing, str) and "kept-nowhere" in thing)
+        held.extend(gc.get_referents(thing))
+
+
+def test_the_remembered_answers_stay_within_their_limit_and_stay_right() -> None:
+    effect = effect_module.remembered_effect(2)
+    texts = ["select a from t", "delete from t", "select b from t", "update t set a = b", "select a from t"]
+    assert [effect(text, Dialect.SQLITE) for text in texts] == ["read", "write", "read", "write", "read"]
+    judged = next(c.cell_contents for c in effect.__closure__ or () if isinstance(c.cell_contents, dict))  # type: ignore[attr-defined]
+    assert len(judged) <= 2
 
 
 def test_a_number_in_a_name_and_the_length_of_a_number_still_count() -> None:

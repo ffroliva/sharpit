@@ -12,7 +12,7 @@ or an operator of its own under a listed name, which no statement shows.
 
 from __future__ import annotations
 
-import functools
+import hashlib
 import re
 from collections.abc import Callable
 from collections.abc import Set as AbstractSet
@@ -211,10 +211,21 @@ def statement_effect(sql: str, dialect: Dialect) -> Effect:
 
 def remembered_effect(maxsize: int) -> Callable[[str, Dialect], Effect]:
     """``statement_effect`` with its last answers. A statement with its numbers in the text is a new one each time, but
-    no rule above tells one run of digits from another, so they share one answer."""
-    judged = functools.lru_cache(maxsize=maxsize)(statement_effect)
+    no rule above tells one run of digits from another, so they share one answer. The text itself, which can hold a
+    secret, is not kept: the key is its digest."""
+    judged: dict[tuple[bytes, Dialect], Effect] = {}
 
     def effect(sql: str, dialect: Dialect) -> Effect:
-        return judged(_DIGITS.sub("0", sql), dialect) if len(sql) <= MAX_SCAN_LENGTH else "unknown"
+        if len(sql) > MAX_SCAN_LENGTH:
+            return "unknown"
+        text = _DIGITS.sub("0", sql)
+        key = hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest(), dialect
+        answer = judged.get(key)
+        if answer is None:
+            answer = statement_effect(text, dialect)
+            if len(judged) >= maxsize:
+                judged.clear()  # one call, so another thread never meets a dict that changes while it is walked
+            judged[key] = answer
+        return answer
 
     return effect
