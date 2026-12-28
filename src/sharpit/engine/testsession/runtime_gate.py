@@ -5,10 +5,10 @@ application into ``Evidence``, ``merge`` adds the evidence of several applicatio
 the sum once. A proven observation is a violation. Anything short of positive evidence that the checks ran completely
 and found nothing leaves the kind not assessed, never passed. Nothing here raises on a report it cannot read.
 
-What a pass does not show: ``requestValueChecks`` counts every text compared with a request's values, also one the
-framework hands over (FastAPI opens the source file of a handler on its first request), so it does not prove that the
-application's own code reached a sink. SQL text is compared only where SQL Trace captures it, and the reports have no
-field that says whether it does.
+SQL text is compared only where SQL capture records it, and the Side Effects report has no field for that. So a pass
+needs Runtime Insights to have judged SQL without a gap, and a statement recorded in a request. That statement is also
+the proof that a request reached a sink: ``requestValueChecks`` alone is none, because it counts every text compared,
+also one the framework hands over (FastAPI opens the source file of a handler on its first request).
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ type Reason = Literal[
     "UNSUPPORTED",
     "SENSOR_NOT_RECORDING",
     "REQUEST_VALUES_OFF",
+    "SQL_NOT_RECORDED",
     "PREEXISTING_EVIDENCE",
     "PARTIAL_CAPTURE",
     "NO_REQUESTS",
@@ -43,6 +44,8 @@ SINKS_SENSOR = "security-sinks"
 SENSORS = (SINKS_SENSOR, "processes", "files")
 SINK_ROW_KINDS = frozenset({"SQL text", "command", "file path", "outbound URL", "expression", "template"})
 CHECK_ROW_KINDS = frozenset({"weak digest", "weak cipher", "XML parser with external entities"})
+# Checks of Runtime Insights that read SQL: one is listed as evaluated only when SQL capture was on and missed nothing
+SQL_CHECKS = frozenset({"repeated-selects", "safe-method-dml"})
 MAX_CALL_SITES = 5
 MAX_COUNT = 2**63 - 1  # BootUI's counts are Java longs
 # ``module:qualname`` as the sensors write it ("?" for an unknown module): code identity, never a value
@@ -68,9 +71,13 @@ _PRECEDENCE: tuple[Reason, ...] = (
     "UNSUPPORTED",
     "SENSOR_NOT_RECORDING",
     "REQUEST_VALUES_OFF",
+    "SQL_NOT_RECORDED",
     "PREEXISTING_EVIDENCE",
     "PARTIAL_CAPTURE",
 )
+
+
+_COUNTERS = ("affected", "requests", "left_out", "values", "checks", "unconfirmed", "omitted", "statements")
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,24 +139,20 @@ def read(side_effects: object, insights: object) -> Evidence:
 
 
 def merge(parts: Iterable[Evidence]) -> Evidence:
-    """The sum of ``parts``. A gap of one part is a gap of the sum: a counter that is not known is never added."""
-    items = tuple(parts)
+    """The sum of ``parts``. A gap of one part is a gap of the sum, and so is a part that is not sound: one from
+    another process is rebuilt from what that process sent, and -1 added to 1 is no zero."""
+    items = tuple(part if _sound(part) else Evidence(gaps=("ERROR",)) for part in parts)
     return Evidence(
-        affected=sum(part.affected for part in items),
         call_sites=tuple(dict.fromkeys(site for part in items for site in part.call_sites))[:MAX_CALL_SITES],
         gaps=tuple(dict.fromkeys(gap for part in items for gap in part.gaps)),
-        requests=sum(part.requests for part in items),
-        left_out=sum(part.left_out for part in items),
-        values=sum(part.values for part in items),
-        checks=sum(part.checks for part in items),
-        unconfirmed=sum(part.unconfirmed for part in items),
-        omitted=sum(part.omitted for part in items),
+        **{name: sum(getattr(part, name) for part in items) for name in _COUNTERS},
     )
 
 
 def judge(kinds: Sequence[str], evidence: Evidence) -> tuple[GateResult, ...]:
     """One result for each of ``kinds``, in their order."""
-    return tuple(_judge(kind, evidence) for kind in kinds)
+    checked = merge((evidence,))
+    return tuple(_judge(kind, checked) for kind in kinds)
 
 
 def evaluate(kinds: Sequence[str], side_effects: object, insights: object) -> tuple[GateResult, ...]:
@@ -167,6 +170,19 @@ def start(side_effects: object, insights: object) -> Reason | None:
         return gap
     before = evidence.values or evidence.checks or evidence.unconfirmed or evidence.omitted
     return "PREEXISTING_EVIDENCE" if before else None
+
+
+def _sound(part: Evidence) -> bool:
+    sites: Any = part.call_sites
+    gaps: Any = part.gaps
+    counters = [getattr(part, name) for name in _COUNTERS]
+    return (
+        all(type(counter) is int and counter >= 0 for counter in counters)
+        and type(gaps) is tuple
+        and all(gap in _PRECEDENCE for gap in gaps)
+        and type(sites) is tuple
+        and all(type(site) is str and CALL_SITE.fullmatch(site) for site in sites)
+    )
 
 
 def _judge(kind: str, evidence: Evidence) -> GateResult:
@@ -195,7 +211,9 @@ def _shortfall(evidence: Evidence) -> Reason | None:
         return "NO_SINK_CHECKS"
     if evidence.unconfirmed:
         return "UNCONFIRMED"
-    return "OMITTED" if evidence.omitted else None
+    if evidence.omitted:
+        return "OMITTED"
+    return None if evidence.statements else "SQL_NOT_RECORDED"
 
 
 def _dict(value: object) -> dict[str, Any]:
@@ -277,7 +295,8 @@ def _counters(report: dict[str, Any]) -> Evidence:
 
 
 def _window(view: dict[str, Any]) -> Evidence:
-    """The session's requests. Only this view says whether one was lost, cleared or left out by the sampling."""
+    """The session's requests and their SQL statements. Only this view says whether a request was lost, cleared or left
+    out by the sampling, and whether SQL was recorded."""
     complete = view["completeWindow"]
     if type(complete) is not bool:
         raise _Gap("UNSUPPORTED")
@@ -287,4 +306,8 @@ def _window(view: dict[str, Any]) -> Evidence:
     sources = [_dict(source) for source in _list(view["coverage"])]
     if requests and "http" not in [source.get("source") for source in sources]:
         raise _Gap("ERROR")
-    return Evidence(requests=requests, left_out=sum(_count(source.get("dropped")) for source in sources))
+    lost = sum(_count(source.get("dropped")) for source in sources)
+    statements = sum(_count(source.get("byRequestId")) for source in sources if source.get("source") == "sql")
+    if requests and SQL_CHECKS.isdisjoint(map(str, _list(view["evaluatedChecks"]))):
+        raise _Gap("SQL_NOT_RECORDED")
+    return Evidence(requests=requests, left_out=lost, statements=statements)

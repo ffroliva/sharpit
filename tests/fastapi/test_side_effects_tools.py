@@ -373,10 +373,6 @@ def _gate(tmp_path: Path, hook: Hook, *paths: str, **options: Any) -> GateResult
         hook.fire("open", "reports/monthly-summary.csv", "r", 0)
         return "ok"
 
-    @app.get("/plain/{name}")
-    def plain(name: str) -> str:
-        return "ok"
-
     connection = sqlite3.connect(":memory:", check_same_thread=False)
 
     @app.get("/sql/{name}")
@@ -419,7 +415,7 @@ def test_the_runtime_gate_passes_statements_that_bind_the_request_input(tmp_path
     ("paths", "options", "reason"),
     [
         ((), {}, "NO_REQUESTS"),
-        ((f"/plain/{SEEDED}",), {}, "NO_REQUEST_VALUES"),
+        (("/bound/ab",), {}, "NO_REQUEST_VALUES"),
         ((f"/fixed/{SEEDED}",), {"agent_security_sinks_request_values": False}, "REQUEST_VALUES_OFF"),
         ((f"/fixed/{SEEDED}",), {"agent_sensors": ("processes", "security-sinks")}, "SENSOR_NOT_RECORDING"),
         ((f"/fixed/{SEEDED}",), {"runtime_journal_enabled": False}, "ERROR"),

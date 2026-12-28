@@ -26,7 +26,7 @@ SITE = "app.repo:OwnerRepository.find"
 _LINKED = {"byRequestId": 3, "byExecutionId": 0, "byTraceId": 0, "unlinked": 0}
 HTTP = {"source": "http", "events": 3, **_LINKED, "dropped": 0}
 SQL = {**HTTP, "source": "sql"}
-SQL_CHECK = "repeated-selects"  # the check of Runtime Insights that says whether SQL was recorded, wholly or in part
+SQL_CHECK = "safe-method-dml"  # the check of Runtime Insights that says whether SQL was recorded, wholly or in part
 PASSED = GateResult(SINK_KIND, "PASS")
 ABSENT: Any = object()
 
@@ -158,7 +158,7 @@ def test_a_proven_observation_outranks_every_gap() -> None:
 
 def test_a_window_without_a_request_is_not_assessed() -> None:
     # ported: CiRuntimeGateTests.cleanEvidenceMustPositivelyNameTheEvaluatedCheck
-    assert _judge(_sinks(), _view(requests=0)) == _not_assessed("NO_REQUESTS")
+    assert _judge(_sinks(), _view(0, sql=SQL_IDLE)) == _not_assessed("NO_REQUESTS")
 
 
 def test_a_window_that_does_not_say_whether_it_is_complete_is_not_assessed() -> None:
@@ -200,7 +200,7 @@ def test_a_row_from_before_the_window_is_no_clean_start() -> None:
 
 def test_an_empty_window_is_a_clean_start() -> None:
     # ported: CiRuntimeGateTests.theEvidenceWindowMustStartBeforeAnyEligibleTraffic
-    assert gate.start(_sinks(held=0, checked=0), _view(0)) is None
+    assert gate.start(*IDLE) is None
 
 
 @pytest.mark.parametrize("change", [{"omitted": 1}, {"unconfirmed": 1}])
@@ -359,7 +359,12 @@ def test_sql_that_was_not_wholly_recorded_in_a_request_is_not_assessed(sql: str 
     assert _judge(_sinks(), _view(sql=sql, statements=statements)) == _not_assessed("SQL_NOT_RECORDED")
 
 
-def test_a_view_that_does_not_name_the_sql_check_is_not_assessed() -> None:
+def test_one_of_the_two_sql_checks_is_enough() -> None:
+    # plain sqlite3 has no transaction source, so repeated-selects is judged in part only
+    assert _judge(_sinks(), _view(evaluatedChecks=["repeated-selects"])) == PASSED
+
+
+def test_a_view_that_does_not_name_a_sql_check_is_not_assessed() -> None:
     assert _judge(_sinks(), _view(evaluatedChecks=["exception-hotspots"])) == _not_assessed("SQL_NOT_RECORDED")
 
 
@@ -481,7 +486,7 @@ def test_a_whole_report_that_is_no_report_does_not_pass() -> None:
 
 # --- several applications or processes: added first, judged once
 
-IDLE = (_sinks(held=0, checked=0), _view(0))
+IDLE = (_sinks(held=0, checked=0), _view(0, sql=SQL_IDLE, statements=0))
 
 
 def test_the_counters_of_two_applications_are_added_and_judged_once() -> None:
@@ -519,7 +524,7 @@ def test_one_application_that_cannot_be_assessed_blocks_the_others(report: Any, 
 
 
 def test_a_process_whose_requests_ran_no_statement_does_not_block_the_others() -> None:
-    merged = gate.merge([gate.read(_sinks(), _view(sql=SQL_IDLE, statements=0)), gate.read(_sinks(), _view())])
+    merged = gate.merge([gate.read(_sinks(), _view(statements=0)), gate.read(_sinks(), _view())])
     assert gate.judge([SINK_KIND], merged) == (PASSED,)
 
 
@@ -531,7 +536,8 @@ GOOD = {"requests": 1, "values": 1, "checks": 1, "statements": 1}
     [
         {"requests": True}, {"values": 1.5}, {"checks": "x"}, {"statements": None}, {"left_out": -1},
         {"unconfirmed": -1}, {"omitted": math.nan}, {"affected": -1}, {"gaps": ("future gap",)}, {"gaps": None},
-        {"gaps": ["ERROR"]}, {"call_sites": ("select * from private",)}, {"call_sites": (1,)}, {"call_sites": None},
+        {"gaps": ["PARTIAL_CAPTURE"]},
+        {"call_sites": ("select * from private",)}, {"call_sites": (1,)}, {"call_sites": None},
     ],
 )  # fmt: skip
 def test_evidence_that_is_not_sound_poisons_the_sum(change: dict[str, Any]) -> None:
