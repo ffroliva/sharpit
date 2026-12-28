@@ -7,14 +7,16 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- When `SHARPIT_RUNTIME_JOURNAL_SAMPLING_ENABLED=true`, Live Activity shows an inline sampling status bar with whole-run
-  counts since the application started (`quiet` or `active`), labels sampled KPIs as sampled and unmeasured rates or
-  missing counts as `unknown`, shows the server's unsampled-request note instead of a 0% SQL share bar in the request
-  profile drawer, and supports looking up a left-out request by id (`#/activity?request=<id>` or from the filtered empty
-  state). Runtime Insights shows a sampled or sampled-and-evicted window summary line with `Recorded requests` and
-  `Unsampled` counts (rendering missing values as `unknown`), and Side Effects surfaces the count of requests not checked
-  in full above the tabs and on the empty Security sinks tab when non-zero. With sampling off (the default), no page
-  changes.
+- The console shows adaptive request sampling (`SHARPIT_RUNTIME_JOURNAL_SAMPLING_ENABLED=true`). Live Activity has a line
+  with its state now (`active` above the threshold, else `quiet`) and how many requests were selected and not selected,
+  and marks the error rate and the latencies as sampled once a request was not selected. The drawer of a request that
+  was not selected says that its total SQL time and share are unknown, where it showed a bar at 0 %.
+  `#/activity?request=<id>` opens a request by its id. Runtime Insights names a sampled capture window, and Side Effects
+  says how many requests were not checked in full. A number that is not known reads "unknown". With sampling off, the
+  default, the three pages look the same and send the same requests as before.
+- `GET /sharpit/api/activity` has `sampling` (null while sampling is off), `GET /sharpit/api/activity/request/{id}` has
+  `childrenSampled`, and `GET /sharpit/api/side-effects` and `GET /sharpit/api/side-effects/sensor` have
+  `requestsNotSampled`. The last two are null when the value is not known.
 - The runtime journal records the `orm` source: one event for each SQLAlchemy ORM session of a request, with its
   statements, connection acquisitions, flushes (automatic, explicit, and at a commit), flush time without the statements,
   and the largest number of entities seen in its identity map, which is a lower bound. Entities, parameters and
