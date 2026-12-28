@@ -293,6 +293,73 @@ def test_a_nested_run_of_the_route_that_could_not_be_judged_keeps_it_out_and_is_
     assert "1 execution of read-write transactions could not be judged" in str(run.check()["reason"])
 
 
+def _closed(start_nanos: int = 300) -> Row:
+    """A second session of the request that was closed without a commit, which SQLAlchemy rolls back."""
+    return _tx(True, start_nanos=start_nanos)
+
+
+@pytest.mark.parametrize(
+    ("sql", "reason"),
+    [
+        ("select nextval('s')", "1 execution of read-write transactions could not be judged"),
+        ("select * from tags for update", "1 execution of read-write transactions could not be judged"),
+        ("insert into links values (?)", None),
+    ],
+    ids=["sequence", "lock", "write"],
+)
+def test_a_closed_session_whose_statement_is_no_read_keeps_the_route_out(sql: str, reason: str | None) -> None:
+    """A read-only connection breaks the route even though this transaction never commits."""
+    run = Run()
+    for _ in range(3):
+        run.request("GET", _tx(False), _select(120), _select(150))
+    run.request("GET", _tx(False), _select(120), _closed(), _sql(sql, 320))
+
+    assert run.observations() == []
+    assert run.check()["reason"] == reason if reason is None else reason in str(run.check()["reason"])
+
+
+def test_a_closed_session_that_only_read_neither_counts_nor_keeps_the_route_out() -> None:
+    run = Run()
+    for _ in range(3):
+        run.request("GET", _tx(False), _select(120), _closed(), _select(320))
+
+    assert [row["sentence"] for row in run.observations()] == [
+        f"`{ROUTE}` ran 3 read-write transactions that changed no entity and issued no write."
+    ]
+    assert run.check()["reason"] is None
+
+
+@pytest.mark.parametrize("with_another", [True, False], ids=["beside-a-committed-one", "alone"])
+def test_a_transaction_still_open_after_its_request_keeps_the_route_out(with_another: bool) -> None:
+    run = Run()
+    for _ in range(3):
+        run.request("GET", _tx(False), _select(120), _select(150))
+    committed = [_tx(False), _select(120)] if with_another else []
+    request_id = run.request("GET", *committed, _sql("select nextval('s')", 320), orm_event=_orm(1))
+    still_open = {**_tx(False, start_nanos=300), "durationNanos": None, "boundaryKnown": False, "requestId": request_id}
+    service = InsightsService(run.journal, open_transactions=lambda: (still_open,))
+
+    report = service.report()
+
+    assert [o for o in report["observations"] if o["kind"] == KIND] == []
+    check = next(c for c in report["checks"] if c["kind"] == KIND)
+    assert "of read-write transactions could not be judged" in str(check["reason"])
+
+
+@pytest.mark.parametrize("with_another", [True, False], ids=["beside-a-committed-one", "alone"])
+@pytest.mark.parametrize("sql", ["select nextval('s')", "insert into links values (?)"], ids=["sequence", "write"])
+def test_a_statement_outside_every_transaction_that_is_no_read_keeps_the_route_out(
+    sql: str, with_another: bool
+) -> None:
+    run = Run()
+    for _ in range(3):
+        run.request("GET", _tx(False), _select(120), _select(150))
+    committed = [_tx(False), _select(120)] if with_another else []
+    run.request("GET", *committed, _sql(sql, 320), orm_event=_orm(1))
+
+    assert run.observations() == []
+
+
 # ported: ReadOnlyCandidateTransactionTests.anOuterTransactionThatHoldsAnotherOrARolledBackSavepointIsNotJudgedFromTheMixedWork  # noqa: E501
 def test_an_outer_transaction_holding_another_or_rolled_back_savepoint_is_not_judged() -> None:
     run = Run()
