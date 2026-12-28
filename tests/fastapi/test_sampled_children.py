@@ -1090,6 +1090,15 @@ def test_side_effects_reports_emit_nullable_requests_not_sampled(
     assert "requestsNotSampled" in interrupted_sensor
     assert interrupted_sensor["requestsNotSampled"] is None
 
+    quiet = World(_subdir(tmp_path, "quiet"), Fixed(True), **SINKS)
+    quiet.hooks = recorded_audit_hook
+    quiet.client.get("/text", params={"q": VALUE})
+    quiet_sensors = quiet.handle.context.capture.sensors
+    assert quiet_sensors is not None
+    quiet_sensors.switch("security-sinks", False)
+    quiet_sensors.switch("security-sinks", True)
+    assert quiet.client.get("/sharpit/api/side-effects").json()["requestsNotSampled"] == 0  # none was left out
+
     no_matcher = World(_subdir(tmp_path, "no-matcher"), Fixed(False), agent_sensors=("files",))
     no_matcher.client.get("/owners/1")
     no_matcher_summary = no_matcher.client.get("/sharpit/api/side-effects").json()

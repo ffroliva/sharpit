@@ -504,11 +504,6 @@ def _unavailable_profile(reason: str, *, children_sampled: bool | None = None) -
     return profile
 
 
-def _children_sampled(row: dict[str, Any]) -> bool | None:
-    raw = row.get("childrenSampled")
-    return raw if isinstance(raw, bool) else None
-
-
 def request_profile(ctx: SharpitContext, request_id: str) -> dict[str, Any]:
     """``RequestProfileDto``: what one request did, from the rows that carry its request id."""
     found, _ = _sources(ctx)
@@ -517,7 +512,7 @@ def request_profile(ctx: SharpitContext, request_id: str) -> dict[str, Any]:
         journal = ctx.capture.journal
         if "requests" in found and journal is not None and journal.was_unsampled(request_id):
             return _unavailable_profile(LEFT_OUT_PROFILE, children_sampled=False)
-        return _unavailable_profile(EVICTED, children_sampled=None)
+        return _unavailable_profile(EVICTED)
     request = {k: row[k] for k in EXCHANGE_KEYS}
     if not ctx.settings.panels["http-exchanges"].enabled:  # the headers belong to that panel (spec §7.4)
         request.update(requestHeaders=[], responseHeaders=[])
@@ -525,7 +520,7 @@ def request_profile(ctx: SharpitContext, request_id: str) -> dict[str, Any]:
     approximate = any(s["timestamp"] > row["endNs"] for s in statements)
     sql_ms = sum(s["durationMillis"] for s in statements)
     total = row["durationMs"]
-    children_sampled = _children_sampled(row)
+    children_sampled = row.get("childrenSampled")
     sampled = children_sampled is not False
     share = round(10000 * sql_ms / total) / 100 if sampled and total > 0 else None
     notes = [*([] if sampled else [NOT_SAMPLED_NOTE]), *([APPROXIMATE] if approximate else [])]

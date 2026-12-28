@@ -336,7 +336,6 @@ def test_activity_journal_endpoint_emits_2_6_0_keys_and_32_hex_run_id():
         "samplingThresholdPerSecond",
         "sampledRequests",
         "unsampledRequests",
-        "samplingAboveThreshold",
     ]
     added_values: dict[str, int | bool] = {
         "offloadedEvents": 0,
@@ -352,7 +351,6 @@ def test_activity_journal_endpoint_emits_2_6_0_keys_and_32_hex_run_id():
         "samplingThresholdPerSecond": 0,
         "sampledRequests": 0,
         "unsampledRequests": 0,
-        "samplingAboveThreshold": False,
     }
 
     app_on, _ = _app()

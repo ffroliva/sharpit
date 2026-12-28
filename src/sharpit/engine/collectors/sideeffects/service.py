@@ -277,17 +277,14 @@ class SideEffectsService:
         return {**status, "dropped": lane.rows.dropped("security-sinks")}
 
     def _requests_not_sampled(self, holder: Mapping[str, int] | None) -> int | None:
-        """Requests skipped in part by adaptive sampling, or ``None`` when not measured or interrupted."""
-        journal = getattr(self.capture, "journal", None)
-        sampler = getattr(journal, "sampler", None)
-        if sampler is None:
+        """The requests not checked in full because adaptive sampling did not select them. ``None``: some were not
+        selected, and the holder, which counts them, was off for all or part of the run."""
+        sampler = getattr(self.capture.journal, "sampler", None)
+        if sampler is None or sampler.unsampled == 0:
             return 0
-        if holder is None:
-            return 0 if sampler.unsampled == 0 else None
-        if self.capture.sensors.interrupted:
+        if holder is None or self.capture.sensors.interrupted:
             return None
-        raw = holder.get("requestsNotSampled")
-        return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0 else None
+        return holder.get("requestsNotSampled")
 
     def limitations(
         self,

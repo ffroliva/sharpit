@@ -67,7 +67,6 @@ DURABLE_STATUS_DEFAULTS: Mapping[str, int | bool] = MappingProxyType(
         "samplingThresholdPerSecond": 0,
         "sampledRequests": 0,
         "unsampledRequests": 0,
-        "samplingAboveThreshold": False,
     }
 )
 
@@ -846,7 +845,6 @@ class RuntimeJournal:
             "samplingThresholdPerSecond": sampler.settings.threshold_per_second,
             "sampledRequests": sampler.sampled,
             "unsampledRequests": sampler.unsampled,
-            "samplingAboveThreshold": sampler.currently_above_threshold,
         }
 
     def route_totals(self) -> RouteTotalsSnapshot:

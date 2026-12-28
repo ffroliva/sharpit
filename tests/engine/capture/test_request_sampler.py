@@ -339,29 +339,24 @@ def test_currently_above_threshold_falls_back_to_false_after_load_subsides_even_
     sampler = _sampler(clock)
     lock = _CountingLock()
     monkeypatch.setattr(sampler, "_lock", lock)
-    journal = RuntimeJournal(sampler=sampler)
 
-    assert getattr(sampler, "currently_above_threshold", None) is False
-    assert journal.status().get("samplingAboveThreshold") is False
+    assert sampler.currently_above_threshold is False
 
     for i in range(10):
         clock.advance(5 * MS)
         sampler.sample("GET", f"/owners/{i}")
-    assert getattr(sampler, "currently_above_threshold", None) is False
-    assert journal.status().get("samplingAboveThreshold") is False
+    assert sampler.currently_above_threshold is False
     assert lock.taken == 0
 
     _flood(sampler, clock, 400)
     locks_after_burst = lock.taken
-    assert getattr(sampler, "currently_above_threshold", None) is True
-    assert journal.status().get("samplingAboveThreshold") is True
+    assert sampler.currently_above_threshold is True
     assert sampler.active is True
     assert sampler.unsampled > 0
     assert lock.taken == locks_after_burst
 
     clock.advance(1_500 * MS)  # idle past the rolling second: zero new requests arrive
-    assert getattr(sampler, "currently_above_threshold", None) is False
-    assert journal.status().get("samplingAboveThreshold") is False
+    assert sampler.currently_above_threshold is False
     assert sampler.active is True  # ever-active since startup remains true
     assert sampler.unsampled > 0
     assert lock.taken == locks_after_burst
@@ -369,6 +364,5 @@ def test_currently_above_threshold_falls_back_to_false_after_load_subsides_even_
     for i in range(5):
         clock.advance(10 * MS)
         sampler.sample("GET", f"/owners/{i}")
-    assert getattr(sampler, "currently_above_threshold", None) is False
-    assert journal.status().get("samplingAboveThreshold") is False
+    assert sampler.currently_above_threshold is False
     assert lock.taken == locks_after_burst
