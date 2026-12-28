@@ -213,6 +213,17 @@ def test_a_write_in_any_execution_keeps_the_route_out_without_calling_it_uncount
     assert run.check()["reason"] is None
 
 
+@pytest.mark.parametrize("session", [{"wrote": True}, {"dirty": 1}], ids=["wrote", "changed-an-entity"])
+def test_a_session_that_counted_a_write_keeps_the_route_out_whatever_its_statements_show(session: Row) -> None:
+    run = Run()
+    for _ in range(3):
+        run.request("GET", _tx(False), _select(120), orm_event=_orm(1))
+    run.request("GET", _tx(False), _select(120), orm_event=_orm(1, **session))
+
+    assert run.observations() == []
+    assert run.check()["reason"] is None
+
+
 # ported: ReadOnlyCandidateTransactionTests.anEntityTheTransactionChangedKeepsTheBoundaryOut
 def test_an_entity_the_transaction_changed_keeps_the_route_out() -> None:
     run = Run()
