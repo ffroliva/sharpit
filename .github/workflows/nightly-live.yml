@@ -127,8 +127,12 @@ jobs:
       - name: Wait until the server is healthy
         shell: bash
         run: |
-          timeout 300 bash -c 'until [ "$(docker inspect --format "{{.State.Health.Status}}" oracledb)" = healthy ]; do sleep 2; done' \
-            || { docker logs --tail 50 oracledb; exit 1; }
+          for _ in $(seq 150); do
+            if [ "$(docker inspect --format '{{.State.Health.Status}}' oracledb)" = healthy ]; then exit 0; fi
+            sleep 2
+          done
+          docker logs --tail 50 oracledb
+          exit 1
       - name: Oracle panel
         run: >-
           uv run --no-sync pytest tests/live/test_a_server_answers.py tests/live/test_oracledb_panel.py --live -n 0
