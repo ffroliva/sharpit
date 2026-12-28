@@ -63,6 +63,8 @@ def skip_number(sql: str, index: int, name_part: bool = False, fail_unicode: boo
 
 
 def _unicode_number_cut(sql: str, runs: Sequence[tuple[int, int]]) -> int:
+    if sql.isascii():  # the walk below stops at a non-ASCII digit alone
+        return -1
     quoted = tuple((start, end) for start, end in runs if sql[start : start + 1] in "'\"`$")
     quoted_index = 0
     for index, char in enumerate(sql):
