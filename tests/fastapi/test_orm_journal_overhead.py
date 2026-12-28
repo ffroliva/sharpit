@@ -10,13 +10,19 @@ these differences: a busy stretch slows both rounds of a pair, where a differenc
 different stretches. A busy machine slows the session and its listeners alike, so the limit is also a share of the time
 the session takes without them: a doubled overhead breaks that share on a quiet and on a busy machine. How to read a
 failure: docs/development/overhead-budgets.md.
+
+The number of Python calls that the metering adds has a limit of its own. It is the same on every machine and on every
+supported interpreter, so it shows a slow growth long before the time does.
 """
 
 from __future__ import annotations
 
 import statistics
+import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from types import FrameType
+from typing import Any
 
 import pytest
 
@@ -38,6 +44,7 @@ pytestmark = pytest.mark.needs_sqlalchemy
 BUDGET_NS = 400_000
 SHARE = 0.17  # of the session's own time: measured 0.10 to 0.13, and 0.23 to 0.27 with the listeners' cost doubled
 ROUNDS = 600
+CALLS = 115  # Python calls added to one session: 111 on Python 3.12, 3.13 and 3.14 (SQLAlchemy 2.0.38 and 2.1.6)
 STATEMENT_ROUNDS, STATEMENTS = 45, 100
 
 
@@ -80,12 +87,7 @@ def handle() -> Iterator[SharpitHandle]:
     engine.dispose()
 
 
-def test_orm_journal_event_overhead_budget(handle: SharpitHandle):
-    ctx = handle.context
-    journal = ctx.capture.journal
-    assert journal is not None
-    engine = ctx.engines[0]  # type: ignore[attr-defined]
-
+def _one_session(ctx: Any, engine: Any) -> Callable[[], int]:
     def run() -> int:
         started = time.perf_counter_ns()
         info = RequestInfo("r", ctx.context_id, "GET", "/x", None, started, None)
@@ -102,6 +104,16 @@ def test_orm_journal_event_overhead_budget(handle: SharpitHandle):
         sqla.publish_request(ctx, info)
         return time.perf_counter_ns() - started
 
+    return run
+
+
+def test_orm_journal_event_overhead_budget(handle: SharpitHandle):
+    ctx = handle.context
+    journal = ctx.capture.journal
+    assert journal is not None
+    engine = ctx.engines[0]  # type: ignore[attr-defined]
+
+    run = _one_session(ctx, engine)
     run()  # warm the compiled statements
     (event,) = journal.records("orm")
     assert event["statements"] == 3
@@ -122,6 +134,44 @@ def test_orm_journal_event_overhead_budget(handle: SharpitHandle):
     assert len(journal.records("orm")) > 1
     budget = min(BUDGET_NS, SHARE * statistics.median(result.off))
     check_budget("orm journal event per session", PairedRounds(result.off, result.on), budget, "µs", 1000)
+
+
+def _python_calls(run: Callable[[], int]) -> int:
+    """The Python functions that one ``run`` enters: the fewest of five, since a garbage collection adds its own."""
+    calls = 0
+
+    def profile(frame: FrameType, event: str, arg: object) -> None:
+        nonlocal calls
+        calls += event == "call"
+
+    counts: list[int] = []
+    before = sys.getprofile()
+    for _ in range(5):
+        calls = 0
+        sys.setprofile(profile)
+        try:
+            run()
+        finally:
+            sys.setprofile(before)
+        counts.append(calls)
+    return min(counts)
+
+
+def test_the_python_calls_that_metering_adds_to_a_session(handle: SharpitHandle, monkeypatch: pytest.MonkeyPatch):
+    # with OpenTelemetry imported, by another test or by the application, the trace id takes a few calls of its own
+    monkeypatch.delitem(sys.modules, "opentelemetry.trace", raising=False)
+    ctx = handle.context
+    run = _one_session(ctx, ctx.engines[0])  # type: ignore[attr-defined]
+    run()  # warm the compiled statements
+    try:
+        session_events.sync(sa, wanted=False)
+        off = _python_calls(run)
+        session_events.sync(sa, wanted=True)
+        added = _python_calls(run) - off
+    finally:
+        session_events.sync(sa, wanted=True)
+    assert added > 0  # the listeners ran
+    assert added <= CALLS, f"metering one ORM session adds {added} Python calls, limit {CALLS}"
 
 
 def test_a_statement_of_a_session_stays_within_the_statement_budget(handle: SharpitHandle):
