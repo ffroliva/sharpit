@@ -244,6 +244,28 @@ def _oracle_select_only(conn: Any) -> None:
     event.listen(conn, "before_cursor_execute", check)
 
 
+def _oracle_text(cursor: Any, column: Any) -> Any:
+    """A type handler of python-oracledb: U+FFFD stands for the bytes of a text that are no character.
+
+    The server cuts texts by their bytes. The driver raises on half a character while it reads the answer, which ends
+    all rows of the statement and leaves an error behind on the cursor."""
+    if column.type_code.name not in ("DB_TYPE_VARCHAR", "DB_TYPE_CHAR"):
+        return None
+    return cursor.var(column.type_code, column.internal_size, cursor.arraysize, encoding_errors="replace")
+
+
+def _oracle_decode_in_part(conn: Any) -> None:
+    """Set ``_oracle_text`` on the cursors of this ``Connection`` object, which ends with the read. It takes the place
+    of the connection's own handler there, whose numbers no Oracle collector needs; the application's cursors keep it.
+    """
+    from sqlalchemy import event  # noqa: PLC0415 - only once the app imported it
+
+    def prepare(_conn: Any, cursor: Any, *_rest: Any) -> None:
+        cursor.outputtypehandler = _oracle_text
+
+    event.listen(conn, "before_cursor_execute", prepare)
+
+
 def _oracle_read_only[T](conn: Any, fn: Callable[[Any], T], statement_timeout: float) -> T:
     """Oracle has no query that returns "this transaction is read-only", so every condition of it is checked instead.
 
@@ -268,6 +290,7 @@ def _oracle_read_only[T](conn: Any, fn: Callable[[Any], T], statement_timeout: f
             raise ReadOnlyUnavailable(READ_ONLY_REFUSED)
         _oracle_check_account(conn)
         _oracle_select_only(conn)
+        _oracle_decode_in_part(conn)
         return fn(conn)
     finally:
         rollback()

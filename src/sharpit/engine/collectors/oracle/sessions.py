@@ -21,6 +21,7 @@ _NO_LOCKS = f"{_LOCK} is inaccessible; enqueue lock modes (TX/TM) could not be r
 _MORE_OBJECTS = f"Only {_MAX_OBJECTS} objects are looked up by their id; the names of the others are unknown."
 _BLOCKER_GONE = "A session that blocks another was not found; it may have ended or run in another container."
 _BLOCKER = ("blocking_instance", "blocking_session", "final_blocking_instance", "final_blocking_session")
+_LONGEST_TRANSACTION = 100 * 365 * 86_400  # seconds
 _LOCK_MODES = {
     "0": "NONE",
     "1": "NULL",
@@ -88,6 +89,13 @@ def _address(value: object) -> str | None:
     """An address in hexadecimal: python-oracledb returns a RAW column as bytes, and TADDR may be text."""
     text = value.hex() if isinstance(value, bytes) else str(value or "").strip()
     return text.upper() or None
+
+
+def _age(value: object) -> int | None:
+    """The age of a transaction in seconds. Where SYSDATE follows the time zone of the container, the server was
+    measured to give START_DATE the year 26: an age of 2,000 years says that it is not known."""
+    age = integer(value)
+    return age if age is not None and age < _LONGEST_TRANSACTION else None
 
 
 def _open_cursors(state: State) -> dict[str | None, str | None]:
@@ -163,7 +171,7 @@ def _session(
         "serviceName": state.exposed("oracle.session.service", row["service_name"]),
         "openCursors": cursors.get(sid),
         "transactionStatus": state.text(used["status"]) if transaction else opened,
-        "transactionAgeSeconds": integer(used.get("age_seconds")),
+        "transactionAgeSeconds": _age(used.get("age_seconds")),
         "undoBlocks": counter(used.get("used_ublk")),
         "undoRecords": counter(used.get("used_urec")),
         "blockingStatus": state.text(row["blocking_session_status"]) if blocked else None,

@@ -48,6 +48,7 @@ _MATERIALIZATION_BUDGET = (
     "Read budget exhausted while consuming results; completed rows are retained and remaining rows are unknown."
 )
 UNDECODED = "The driver could not decode a text; completed rows are retained and remaining rows are unknown."
+DECODED_IN_PART = "The driver could not decode a text in full; that value is unknown."
 CONNECTION_LOST = "The Oracle connection became unusable; remaining sections were not queried."
 
 
@@ -63,11 +64,12 @@ class Rows:
 def read(conn: Any, sql: str, binds: Mapping[str, Any], cap: int, budget: ReadBudget) -> Rows:
     """Send one fixed statement for ``cap`` rows and one more, which only shows that there are more.
 
-    The driver decodes whole rows, so a text it cannot decode ends the rows. That error holds the text and goes no
-    further than here."""
+    A text of which the driver could decode a part only (U+FFFD) is null: the masker knows a secret only whole. A type
+    of text that it still refuses to decode ends the rows; that error holds the text and goes no further than here."""
     if broken := violations(sql):
         raise ValueError(f"An Oracle statement was not sent, because it breaks these rules: {', '.join(broken)}.")
     rows: list[Row] = []
+    in_part = None
     try:
         with conn.exec_driver_sql(sql, {**binds, "cap": cap + 1}) as result:
             keys = result.keys()
@@ -75,13 +77,17 @@ def read(conn: Any, sql: str, binds: Mapping[str, Any], cap: int, budget: ReadBu
             for values in result:
                 spent = _MATERIALIZATION_BUDGET if budget.exhausted() else None
                 if len(rows) == cap:
-                    return Rows(rows, truncated=True, reason=spent)
+                    return Rows(rows, truncated=True, reason=spent or in_part)
                 if spent is not None:
                     return Rows(rows, reason=spent)
-                rows.append(dict(zip(columns, values, strict=True)))
+                row = dict(zip(columns, values, strict=True))
+                for column, value in row.items():
+                    if isinstance(value, str) and "\ufffd" in value:
+                        row[column], in_part = None, DECODED_IN_PART
+                rows.append(row)
     except UnicodeError:  # from the statement itself when the asyncio adapter fetches
         return Rows(rows, reason=UNDECODED)
-    return Rows(rows)
+    return Rows(rows, reason=in_part)
 
 
 def out_of_time(source: str) -> str:

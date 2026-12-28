@@ -74,7 +74,7 @@ def _read(conn: Any, budget: ReadBudget, sql: str, cap: int) -> queries.Rows:
     if budget.exhausted():
         raise TimeoutError(queries.out_of_time(_METADATA))
     rows = queries.read(conn, sql, {}, cap, budget)
-    if rows.reason == queries.UNDECODED:
+    if rows.reason in (queries.UNDECODED, queries.DECODED_IN_PART):
         raise IdentityError(rows.reason)
     if rows.reason:
         raise TimeoutError(queries.out_of_time(_METADATA))
