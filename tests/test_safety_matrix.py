@@ -775,7 +775,7 @@ def _get_problem(path: str, resp: httpx.Response) -> str | None:
 def test_every_get_no_side_effects(no_side_effects: SideEffectGuard, path: str, variant: str):
     state_dir = str(no_side_effects.state_dir)
     app, ran = _sweep_app(variant, state_dir, mcp_enabled="ON", stream_max_seconds=0.05)
-    no_side_effects.rebaseline()  # SQLAlchemy sets its logger level when its test engine is constructed.
+    no_side_effects.rebaseline(files=False)  # SQLAlchemy sets its logger level when its test engine is constructed
     no_side_effects.unblock_network()  # TestClient's Windows Proactor loop connects a self-pipe socketpair once
     with _client(app) as client:
         client.get("/owners")  # one host request first: the capture wiring that attaches on it is swept too
@@ -808,7 +808,7 @@ def _tool_arguments(tool: str, handle: SharpitHandle) -> dict[str, Any]:
 @pytest.mark.parametrize("tool", MCP_TOOLS)
 def test_every_mcp_tool_no_side_effects(no_side_effects: SideEffectGuard, tool: str, variant: str):
     app, ran = _sweep_app(variant, str(no_side_effects.state_dir), mcp_enabled="ON")
-    no_side_effects.rebaseline()  # SQLAlchemy sets its logger level when its test engine is constructed.
+    no_side_effects.rebaseline(files=False)  # SQLAlchemy sets its logger level when its test engine is constructed
     no_side_effects.unblock_network()
     with _client(app) as client:
         client.get("/owners")

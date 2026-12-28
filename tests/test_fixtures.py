@@ -1,3 +1,4 @@
+import gc
 import logging
 import os
 import socket
@@ -6,7 +7,9 @@ from pathlib import Path
 
 import pytest
 
+import conftest
 from conftest import FIXTURES, SideEffectGuard, golden
+from sharpit.settings import SharpitSettings
 
 
 def test_golden_shapes_load() -> None:
@@ -69,3 +72,37 @@ def test_no_side_effects_detects_level_change(
     monkeypatch.setitem(os.environ, "SHARPIT_X", "1")
     with pytest.raises(AssertionError, match="os.environ"):
         no_side_effects.verify()
+
+
+def _own_folders(factory: pytest.TempPathFactory, request: pytest.FixtureRequest) -> list[Path]:
+    return list(factory.getbasetemp().glob(f"{request.node.name[:30]}[0-9]*"))
+
+
+def test_only_a_test_that_builds_settings_gets_a_folder(
+    tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest
+) -> None:
+    """``tmp_path`` for each of the 24,000 tests took more time than most of them."""
+    assert _own_folders(tmp_path_factory, request) == []
+    settings = SharpitSettings()
+    assert _own_folders(tmp_path_factory, request) == [Path(settings.state_dir).parent]
+
+
+def test_a_new_level_baseline_keeps_the_files_of_the_first(
+    no_side_effects: SideEffectGuard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    walked: list[Path] = []
+    real = conftest._snapshot  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(conftest, "_snapshot", lambda root: walked.append(root) or real(root))
+    (no_side_effects.state_dir / "written").write_text("x", encoding="utf-8")
+    no_side_effects.rebaseline(files=False)
+    assert walked == []
+    with pytest.raises(AssertionError, match="state dir changed: .*written"):
+        no_side_effects.verify()
+    no_side_effects.rebaseline()
+
+
+def test_a_heap_walk_leaves_the_collected_tests_out(request: pytest.FixtureRequest) -> None:
+    made_here = [request]
+    found = {id(value) for value in gc.get_objects()}
+    assert id(made_here) in found
+    assert id(request.node) not in found

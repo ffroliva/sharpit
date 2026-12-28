@@ -94,3 +94,14 @@ def test_a_connection_reusing_a_freed_earlier_connections_address_is_still_count
         assert _attached_count() == 1
     finally:
         early.close()
+
+
+def test_a_nested_run_does_not_import_hypothesis(pytester: pytest.Pytester) -> None:
+    """Its plugin imports all of it for the summary of a run that drew nothing, a quarter of the child's time."""
+    pytester.makeconftest(
+        "import sys\ndef pytest_unconfigure():\n    print('imported:', 'hypothesis.configuration' in sys.modules)"
+    )
+    pytester.makepyfile("def test_x(): pass")
+    result = pytester.runpytest_subprocess("-q")
+    result.assert_outcomes(passed=1)
+    result.stdout.fnmatch_lines(["imported: False"])
