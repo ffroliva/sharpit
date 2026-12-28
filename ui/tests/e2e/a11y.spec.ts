@@ -53,11 +53,13 @@ const VIEWS: { name: string; open: (page: Page) => Promise<void>; shot?: (page: 
   { name: 'oracle', open: openOracle },
 ];
 
-for (const scheme of ['light', 'dark'] as const) {
-  test(`§10.8 axe finds no serious or critical violation in the ${scheme} theme`, async ({ page }) => {
+// A third of the views in each test: axe takes about 2 s a view, and all of them do not fit in one test's time.
+const PART = Math.ceil(VIEWS.length / 3);
+for (const scheme of ['light', 'dark'] as const) for (const part of [0, 1, 2]) {
+  test(`§10.8 axe finds no serious or critical violation in the ${scheme} theme, part ${part + 1} of 3`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
     const found: string[] = [];
-    for (const view of VIEWS) {
+    for (const view of VIEWS.slice(part * PART, (part + 1) * PART)) {
       await view.open(page);
       const { violations } = await new AxeBuilder({ page })
         .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])

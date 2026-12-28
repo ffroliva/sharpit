@@ -44,10 +44,30 @@ for (const scheme of ['light', 'dark'] as const) {
       await page.setViewportSize({ width: 390, height: 800 });
       for (const id of ['loggers', 'beans', 'http-exchanges']) {
         await openPanel(page, id);
-        const widths = await page.locator('main table thead th').evaluateAll((items) => items.map((item) => item.getBoundingClientRect().width));
+        // the route ranking is sized by its content and scrolls: the next test holds it
+        const widths = await page.locator('main table:not([aria-label="Ranked HTTP routes"]) thead th').evaluateAll((items) => items.map((item) => item.getBoundingClientRect().width));
         expect(widths.length).toBeGreaterThan(0);
         expect(widths.every((width) => width > 48), `${id}: ${widths.join(', ')}`).toBeTruthy();
       }
+    });
+
+    test('the route ranking keeps each figure on one line at 390px and scrolls inside itself', async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 800 });
+      await page.request.get(new URL('/owners', page.url()).href);
+      await openPanel(page, 'http-exchanges');
+      const table = page.getByRole('table', { name: 'Ranked HTTP routes' });
+      await expect(table.locator('tbody tr[data-route-id]').first()).toBeVisible();
+      // Avg to Share: a figure and its unit, or its percent sign
+      const lines = await table.locator('tbody tr[data-route-id] td:nth-child(n+4):nth-child(-n+9)').evaluateAll((cells) => cells.map((cell) => {
+        const text = document.createRange();
+        text.selectNodeContents(cell);
+        return `${cell.textContent}: ${new Set([...text.getClientRects()].map((r) => Math.round(r.top))).size}`;
+      }));
+      expect(lines.length).toBeGreaterThan(0);
+      expect(lines.filter((line) => !line.endsWith(': 1'))).toEqual([]);
+      const clipped = await table.locator('thead th').evaluateAll((items) => items.filter((item) => item.scrollWidth > item.clientWidth).map((item) => item.textContent));
+      expect(clipped).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     });
 
     for (const id of ['log-tail', 'security-logs']) {
@@ -146,7 +166,7 @@ for (const scheme of ['light', 'dark'] as const) {
     test('probe response heading has twice as much space above as below', async ({ page }) => {
       await page.setViewportSize({ width: 1280, height: 800 });
       await openPanel(page, 'http-probe');
-      await page.getByRole('combobox', { name: 'Path' }).fill('/owners');
+      await page.getByRole('textbox', { name: 'Path' }).fill('/owners');
       await page.getByRole('button', { name: 'Send' }).click();
       const heading = page.getByRole('region', { name: 'Response' }).locator('h2');
       await expect(heading).toHaveCSS('margin-top', '24px');

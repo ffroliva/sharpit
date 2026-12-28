@@ -1,6 +1,6 @@
 // Spec §10 acceptance checks 1-5, 7 and 9 against the real example app (6 and 8 have their own files).
 import { expect, test } from '@playwright/test';
-import { DATA_ROWS, dataRows, escapeRegex, openPanel, PANELS, REASONS, settled, TOKEN } from './support';
+import { DATA_ROWS, dataRows, escapeRegex, openPanel, PANELS, railHref, REASONS, settled, TOKEN } from './support';
 
 const BULK = 'fastapi_sample.bulk.';
 
@@ -9,7 +9,7 @@ test('§10.1 the rail comes from the registry; unavailable and read-only panels 
   const rail = page.getByRole('navigation', { name: 'Panels' });
   const links = rail.getByRole('link');
   await expect(links).toHaveText(PANELS.map((p) => p.title));
-  for (const p of PANELS) await expect(rail.getByRole('link', { name: p.title, exact: true })).toHaveAttribute('href', `#/${p.id}`);
+  for (const p of PANELS) await expect(rail.getByRole('link', { name: p.title, exact: true })).toHaveAttribute('href', railHref(p.id));
 
   // The server's own registry: the e2e server disables CLI and makes MCP Server read-only (playwright.config.ts).
   const registry = (await (await page.request.get('api/panels')).json()) as {

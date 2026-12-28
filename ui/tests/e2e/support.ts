@@ -4,22 +4,30 @@ import oracle from '../../../tests/fixtures/oracle/page_answers.json' with { typ
 /** The server's token (playwright.config.ts sets SHARPIT_AUTHENTICATION_TOKEN to it). */
 export const TOKEN = 'e2e-token';
 
-/** The example app's registry, in rail order: the groups of src/lib/nav.ts (spec 13.1). */
+/** The example app's registry, in rail order: the groups of src/lib/nav.ts (spec 13.1), then the rail's "Other". */
 export const PANELS = [
   { id: 'overview', title: 'Scorecard' }, // BootUI 2.2.0 renamed the panel; its id stays overview
   { id: 'activity', title: 'Live Activity' },
   { id: 'health', title: 'Health' },
   { id: 'threads', title: 'Threads' },
+  { id: 'startup', title: 'Startup Timeline' },
+  { id: 'scheduled', title: 'Scheduled Tasks' },
+  { id: 'metrics', title: 'Metrics' },
   { id: 'log-tail', title: 'Log Tail' },
   { id: 'exceptions', title: 'Exceptions' },
   { id: 'http-exchanges', title: 'HTTP Exchanges' },
   { id: 'http-probe', title: 'HTTP Probe' },
   { id: 'traces', title: 'Traces' }, // 0.4.0; unavailable here unless the OpenTelemetry SDK is imported
+  { id: 'security-logs', title: 'Security Logs' },
   { id: 'sql-trace', title: 'SQL Trace' }, // unavailable here: the example app does not import SQLAlchemy
   { id: 'database-connection-pools', title: 'Connection Pools' },
   { id: 'alembic', title: 'Alembic' },
   { id: 'data', title: 'Data' }, // 0.4.0
+  { id: 'transactions', title: 'Transactions' },
   { id: 'postgresql', title: 'PostgreSQL' }, // 0.4.0; unavailable without a PostgreSQL engine
+  { id: 'mysql', title: 'MySQL' },
+  { id: 'oracle', title: 'Oracle' },
+  { id: 'database-advisor', title: 'Database Advisor' },
   { id: 'sqlalchemy-statistics', title: 'SQLAlchemy Statistics' }, // 0.4.0
   { id: 'config', title: 'Configuration' },
   { id: 'mappings', title: 'Mappings' },
@@ -29,11 +37,30 @@ export const PANELS = [
   { id: 'cli', title: 'CLI' },
   { id: 'rest-api', title: 'REST API' },
   { id: 'vulnerabilities', title: 'Dependencies' },
+  { id: 'pentesting', title: 'Pentesting' },
+  { id: 'runtime-insights', title: 'Runtime Insights' },
+  { id: 'security', title: 'Security' },
+  { id: 'architecture', title: 'Architecture' },
+  { id: 'fastapi-security', title: 'FastAPI Security' },
+  { id: 'fastapi', title: 'FastAPI' },
+  { id: 'live-memory', title: 'Live Memory' },
+  { id: 'profile-diff', title: 'Profile Diff' },
+  { id: 'ai', title: 'AI Framework' },
+  { id: 'java-agent', title: 'Java Agent' },
+  { id: 'code-inventory', title: 'Code Inventory' },
+  { id: 'code-paths', title: 'Code Paths' },
+  { id: 'side-effects', title: 'Side Effects' },
+  { id: 'email', title: 'Email' },
 ] as const;
+
+/** The rail's link of a panel: Dependencies goes by BootUI's route name. */
+export const railHref = (id: string) => `#/${id === 'vulnerabilities' ? 'dependencies' : id}`;
 
 /** Open a panel by its hash route and wait until its data has rendered. */
 export async function openPanel(page: Page, id: string, q = ''): Promise<void> {
   await page.goto(`./#/${id}${q ? `?q=${encodeURIComponent(q)}` : ''}`);
+  // A change of hash keeps the document, and the panel it showed is settled too until the route has changed.
+  await expect(page.locator(`nav.rail a[href="${railHref(id)}"]`)).toHaveAttribute('aria-current', 'page');
   await settled(page);
 }
 

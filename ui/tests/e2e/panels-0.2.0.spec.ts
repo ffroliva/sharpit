@@ -173,7 +173,7 @@ test('REST API: dismiss one finding by fingerprint, reopen the drawer, restore i
 
 test('HTTP Probe returns 200 for /owners and refuses /sharpit/api/panels', async ({ page }) => {
   await openPanel(page, 'http-probe');
-  const path = page.getByRole('combobox', { name: 'Path' }); // a text input with route suggestions (datalist)
+  const path = page.getByRole('textbox', { name: 'Path' });
   await path.fill('/owners');
   await page.getByRole('button', { name: 'Send' }).click();
   await expect(page.getByRole('region', { name: 'Response' }).locator('h2 .mono')).toHaveText(/^200 /);
