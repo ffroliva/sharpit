@@ -10,13 +10,16 @@ Deviations from BootUI:
   of that, so such requests are reported, with advice that keeps the call outside a transaction.
 - Prominence uses BootUI's 3-acquisition or 5 ms bar (without promoting 2-borrow routes merely because a call site was
   placed after commit), so FastAPI's ``commit()`` then ``refresh(obj)`` pattern stays unlisted by default.
-- FastAPI has no Open-Session-In-View phase, so the ``lazy-sql-after-handler`` limitation is omitted.
+- FastAPI has no Open-Session-In-View phase, so the ``lazy-sql-after-handler`` limitation is omitted, and so is the
+  advice for a view that loads lazily. The advice for one transaction says when SQLAlchemy borrows again: a read begins
+  a transaction of its own there, where BootUI names reads outside one.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from sharpit.engine.capture import outbound
 from sharpit.engine.collectors.insights import listing
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
 from sharpit.engine.collectors.insights.orm_totals import known, left_uncounted, no_orm_sessions
@@ -37,7 +40,7 @@ TITLE = "Connections re-acquired in a session"
 MINIMUM_TIER = "REQUEST_ID"
 READS: frozenset[str] = frozenset({"orm"})
 OPTIONAL_READS: frozenset[str] = frozenset({"sql", "transaction"})
-READS_WHEN_DROPPED: frozenset[str] = frozenset({"ai", "rest-client"})  # BootUI ``optionalReads(snapshot)``
+READS_WHEN_DROPPED: frozenset[str] = frozenset({"ai", outbound.SOURCE})  # BootUI ``optionalReads(snapshot)``
 IMPLEMENTED = True
 
 MIN_ACQUISITIONS = 2
@@ -140,17 +143,27 @@ def _worst_session(request: Request, events: _Events) -> tuple[_Reacquired, str 
     return None if best is None else (best, best_thread)
 
 
-def _lead_check(any_external_call: bool) -> str:
-    """BootUI's third check, for a run whose outbound calls are all recorded, is not made: this kind reads the ``ai``
-    events only, not the ``rest-client`` ones."""
+def _outbound_complete(snapshot: Snapshot) -> bool:
+    """``outboundComplete``: every outbound call was recorded, so a request without one made none."""
+    if not snapshot.available(outbound.SOURCE) or snapshot.dropped(outbound.SOURCE):
+        return False
+    return not snapshot.journaled("ai") or (snapshot.available("ai") and snapshot.dropped("ai") == 0)
+
+
+def _lead_check(any_external_call: bool, outbound_complete: bool) -> str:
     if any_external_call:
         return (
             "Group adjacent database work before or after outbound HTTP or AI calls; do not wrap external calls "
             "in a single transaction, which holds a database connection across network I/O."
         )
+    if not outbound_complete:
+        return (
+            "Group reads in one transaction (or fetch what the handler needs upfront) only after verifying no "
+            "outbound HTTP or AI call runs between the borrows."
+        )
     return (
-        "Group reads in one transaction (or fetch what the handler needs upfront) only after verifying no "
-        "outbound HTTP or AI call runs between the borrows."
+        "Run the reads in one transaction (or fetch what the response needs in the handler); a read after `commit()` "
+        "or `rollback()` begins another transaction and borrows a connection again."
     )
 
 
@@ -211,7 +224,7 @@ def _finding(
     reacquired: list[_Reacquired],
     measured: int,
     placeable: bool,
-    any_external_call: bool,
+    lead_check: str,
     route_incomplete: int,
 ) -> Finding:
     reacquired.sort(key=lambda r: (-r.acquisitions, -(r.acquisition_nanos or -1)))
@@ -241,7 +254,7 @@ def _finding(
         ),
         eligible=measured,
         affected=len(reacquired),
-        what_to_check=[_lead_check(any_external_call), REFRESH_CHECK],
+        what_to_check=[lead_check, REFRESH_CHECK],
         exemplar_request_ids=[r.request_id for r in reacquired[:3]],
         columns=columns,
         rows=_rows(reacquired, sites),
@@ -253,8 +266,7 @@ def _finding(
 def _evaluate_route(
     snapshot: Snapshot, route: str, requests: list[Request], placeable: bool
 ) -> tuple[Finding | None, int, int]:
-    orm, ai = events_by_request(snapshot, "orm"), events_by_request(snapshot, "ai")
-    sql = events_by_request(snapshot, "sql")
+    orm, sql, ai, rest = (events_by_request(snapshot, source) for source in ("orm", "sql", "ai", outbound.SOURCE))
     reacquired: list[_Reacquired] = []
     measured = incomplete = 0
     any_external_call = False
@@ -269,17 +281,19 @@ def _evaluate_route(
         worst, thread = found
         if worst.acquisitions < MIN_ACQUISITIONS:
             continue
-        external_call = request_id in ai
+        external_call = request_id in rest or request_id in ai
         # two borrows known to be cheap are the deliberate read, call, write that holds no connection during the call
         if external_call and worst.acquisitions == MIN_ACQUISITIONS and worst.is_cheap:
             continue
         if placeable:
             windows = snapshot.transaction_windows.get(request_id, NO_TRANSACTIONS)
             _place_call_sites(windows, sql.get(request_id, []), thread, worst)
-        any_external_call = any_external_call or external_call
+        any_external_call |= external_call
         reacquired.append(worst)
-    finding = _finding(route, reacquired, measured, placeable, any_external_call, incomplete) if reacquired else None
-    return finding, measured, incomplete
+    if not reacquired:
+        return None, measured, incomplete
+    lead_check = _lead_check(any_external_call, _outbound_complete(snapshot))
+    return _finding(route, reacquired, measured, placeable, lead_check, incomplete), measured, incomplete
 
 
 def evaluate(snapshot: Snapshot) -> Evaluation:
