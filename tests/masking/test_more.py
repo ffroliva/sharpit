@@ -88,7 +88,7 @@ ORDINARY = (
     "task-proj-nightly-cleanup-1",
     "task-proj-nightly-cleanup-20261228T101500Z",
     "task-proj-3f2b8c1e7d4a4c559b1e0a6f5d2c9e11",
-    "task_test_PaymentServiceV2Integration",
+    "task_" + "test_PaymentServiceV2Integration",
     "temperature_highs_by_region_celsius",
     "temperature_highs_by_region_2024_v2",
     "outweighs_the_heaviest_of_them_all",
