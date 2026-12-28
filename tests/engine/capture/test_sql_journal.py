@@ -15,6 +15,7 @@ from fastapi import FastAPI  # noqa: E402
 from sharpit import install  # noqa: E402
 from sharpit.engine import sqla  # noqa: E402
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo, internal  # noqa: E402
+from sharpit.engine.sqltext import effect as effect_module  # noqa: E402
 
 pytestmark = pytest.mark.needs_sqlalchemy
 
@@ -228,6 +229,22 @@ def test_the_answer_comes_from_the_statement_as_sent_and_not_from_the_text_the_e
     lock, read = (_deliver(handle, sql, "mysql") for sql in ("select a from t /*! FOR UPDATE */", "select a from t"))
     assert lock["sql"] == read["sql"]
     assert [lock.get("sqlEffect"), read.get("sqlEffect")] == ["unknown", "read"]
+
+
+def test_statements_that_differ_only_in_their_numbers_are_judged_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A statement with its values in the text is new each time, and only the reading of its words takes long."""
+    judged: list[str] = []
+    tokenize = effect_module._tokenize
+
+    def counted(sql: str, rules: Any) -> Any:
+        judged.append(sql)
+        return tokenize(sql, rules)
+
+    monkeypatch.setattr(effect_module, "_tokenize", counted)
+    handle, _ = _install()
+    texts = [f"select a from t{n} where b = {n} limit 10 offset {n}" for n in (1, 20, 300)]
+    assert [_deliver(handle, text, "sqlite").get("sqlEffect") for text in texts] == ["read"] * 3
+    assert len(judged) == 1
 
 
 def test_a_paused_panel_and_every_exposure_keep_the_answer() -> None:
