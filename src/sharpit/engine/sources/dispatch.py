@@ -274,12 +274,12 @@ def _trace_text(
     )
 
 
-def _call_site_for(targets: list[SharpitContext], source: str) -> str | None:
+def _captures_call_site(targets: list[SharpitContext], source: str) -> bool:
     for ctx in targets:
         recorder = ctx.capture.sql_trace
         if recorder is not None and recorder.capture_call_site and _records(ctx, source):
-            return call_site(None)
-    return None
+            return True
+    return False
 
 
 def _check_sql_sinks(
@@ -303,11 +303,13 @@ def _kept(ctx: SharpitContext, event: SqlEvent, info: RequestInfo) -> bool:
     return False
 
 
-def _record(event: SqlEvent, targets: list[SharpitContext]) -> None:
+def _record(  # NOSONAR - per-statement hot path; splitting shifts call_site's fixed frame depth or adds a call
+    event: SqlEvent, targets: list[SharpitContext]
+) -> None:
     info = REQUEST.get()
     if info is not None and not info.sampled:  # inline: a statement of a sampled request takes no extra call
         targets = [ctx for ctx in targets if _kept(ctx, event, info)]
-    site = _call_site_for(targets, event.source)
+    site = call_site(None) if _captures_call_site(targets, event.source) else None
     thread = threading.current_thread().name
     for ctx in targets:
         recorder = ctx.capture.sql_trace
