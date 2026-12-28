@@ -1080,3 +1080,50 @@ def test_a_session_that_outlives_the_one_it_shared_the_connection_with_has_the_l
             shared.execute(sa.text("select 1"))
         shared.close()
     assert [event["statements"] for event in _records(handle) if event["requestId"] == "alone"] == [1]
+
+
+def test_a_flush_that_an_unknown_function_of_sqlalchemys_session_module_calls_has_an_unknown_origin():
+    handle = _install()
+    renamed: dict[str, Any] = {"__name__": "sqlalchemy.orm.session"}
+    exec("def _flush_before_query(session):\n    session.flush()\n", renamed)
+    with _request(handle), orm.Session(handle.engine) as session:
+        session.add(Item(name="a"))
+        renamed["_flush_before_query"](session)
+        session.add(Item(name="b"))
+        session.begin_nested()  # flushes from the same module, and is the application's own call
+    event = _only(handle)
+    assert (event["unknownFlushes"], event["flushes"]) == (1, 1)
+
+
+def test_a_transaction_whose_connections_have_another_layout_counts_as_missed():
+    class Transaction:
+        _connections = {"engine": None}
+
+    class Session:
+        def get_transaction(self) -> object:
+            return Transaction()
+
+    session = Session()
+    with contextlib.suppress(TypeError):  # the listener reports it
+        session_events._state(session)
+    assert session_events._state(session).missed is True
+
+
+def test_a_session_that_joins_while_the_request_is_published_loses_no_other():
+    handle = _install()
+    info = _info(handle)
+
+    class Joined(SessionMeter):
+        __slots__ = ()
+
+        def event(self) -> dict[str, object] | None:
+            sessions[session_events.SessionState(handle)] = SessionMeter("r1")  # as a thread that is still at work
+            return super().event()
+
+    sessions = info.orm_sessions
+    for _ in range(2):
+        meter = sessions[session_events.SessionState(handle)] = Joined("r1")
+        meter.statement(1, False)
+    with contextlib.suppress(RuntimeError):  # the end of a request reports it
+        _end(handle, info)
+    assert len(_records(handle)) == 2

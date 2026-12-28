@@ -52,6 +52,7 @@ MAX_SESSIONS = 100  # meters one request keeps: far more than a request opens, a
 MAX_FRAMES = 14
 _SESSION_MODULE = "sqlalchemy.orm.session"
 _KINDS = {"_autoflush": FlushKind.AUTO, "_prepare_impl": FlushKind.COMMIT}
+_BEGIN_NESTED = "_take_snapshot"  # it flushes for ``begin_nested()``, which the application calls
 _gaps = 0  # how often the listeners were removed: a meter that spans a gap missed events
 _attached_ns = 0  # when the listeners were last attached: a request that began before may have done work unseen
 
@@ -79,10 +80,10 @@ def _state(session: Any, begun: Any = None) -> SessionState:
     state = _states.get(session)
     if state is None or state.gaps != _gaps:
         state = _states[session] = SessionState(session)
+        state.missed = True  # also when the lines below raise
         root = session.get_transaction()
-        if root is not None:
-            taken = getattr(root, "_connections", None)  # no public name says it; without it, nothing is claimed
-            state.missed = taken is None or any(entry[0] is not begun for entry in taken.values())
+        taken = {} if root is None else getattr(root, "_connections", None)  # no public name says it
+        state.missed = taken is None or any(entry[0] is not begun for entry in taken.values())
     return state
 
 
@@ -138,11 +139,14 @@ def _flush_kind(frame: FrameType | None) -> FlushKind:
         if frame is None:  # an async session's flush runs in a greenlet: its stack ends here
             return FlushKind.EXPLICIT if flushing else kind
         name = frame.f_code.co_name
-        if name in _KINDS and frame.f_globals.get("__name__") == _SESSION_MODULE:
+        sqlalchemys = frame.f_globals.get("__name__") == _SESSION_MODULE
+        if name in _KINDS and sqlalchemys:
             return _KINDS[name] if kind is FlushKind.UNKNOWN else FlushKind.UNKNOWN
         if name == "flush":  # ``Session.flush``, and a subclass's or a ``scoped_session``'s around it
             flushing = True
         elif flushing:
+            if sqlalchemys and kind is FlushKind.UNKNOWN and name != _BEGIN_NESTED:
+                return kind  # SQLAlchemy calls ``flush`` from a function that is not known here
             kind = FlushKind.EXPLICIT  # unless SQLAlchemy's own call is behind it
         frame = frame.f_back
     return kind
@@ -278,7 +282,7 @@ def publish_request(ctx: SharpitContext, info: RequestInfo) -> None:
     if journal is None or not journal.accepts(SOURCE) or not dispatch.routes_context(ctx):
         return
     if "sqlalchemy" not in ctx.capture.suspended_sources:
-        for state, meter in sessions.items():
+        for state, meter in list(sessions.items()):  # a thread the request left behind may still add one
             _publish(state, meter, [journal])
 
 
