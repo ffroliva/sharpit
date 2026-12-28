@@ -39,7 +39,7 @@ from sharpit import install
 from sharpit.engine.capture import outbound
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo
 from sharpit.engine.capture.outbound import OutboundRecorder
-from sharpit.engine.capture.outbound_target import method_of, target_of
+from sharpit.engine.capture.outbound_target import MAX_URL, method_of, target_of
 from sharpit.engine.collectors.vulns.deadline import ScanDeadline
 from sharpit.engine.collectors.vulns.epss import EpssClient
 from sharpit.engine.collectors.vulns.osv import OsvClient
@@ -311,6 +311,29 @@ def test_the_address_is_kept_as_its_host_and_the_shape_of_its_path(
     url: str, target: tuple[str, str, str] | None
 ) -> None:
     assert target_of(url) == target
+
+
+@pytest.mark.parametrize(
+    ("read", "cut", "host", "path"),
+    [
+        ("", "@h.test/users", "{…}", "/{…}"),
+        (f"-{SHORT_SECRET}", "k@h.test/users", "{…}", "/{…}"),
+        (f".{SHORT_SECRET}:", "word@h.test/users", "{…}", "/{…}"),
+        ("@", "h.test/users", "{…}", "/{…}"),
+        ("@h.te", "st/users", "{…}", "/{…}"),
+        ("@h.test:80", "80/users", "{…}", "/{…}"),
+        ("@h.test/", "users", "h.test", "/{…}"),
+        ("@h.test/users", SHORT_SECRET, "h.test", "/{…}"),
+        ("@h.test/orders/users", f"{SHORT_SECRET}/x", "h.test", "/orders/{…}"),
+        ("@h.test/users?q=x", SHORT_SECRET, "h.test", "/users"),
+        ("@h.test/users#x", SHORT_SECRET, "h.test", "/users"),
+        ("@h.test/users", "", "h.test", "/users"),
+    ],
+)
+def test_nothing_of_a_part_that_was_cut_is_shown(read: str, cut: str, host: str, path: str) -> None:
+    # the user information fills the address up to the limit, which falls between ``read`` and ``cut``
+    url = "https://" + ("ab-" * MAX_URL)[: MAX_URL - len("https://") - len(read)] + read + cut
+    assert target_of(url) == ("https", host, path)
 
 
 @pytest.mark.parametrize(("method", "shown"), [("get", "GET"), ("PURGE" + SHORT_SECRET, "{…}"), (None, "{…}")])

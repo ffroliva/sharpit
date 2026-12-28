@@ -150,7 +150,14 @@ def is_other_protocol(url: str) -> bool:
 def target_of(url: str) -> Target | None:
     """What is kept of ``url``; ``None`` when it does not name the host of an HTTP call."""
     parts = urlsplit(url[:MAX_URL])
-    if parts.scheme not in _SCHEMES or not parts.hostname:
+    if parts.scheme not in _SCHEMES:
+        return None
+    path = parts.path
+    if len(url) > MAX_URL and not (parts.query or parts.fragment):  # cut in the host or the path: that part is hidden
+        if not path:  # the text before the cut can be a user name or a password
+            return Target(parts.scheme, HIDDEN, f"/{HIDDEN}")
+        path = f"{path.rpartition('/')[0]}/{HIDDEN}"
+    if not parts.hostname:
         return None
     port = "" if parts.port is None else f":{parts.port}"
-    return Target(parts.scheme, _host(parts.hostname) + port, path_shape(parts.path))
+    return Target(parts.scheme, _host(parts.hostname) + port, path_shape(path))
