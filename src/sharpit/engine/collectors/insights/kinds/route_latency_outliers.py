@@ -16,6 +16,7 @@ from sharpit.engine.sqltext import MASK
 KIND = "route-latency-outliers"
 TITLE = "Slow route outliers vs. baseline"
 MINIMUM_TIER = "REQUEST_ID"
+UNKNOWN = "unknown"  # a cell whose value was not measured
 READS: frozenset[str] = frozenset({"http"})
 OPTIONAL_READS: frozenset[str] = frozenset({"sql", "connection", "cache", "rest-client", "orm"})
 IMPLEMENTED = True
@@ -64,10 +65,13 @@ class _Metrics:
     orm: bool = False
     orm_flushes: int = 0
     orm_auto_flushes: int = 0
+    orm_unknown_flushes: int = 0
+    orm_incomplete: bool = False  # a session does not know its statements or its flush time
     orm_flush_nanos: int = 0
     orm_statement_nanos: int = 0
     orm_entities_measured: bool = False
     orm_entities_unmeasured: bool = False
+    orm_entities_bound: bool = False  # the peak is at least orm_max_entities
     orm_max_entities: int = 0
 
     @classmethod
@@ -135,14 +139,16 @@ def _add_orm(result: _Metrics, event: dict[str, object]) -> None:
     result.orm = True
     result.orm_flushes += _integer(event.get("flushes"))
     result.orm_auto_flushes += _integer(event.get("partialFlushes"))
-    result.orm_flush_nanos += max(0, _integer(event.get("flushNanos"))) + max(
-        0, _integer(event.get("partialFlushNanos"))
-    )
+    result.orm_unknown_flushes += _integer(event.get("unknownFlushes"))
+    result.orm_incomplete |= event.get("statementsIncomplete") is True
+    for nanos in ("flushNanos", "partialFlushNanos", "unknownFlushNanos"):
+        result.orm_flush_nanos += max(0, _integer(event.get(nanos)))
     result.orm_statement_nanos += max(0, _integer(event.get("statementNanos")))
     entities = _integer(event.get("entitiesInContext"), -1)
     if entities >= 0:
         result.orm_entities_measured = True
         result.orm_max_entities = max(result.orm_max_entities, entities)
+        result.orm_entities_bound |= event.get("entitiesLowerBound") is True
     else:
         result.orm_entities_unmeasured = True
 
@@ -261,6 +267,7 @@ def _compare(
     mostly_unattributed = (
         bool(highlights)
         and not unmeasured_sql
+        and not (target.orm_incomplete or base.orm_incomplete)  # part of the gap may be theirs
         and total_delta > 0
         and unattributed >= MIN_UNATTRIBUTED_GAP_NANOS
         and explained * 2 < total_delta
@@ -348,12 +355,14 @@ def _orm_diff(target: _Metrics, base: _Metrics, snapshot: Snapshot) -> tuple[lis
     highlights: list[str] = []
     rows: list[list[str]] = []
     flushes, auto = target.orm_flushes - base.orm_flushes, target.orm_auto_flushes - base.orm_auto_flushes
-    if flushes or auto:
+    if not (_flushes_known(target) and _flushes_known(base)):
+        rows.append(["ORM (flushes / auto-flushes)", _flush_counts(target), _flush_counts(base), UNKNOWN])
+    elif flushes or auto:
         rows.append(
             [
                 "ORM (flushes / auto-flushes)",
-                f"{target.orm_flushes} / {target.orm_auto_flushes}",
-                f"{base.orm_flushes} / {base.orm_auto_flushes}",
+                _flush_counts(target),
+                _flush_counts(base),
                 f"{_signed(flushes)} flushes, {_signed(auto)} auto-flushes",
             ]
         )
@@ -367,6 +376,18 @@ def _orm_diff(target: _Metrics, base: _Metrics, snapshot: Snapshot) -> tuple[lis
     return highlights, rows
 
 
+def _flushes_known(metrics: _Metrics) -> bool:
+    return not (metrics.orm_incomplete or metrics.orm_unknown_flushes)
+
+
+def _flush_counts(metrics: _Metrics) -> str:
+    return f"{metrics.orm_flushes} / {metrics.orm_auto_flushes}" if _flushes_known(metrics) else UNKNOWN
+
+
+def _entity_peak(metrics: _Metrics) -> str:
+    return f"{'at least ' if metrics.orm_entities_bound else ''}{metrics.orm_max_entities}"
+
+
 def _orm_entity_diff(target: _Metrics, base: _Metrics) -> tuple[list[str], list[list[str]]]:
     highlights: list[str] = []
     rows: list[list[str]] = []
@@ -377,10 +398,16 @@ def _orm_entity_diff(target: _Metrics, base: _Metrics) -> tuple[list[str], list[
     ):
         delta = target.orm_max_entities - base.orm_max_entities
         if delta:
+            bound = target.orm_entities_bound or base.orm_entities_bound  # the difference of two bounds bounds nothing
             rows.append(
-                ["Peak entities in context", str(target.orm_max_entities), str(base.orm_max_entities), _signed(delta)]
+                [
+                    "Peak entities in context",
+                    _entity_peak(target),
+                    _entity_peak(base),
+                    UNKNOWN if bound else _signed(delta),
+                ]
             )
-            if delta > 0 and not highlights:
+            if delta > 0 and not bound:
                 highlights.append(f"+{counted(delta, 'entity', 'entities')} in context")
     return highlights, rows
 

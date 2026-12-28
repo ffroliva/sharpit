@@ -533,15 +533,19 @@ def test_orm_sessions_summed_and_flushes_on_timeline() -> None:
     profile = _profiles(journal).profile("r1")
     assert profile["orm"] == {
         "sessions": 2,
+        "statementsIncomplete": False,
         "statements": 6,
         "statementMicros": 4_500,
         "connectionAcquisitions": 2,
         "flushes": 1,
         "autoFlushes": 2,
+        "unknownFlushes": 0,
         "flushMicros": 300,
         "autoFlushMicros": 600,
+        "unknownFlushMicros": 0,
         "dirtyEntities": 2,
         "entitiesInContext": 40,
+        "entitiesLowerBound": False,
         "l2Hits": 1,
         "l2Misses": 2,
         "l2Puts": 3,
@@ -1270,3 +1274,43 @@ def test_a_transaction_with_no_end_is_touched_as_outcome_unknown_not_committed()
     base = {"source": "transaction", "method": "OrderService.place", "begun": True, "rolledBack": False}
     touched = touched_resources([(0, {**base, "durationNanos": -1}), (1, {**base, "method": "Ledger.post"})])
     assert touched["transactions"] == ["OrderService.place (outcome unknown)", "Ledger.post (committed)"]
+
+
+def _orm_profile(*events: dict[str, Any]) -> dict[str, Any]:
+    journal = _journal()
+    for event in events:
+        journal.offer(_child("r1", "orm", 1_002, 1_000_000, **event))
+    journal.offer(_http("r1", 1_000, 40_000_000))
+    return _profiles(journal).profile("r1")
+
+
+def test_the_orm_block_says_that_the_context_size_is_a_lower_bound() -> None:
+    block = _orm_profile({"entitiesInContext": 4, "entitiesLowerBound": True}, {"entitiesInContext": None})["orm"]
+    assert block["entitiesInContext"] == 4
+    assert block.get("entitiesLowerBound") is True
+
+
+def test_the_orm_block_gives_null_for_what_no_session_measured() -> None:
+    block = _orm_profile({"statements": 1, "entitiesInContext": None, "entitiesLowerBound": True})["orm"]
+    assert block["entitiesInContext"] is None
+    assert [block["l2Hits"], block["l2Misses"], block["l2Puts"]] == [None, None, None]
+
+
+def test_the_orm_block_does_not_sum_the_statements_of_an_incomplete_session() -> None:
+    unknown: dict[str, Any] = {"statements": None, "statementNanos": None, "flushNanos": None, "partialFlushes": None}
+    block = _orm_profile({"statements": 3, "flushes": 1}, {**unknown, "statementsIncomplete": True, "flushes": 1})[
+        "orm"
+    ]
+    assert block.get("statementsIncomplete") is True
+    assert [block[key] for key in ("statements", "statementMicros", "flushMicros", "autoFlushes")] == [None] * 4
+    assert block["flushes"] == 2
+
+
+def test_the_orm_block_and_the_timeline_name_flushes_of_unknown_origin() -> None:
+    flush = {"offsetNanos": 0, "durationNanos": None, "auto": None, "entities": 1}
+    profile = _orm_profile({"unknownFlushes": 1, "unknownFlushNanos": 2_000, "flushTimeline": [flush]})
+    assert profile["orm"].get("unknownFlushes") == 1
+    assert profile["orm"]["unknownFlushMicros"] == 2
+    (item,) = [item for item in profile["timeline"] if item["source"] == "orm" and "lush" in item["label"]]
+    assert item["label"] == "Flush of unknown origin"
+    assert item["durationMicros"] is None
