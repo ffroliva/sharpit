@@ -362,6 +362,58 @@ def test_a_read_is_discarded_when_the_exposure_changes_meanwhile(clock: Any) -> 
     assert after["changes"] == []
 
 
+def test_switching_exposure_back_after_invalidation_keeps_cache_and_baselines_dropped(
+    clock: Any, tmp_state_dir: Any
+) -> None:
+    from tests.conftest import SideEffectGuard  # noqa: PLC0415
+
+    server = _server()
+    ctx, _engine = _one(server)
+    original = ctx.settings, ctx.masker
+    assert _read(ctx)["status"] == "READ"
+
+    guard = SideEffectGuard(tmp_state_dir)
+    guard.block_network()
+    try:
+        _expose(ctx, Exposure.METADATA_ONLY)
+        invalidated = oracle_report(ctx)
+        ctx.settings, ctx.masker = original
+        returned = oracle_report(ctx)
+        guard.verify()
+    finally:
+        guard.unblock_network()
+        guard.restore_runtime_state()
+
+    assert (invalidated["status"], invalidated["message"]) == ("NOT_READ", service.POLICY_CHANGED)
+    assert (returned["status"], returned["message"]) == ("NOT_READ", service.POLICY_CHANGED)
+    assert returned["dataSources"] == []
+    assert server.log.count(double.SET) == 1
+
+    clock.ms = 20_000
+    assert _read(ctx)["dataSources"][0]["changes"] == []
+
+
+def test_a_read_is_discarded_when_exposure_changes_and_returns_meanwhile(clock: Any) -> None:
+    server = _server()
+    ctx, _engine = _one(server)
+    original = ctx.settings, ctx.masker
+    assert _read(ctx)["status"] == "READ"
+
+    def bounce() -> None:
+        _expose(ctx, Exposure.METADATA_ONLY)
+        oracle_report(ctx)
+        ctx.settings, ctx.masker = original
+
+    clock.ms = 20_000
+    server.slow = bounce
+    discarded = _read(ctx)
+    server.slow = lambda: None
+    clock.ms = 30_000
+    assert (discarded["status"], discarded["message"]) == ("NOT_READ", service.DISCARDED)
+    assert oracle_report(ctx) == discarded
+    assert _read(ctx)["dataSources"][0]["changes"] == []
+
+
 def test_an_engine_that_is_gone_loses_its_counters(clock: Any) -> None:
     ctx, _engine = _one(_server())
     registry = ctx.capture.engine_registry

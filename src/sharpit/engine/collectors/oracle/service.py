@@ -8,6 +8,7 @@ the last read live in memory only.
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from concurrent.futures import Executor
 from dataclasses import dataclass, field
@@ -57,8 +58,19 @@ type _Policy = tuple[Exposure, Masker]
 
 @dataclass
 class OracleState:
-    last: tuple[_Policy, InsightReport] | None = None  # one assignment publishes both
+    policy: _Policy | None = None
+    report: InsightReport | None = None
+    generation: int = 0
     comparisons: Comparisons = field(default_factory=Comparisons)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def invalidate(self, current: _Policy) -> None:
+        if self.policy is not None and self.policy != current:
+            self.policy = current
+            self.generation += 1
+            if self.report is not None:
+                self.report = insight_report("NOT_READ", POLICY_CHANGED)
+            self.comparisons = Comparisons()
 
 
 def _policy(ctx: SharpitContext) -> _Policy:
@@ -66,14 +78,16 @@ def _policy(ctx: SharpitContext) -> _Policy:
 
 
 def oracle_report(ctx: SharpitContext) -> InsightReport:
-    """The last read, or a ``NOT_READ`` report: looks for no engine, never connects and changes nothing."""
+    """The last read, or a ``NOT_READ`` report: looks for no engine and never connects; drops the cache if the policy
+    changed."""
     if (reason := sqla.unavailable_reason()) is not None:
         return insight_report("DISABLED", reason)
     state = ctx.peek("oracle")
-    if not isinstance(state, OracleState) or state.last is None:
+    if not isinstance(state, OracleState):
         return insight_report("NOT_READ", NOT_READ)
-    policy, report = state.last
-    return report if policy == _policy(ctx) else insight_report("NOT_READ", POLICY_CHANGED)
+    with state.lock:
+        state.invalidate(_policy(ctx))
+        return state.report if state.report is not None else insight_report("NOT_READ", NOT_READ)
 
 
 async def read_oracle(ctx: SharpitContext) -> InsightReport:
@@ -87,15 +101,22 @@ async def read_oracle(ctx: SharpitContext) -> InsightReport:
     flight = Flight(release)
     try:
         state = ctx.lazy("oracle", OracleState)
-        policy = _policy(ctx)
-        if state.last is not None and state.last[0] != policy:
-            state.comparisons = Comparisons()
-        report = await _read(ctx, policy, state.comparisons, flight)
-        if (current := _policy(ctx)) != policy:
-            state.comparisons = Comparisons()
-            report = insight_report("NOT_READ", DISCARDED)
-        state.last = current, report
-        return report
+        with state.lock:
+            policy = _policy(ctx)
+            state.invalidate(policy)
+            if state.policy is None:
+                state.policy = policy
+            generation = state.generation
+            comparisons = state.comparisons
+        report = await _read(ctx, policy, comparisons, flight)
+        with state.lock:
+            current = _policy(ctx)
+            state.invalidate(current)
+            if current != policy or state.generation != generation:
+                state.comparisons = Comparisons()
+                report = insight_report("NOT_READ", DISCARDED)
+            state.report = report
+            return report
     finally:
         flight.done()
 
