@@ -12,6 +12,7 @@ import pytest
 
 from sharpit import __version__
 from sharpit.engine.advisors.findings import assessed_in_part
+from sharpit.engine.masking import more
 from sharpit.engine.outgoing import outgoing
 from sharpit.engine.sources import sqlite
 from sharpit.engine.testsession import baseline as baseline_io
@@ -71,7 +72,7 @@ def write_report(state: Any, session: Any, exitstatus: int) -> None:
         if refusal and exitstatus == 0:
             raise secret_output.usage_error(refusal, state.options.canaries)
         if refusal:  # said here, as pytest prints no summary after an internal error, and its status is kept
-            sys.stderr.write(f"ERROR: {secret_output.shown(state, refusal)}\n")
+            sys.stderr.write(f"ERROR: {more(secret_output.shown(state, refusal))}\n")
         elif not _write_baseline(state, data, tests):  # last, so that no other failed write follows a replaced baseline
             _write_sarif(state, data, sink.masker)
             write_report_files(state, data)

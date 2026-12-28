@@ -295,7 +295,11 @@ EXITS = {
     "engine/testsession/sarif.py:write_sarif",
     "fastapi/http.py:__call__",
     "fastapi/routes/email.py:download",
+    "pytest_plugin/report_io.py:write_report",
     "pytest_plugin/report_io.py:write_report_files",
+    "pytest_plugin/secret_output.py:usage_error",
+    "pytest_plugin/session.py:_apply_gate_failures",
+    "pytest_plugin/session.py:pytest_sessionfinish",
     "pytest_plugin/terminal.py:write_line",
     "pytest_plugin/terminal.py:write_sep",
 }
