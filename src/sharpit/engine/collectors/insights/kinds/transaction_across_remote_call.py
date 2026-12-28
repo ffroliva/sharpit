@@ -18,6 +18,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 
+from sharpit.engine.capture import outbound
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
 from sharpit.engine.collectors.insights.remote_calls import ai_label, completed_span, rest_label
 from sharpit.engine.collectors.insights.requests import (
@@ -337,7 +338,11 @@ def _finding(snapshot: Snapshot, route: str, name: str, method: _Method, eligibl
         exemplar_request_ids=list(method.requests)[:3],
         columns=COLUMNS,
         rows=[_row(call) for call in method.calls],
-        limitations=[*limitations, PLACED_BY_TIME],
+        limitations=[
+            *limitations,
+            PLACED_BY_TIME,
+            *([outbound.LIMITATION] if snapshot.available("rest-client") else []),
+        ],
     )
 
 

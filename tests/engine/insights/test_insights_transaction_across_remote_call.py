@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from sharpit.engine.capture import outbound
 from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import http_event
 from sharpit.engine.capture.journal import RuntimeJournal
@@ -442,3 +443,11 @@ def test_a_transaction_with_one_call_gives_no_time_of_its_calls_together() -> No
     sentence = run.only()["sentence"]
     assert "kept its transaction open" in sentence
     assert "Together" not in sentence
+
+
+@pytest.mark.parametrize(("sources", "said"), [(None, True), (("http", "transaction", "ai"), False)])
+def test_what_the_time_of_an_http_call_covers_is_said_where_such_calls_are_recorded(sources: Any, said: bool) -> None:
+    run = Run(sources)
+    for _ in range(3):
+        run.request("POST /api/generate", transaction(GENERATE, 0, 150), ai(130, 100))
+    assert (outbound.LIMITATION in run.only()["limitations"]) is said
