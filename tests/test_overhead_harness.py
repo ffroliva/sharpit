@@ -6,7 +6,6 @@ machine adds noise in a known pattern. A correct harness reports ``TRUE`` whatev
 
 from __future__ import annotations
 
-import gc
 import json
 import re
 from collections.abc import Callable
@@ -14,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from tests._shard import timing_files
 from tests.overhead import Paired, check_budget, paired
 
 OFF, TRUE, NOISE, ROUNDS = 100.0, 10.0, 50.0, 6
@@ -241,29 +241,28 @@ def test_a_module_that_times_in_a_child_process_is_skipped_while_a_coverage_trac
     assert unguarded == []
 
 
-def test_the_rounds_run_with_the_heap_the_budgets_were_set_with(request: pytest.FixtureRequest) -> None:
-    """A round that collects garbage pays for the collected tests, which every other test leaves out."""
-
-    def with_the_tests() -> float:
-        return float(any(value is request.node for value in gc.get_objects()))
-
-    assert with_the_tests() == 0
-    measured = paired(with_the_tests, with_the_tests, 1)
-    assert (measured.off, measured.on) == ([1], [1])
-    assert with_the_tests() == 0
-
-
-@pytest.mark.parametrize(("other", "freezes"), [((), 0), (("test_guard.py",), 1)], ids=["timing-files", "mixed"])
-def test_a_run_of_timing_files_alone_keeps_its_heap(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, other: tuple[str, ...], freezes: int
+@pytest.mark.parametrize("others", [(), ("tests/engine/test_guard.py",)], ids=["alone", "with-an-ordinary-file"])
+def test_a_run_that_holds_a_timing_file_keeps_its_heap(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, others: tuple[str, ...]
 ) -> None:
-    conftest = request.config.pluginmanager.get_plugin(str(Path(__file__).parent / "conftest.py"))
+    """A budget holds for the heap it was set with. The CI budget step runs ``timing_files()``, so these decide."""
+    froze = [name for name in sorted(timing_files()) if _freezes(request, monkeypatch, name, *others)]
+    assert froze == []
+
+
+def test_a_run_of_ordinary_files_leaves_the_collected_tests_out_of_its_heap(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _freezes(request, monkeypatch, "tests/engine/test_guard.py", "tests/test_ci_layout.py")
+
+
+def _freezes(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, *names: str) -> bool:
+    """Whether tests/conftest.py freezes the heap of a run that collected the files ``names``."""
+    tests = Path(__file__).parent
+    conftest = request.config.pluginmanager.get_plugin(str(tests / "conftest.py"))
     assert conftest is not None
     calls: list[str] = []
     watched = SimpleNamespace(collect=lambda: calls.append("collect"), freeze=lambda: calls.append("freeze"))
     monkeypatch.setattr(conftest, "gc", watched)
-    items = [SimpleNamespace(path=Path(name)) for name in (*_timing_modules(), *other)]
-
-    conftest.pytest_collection_finish(SimpleNamespace(items=items))
-
-    assert calls.count("freeze") == freezes
+    conftest.pytest_collection_finish(SimpleNamespace(items=[SimpleNamespace(path=tests.parent / n) for n in names]))
+    return "freeze" in calls

@@ -360,10 +360,15 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     """Leave the collected tests and their modules out of every collection and heap walk of the run.
 
     They live as long as the process, up to a million objects: each ``gc.collect()`` took 0.3 s, and so did each first
-    installation of a test, which looks for the connections that exist. A run of timing files alone keeps the heap its
-    budgets were set with: a smaller one halves the base time, and so doubles the share of the same overhead.
+    installation of a test, which looks for the connections that exist. A run that holds a timing file keeps the heap
+    its budgets were set with: a smaller one hides a cost that grows with the heap from a wall-clock budget, and halves
+    the base time of a paired one, which doubles the share of the same overhead.
     """
-    if all(item.path.name in TIMING_MODULES for item in session.items):
+    from _shard import timing_files  # not at the top: pytest_plugins below registers it for assertion rewriting
+
+    root = Path(__file__).parents[1]
+    timing = {root / name for name in timing_files()}
+    if any(item.path in timing for item in session.items):
         return
     gc.collect()
     gc.freeze()

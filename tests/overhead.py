@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import gc
 import json
 import os
 import statistics
@@ -115,20 +114,8 @@ def paired(off: Callable[[], float], on: Callable[[], float], rounds: int) -> Pa
 
     The sides alternate, so a machine that slows down for a while slows both alike, and the side that goes first
     swaps every round, so the cost of whatever runs first after a switch is not always charged to one side.
-
-    The rounds run with the whole heap of the process, as the budgets were set: conftest freezes the collected tests.
     """
     skip_under_coverage()
-    frozen = gc.get_freeze_count()
-    gc.unfreeze()
-    try:
-        return _rounds(off, on, rounds)
-    finally:
-        if frozen:
-            gc.freeze()
-
-
-def _rounds(off: Callable[[], float], on: Callable[[], float], rounds: int) -> Paired:
     off_rounds: list[float] = []
     on_rounds: list[float] = []
     for i in range(rounds):
