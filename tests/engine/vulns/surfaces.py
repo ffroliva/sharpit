@@ -16,7 +16,7 @@ CheckSurfaces = Callable[[dict[str, str], str, dict[str, str], set[str], str], N
 
 def read_surfaces(client: TestClient) -> dict[str, str]:
     texts = {"scan": client.post(f"{API}/vulnerabilities/scan").text}
-    for path in ("vulnerabilities", "config", "config/overrides", "panels", "overview"):
+    for path in ("vulnerabilities", "config", "config/overrides", "panels", "overview", "cli"):
         texts[path] = client.get(f"{API}/{path}").text
     for tool in SURFACES:
         call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": {}}}

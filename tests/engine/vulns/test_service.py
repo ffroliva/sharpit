@@ -21,8 +21,9 @@ from conftest import SideEffectGuard, golden
 from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.collectors.vulns.deadline import ScanDeadline
 from sharpit.engine.collectors.vulns.epss import EpssClient
-from sharpit.engine.collectors.vulns.inventory import Package
+from sharpit.engine.collectors.vulns.inventory import InventoryRead, Package
 from sharpit.engine.collectors.vulns.osv import ADVISORY_MAX_BYTES, OsvClient
+from sharpit.engine.collectors.vulns.provider import ScanOutcome
 from sharpit.engine.collectors.vulns.service import OPERATION, VulnerabilityService, _valid_withdrawal  # pyright: ignore[reportPrivateUsage]
 from sharpit.engine.collectors.vulns.vex import CycloneDxVexFile, VulnerabilityTriage
 from sharpit.engine.singleflight import ActionBusy, SingleFlight
@@ -104,7 +105,11 @@ class FakeOsv:
 
 
 def service(
-    osv: FakeOsv, packages: list[Package], state_dir: Path, flight: SingleFlight | None = None, **settings: Any
+    osv: FakeOsv,
+    packages: list[Package] | InventoryRead,
+    state_dir: Path,
+    flight: SingleFlight | None = None,
+    **settings: Any,
 ) -> VulnerabilityService:
     configured = SharpitSettings(**settings)
     timeout = configured.vulnerabilities_request_timeout
@@ -112,7 +117,7 @@ def service(
         configured,
         OsvClient("http://osv.test", timeout, osv.opener),
         EpssClient("http://epss.test", timeout, osv.opener),
-        lambda: list(packages),
+        lambda: packages if isinstance(packages, InventoryRead) else list(packages),
         DismissalStore(state_dir),
         flight or SingleFlight(),
     )
@@ -784,6 +789,94 @@ def test_empty_inventory(tmp_state_dir: Path):
     assert (report["scan"]["status"], report["scan"]["message"]) == (
         "SCANNED",
         "No PyPI distributions were discovered to scan.",
+    )
+    assert osv.opener.requests == []
+
+
+ONE_UNREADABLE = "1 installed distribution could not be read and is missing from this inventory."
+TWO_UNREADABLE = "2 installed distributions could not be read and are missing from this inventory."
+
+
+# ported: OsvVulnerabilityScannerTests.completedNoMatchEvidenceDoesNotClaimCompleteInventoryCoverage
+# new: the scan is PARTIAL and says how many distributions are missing, where BootUI's status stays SCANNED
+@pytest.mark.parametrize(("unreadable", "text"), [(1, ONE_UNREADABLE), (2, TWO_UNREADABLE)])
+def test_an_unreadable_distribution_makes_a_clean_scan_partial(unreadable: int, text: str, tmp_state_dir: Path):
+    report = service(FakeOsv(), InventoryRead([JINJA], unreadable), tmp_state_dir).scan()
+    assert report["scan"]["status"] == "PARTIAL"
+    assert report["scan"]["message"] == f"Scan completed against OSV.dev. {text}"
+    assert report["evidence"]["coverageComplete"] is False
+    assert report["evidence"]["limitations"] == [
+        f"Dependency inventory coverage is incomplete: {text.partition(' and ')[0]}."
+    ]
+    coverage = report["coverage"]
+    assert coverage["status"] == "INCOMPLETE"
+    assert (coverage["archivesFound"], coverage["archivesIdentified"]) == (1 + unreadable, 1)
+    assert coverage["archivesUnidentified"] == unreadable
+    assert (coverage["unidentifiedArchives"], coverage["unidentifiedArchivesTruncated"]) == ([], True)
+
+
+# the genuine case: an inventory read in full stays complete
+def test_an_inventory_read_in_full_is_a_complete_scan(tmp_state_dir: Path):
+    report = service(FakeOsv(), InventoryRead([JINJA]), tmp_state_dir).scan()
+    assert (report["scan"]["status"], report["scan"]["message"]) == ("SCANNED", "Scan completed against OSV.dev.")
+    assert (report["coverage"]["status"], report["evidence"]["limitations"]) == ("COMPLETE", [])
+
+
+# new: nobody knows how many distributions a folder holds that could not be listed, so it is named as a folder
+@pytest.mark.parametrize(
+    ("unreadable", "folders", "text"),
+    [
+        (1, 1, "1 folder of the Python path could not be read and is missing from this inventory."),
+        (2, 2, "2 folders of the Python path could not be read and are missing from this inventory."),
+        (
+            3,
+            1,
+            "2 installed distributions and 1 folder of the Python path could not be read and are missing from this "
+            "inventory.",
+        ),
+    ],
+)
+def test_a_folder_that_could_not_be_listed_makes_a_clean_scan_partial(
+    unreadable: int, folders: int, text: str, tmp_state_dir: Path
+):
+    svc = service(FakeOsv(), InventoryRead([JINJA], unreadable, folders), tmp_state_dir)
+    before, report = svc.report(), svc.scan()
+    assert before["scan"]["message"].endswith(f"known vulnerabilities. {text}")
+    assert report["scan"]["status"] == "PARTIAL"
+    assert report["scan"]["message"] == f"Scan completed against OSV.dev. {text}"
+    assert report["evidence"]["limitations"] == [
+        f"Dependency inventory coverage is incomplete: {text.partition(' and are ')[0].partition(' and is ')[0]}."
+    ]
+    assert report["coverage"]["status"] == "INCOMPLETE"
+
+
+def test_an_empty_inventory_with_an_unlisted_folder_names_the_folder(tmp_state_dir: Path):
+    scan = service(FakeOsv(), InventoryRead([], 1, 1), tmp_state_dir).scan()["scan"]
+    assert scan["status"] == "PARTIAL"
+    assert "1 folder of the Python path could not be read" in scan["message"]
+
+
+def test_the_report_before_a_scan_counts_unreadable_distributions(tmp_state_dir: Path):
+    svc = service(FakeOsv(), InventoryRead([JINJA], 2), tmp_state_dir)
+    for report in (svc.report(), svc.report()):  # the second one uses the inventory kept by the first
+        assert report["scan"]["status"] == "NOT_SCANNED"
+        assert report["scan"]["message"].endswith(f"known vulnerabilities. {TWO_UNREADABLE}")
+        assert report["coverage"]["status"] == "INCOMPLETE"
+
+
+def test_an_unreadable_distribution_leaves_a_failed_scan_an_error(tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch):
+    svc = service(FakeOsv(), InventoryRead([JINJA], 1), tmp_state_dir)
+    monkeypatch.setattr(svc.provider, "scan", lambda _request: ScanOutcome.error("Scan failed.", 0, []))
+    scan = svc.scan()["scan"]
+    assert (scan["status"], scan["message"]) == ("ERROR", f"Scan failed. {ONE_UNREADABLE}")
+
+
+def test_an_inventory_without_a_readable_distribution_is_not_a_finished_scan(tmp_state_dir: Path):
+    osv = FakeOsv()
+    scan = service(osv, InventoryRead([], 1), tmp_state_dir).scan()["scan"]
+    assert (scan["status"], scan["message"]) == (
+        "PARTIAL",
+        f"No PyPI distributions were discovered to scan. {ONE_UNREADABLE}",
     )
     assert osv.opener.requests == []
 

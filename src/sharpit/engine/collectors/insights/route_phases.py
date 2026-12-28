@@ -11,6 +11,7 @@ flushes and message sends have no producer; AI calls carry no wall-clock start, 
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from sharpit.engine.collectors.insights.requests import Request, count
@@ -40,16 +41,22 @@ def _interval(event: dict[str, object], start_nanos: int, duration: int) -> tupl
     return (low, high) if high > low else None
 
 
+def union_nanos(spans: Iterable[tuple[int, int]]) -> int:
+    """The time that spans of non-negative instants cover, overlaps counted once."""
+    union, reach = 0, 0
+    for low, high in sorted(spans):
+        union += max(0, high - max(low, reach))
+        reach = max(reach, high)
+    return union
+
+
 def breakdown_of(request: Request) -> Breakdown | None:
     """``Breakdown.of``: ``None`` when the request has no monotonic start or no duration (counted as unplaced)."""
     if request.start_nanos is None or request.duration_nanos is None:
         return None
     duration = request.duration_nanos
-    spans = sorted(s for e in request.children["sql"] if (s := _interval(e, request.start_nanos, duration)) is not None)
-    union, reach = 0, 0
-    for low, high in spans:
-        union += max(0, high - max(low, reach))
-        reach = max(reach, high)
+    spans = [s for e in request.children["sql"] if (s := _interval(e, request.start_nanos, duration)) is not None]
+    union = union_nanos(spans)
     phases = {SQL: union, UNATTRIBUTED: duration - union}
     overlap = sum(high - low for low, high in spans) - union
     return Breakdown(request, duration, {p: t for p, t in phases.items() if t > 0}, overlap)

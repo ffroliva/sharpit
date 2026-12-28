@@ -1,18 +1,30 @@
-"""OWASP Dependency-Track provider, read mode (port of BootUI ``DependencyTrackVulnerabilityProvider``).
+"""OWASP Dependency-Track provider (port of BootUI ``DependencyTrackVulnerabilityProvider``).
 
-Reads one project's components and findings with the configured API key and never writes to the server. The key is held
-by closures only, so no attribute or ``repr`` shows it, and the transport replaces it in every text the server sends.
+Reads one project's components and findings with the configured API key by default, and optionally uploads a full
+CycloneDX 1.5 component BOM before reading when ``upload-bom`` is enabled. The key is held by closures only, so no
+attribute or ``repr`` shows it, and the transport replaces it in every text the server sends.
 
 A list that was not read in full is ``PARTIAL``, never complete.
 """
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
+from urllib.parse import urlsplit
 
 from sharpit.engine.collectors.vulns.deadline import ScanDeadline
+from sharpit.engine.collectors.vulns.dependency_track_upload import (
+    PROCESSED,
+    UNCONFIRMED,
+    UploadError,
+    UploadResult,
+    UploadTarget,
+    shown_setting,
+    upload_bom,
+)
 from sharpit.engine.collectors.vulns.dependency_track_wire import Findings, component_coordinate, read_findings
 from sharpit.engine.collectors.vulns.provider import (
     DisabledProvider,
@@ -41,6 +53,7 @@ from sharpit.engine.collectors.vulns.provider_transport import (
 )
 from sharpit.settings import SharpitSettings
 
+_LOG = logging.getLogger("sharpit")
 DEPENDENCY_TRACK_ID = "dependency-track"
 DISPLAY_NAME = "OWASP Dependency-Track"
 _SETTING = "SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_"
@@ -125,14 +138,33 @@ def create_dependency_track(settings: SharpitSettings) -> VulnerabilityProvider:
     reason = _disabled_reason(settings, project)
     if reason is not None:
         return DisabledProvider(DEPENDENCY_TRACK_ID, DISPLAY_NAME, f"{DISPLAY_NAME} {reason}")
-    base_uri = settings.vulnerabilities_dependency_track_base_uri or ""
+    base_uri = parse_credentialed_base_uri(settings.vulnerabilities_dependency_track_base_uri) or ""
     api_key = settings.vulnerabilities_dependency_track_api_key or ""
 
     def connect(deadline: ScanDeadline, timeout: float) -> ProviderTransport:
         return ProviderTransport(base_uri, {"X-Api-Key": api_key}, deadline, timeout=timeout)
 
+    upload = (
+        UploadTarget(
+            label=_target_label(settings, project, urlsplit(base_uri).netloc, api_key),
+            project_uuid=project.uuid,
+            project_name=project.name,
+            project_version=project.version,
+            auto_create=settings.vulnerabilities_dependency_track_auto_create,
+        )
+        if settings.vulnerabilities_dependency_track_upload_bom
+        else None
+    )
     include_suppressed = settings.vulnerabilities_dependency_track_include_suppressed
-    return DependencyTrackVulnerabilityProvider(connect, project, include_suppressed)
+    return DependencyTrackVulnerabilityProvider(connect, project, include_suppressed, upload=upload)
+
+
+def _target_label(settings: SharpitSettings, project: _Project, host: str, api_key: str) -> str:
+    if project.uuid is not None:
+        return f"{host} (project {project.uuid})"
+    credentials = (api_key, settings.authentication_token or "", settings.identity_key or "")
+    name, version = (shown_setting(text, credentials) for text in (project.name, project.version))
+    return f"{host} (project '{name}' version '{version}')"
 
 
 def _disabled_reason(settings: SharpitSettings, project: _Project) -> str | None:
@@ -166,14 +198,58 @@ class DependencyTrackVulnerabilityProvider:
         connect: Callable[[ScanDeadline, float], ProviderTransport],
         project: _Project,
         include_suppressed: bool,
+        *,
+        upload: UploadTarget | None = None,
     ) -> None:
         self._connect = connect
         self._project = project
         self._include_suppressed = include_suppressed
+        self._upload = upload
+        self.scan_notice = "" if upload is None else upload.announcement()
 
     def scan(self, request: ScanRequest) -> ScanOutcome:
         deadline = request.active_deadline()
         transport = self._connect(deadline, request.request_timeout)
+        if self._upload is None:
+            return self._read(transport, request, deadline)
+        try:
+            upload = upload_bom(transport, self._upload, request, deadline)
+        except UploadError as error:
+            return failure(DISPLAY_NAME, request, str(error))
+        if not upload.uploaded:
+            return self._read_after_refusal(transport, request, deadline, upload)
+        sent = self._upload.sent() + PROCESSED * upload.completed
+        if upload.deadline_expired:
+            deps = [ScannedDependency(package, []) for package in request.dependencies]
+            outcome = ScanOutcome.partial(partial_message(DISPLAY_NAME, [upload.reason or ""]), 0, deps)
+        else:
+            outcome = self._read(transport, request, deadline, upload)
+        # PARTIAL as for a package that Snyk does not confirm or Nexus IQ does not recognize
+        status = "PARTIAL" if outcome.status == "SCANNED" else outcome.status
+        return replace(outcome, status=status, message=outcome.message + sent, limitations=(UNCONFIRMED,))
+
+    def _read_after_refusal(
+        self, transport: ProviderTransport, request: ScanRequest, deadline: ScanDeadline, upload: UploadResult
+    ) -> ScanOutcome:
+        """The project as it is; a step that fails here does not hide why nothing was uploaded."""
+        try:
+            outcome = self._read(transport, request, deadline, upload)
+        except Exception as error:  # the service's text for it says that the list may have been sent
+            _LOG.warning("sharpit vulnerability provider failed (%s)", type(error).__name__)
+            message = f"{DISPLAY_NAME} scan failed because of an unexpected provider error."
+            outcome = replace(failure(DISPLAY_NAME, request, ""), message=message)
+        if outcome.status != "ERROR":
+            return outcome  # the refusal is one of its reasons
+        reason = upload.reason or ""
+        return replace(outcome, message=f"{outcome.message} {reason[:1].upper()}{reason[1:]}.")
+
+    def _read(
+        self,
+        transport: ProviderTransport,
+        request: ScanRequest,
+        deadline: ScanDeadline,
+        upload: UploadResult | None = None,
+    ) -> ScanOutcome:
         try:
             project_uuid = self._project.uuid or self._lookup_project(transport)
             if project_uuid is None:
@@ -188,7 +264,7 @@ class DependencyTrackVulnerabilityProvider:
             findings = read_findings(pages, self._include_suppressed, request.max_advisories)
         except ProviderHttpError as error:
             return failure(DISPLAY_NAME, request, failure_text(error, _STATUS_CAUSES))
-        return _outcome(request, components, in_bom, pages, findings, deadline.check_expired())
+        return _outcome(request, components, in_bom, pages, findings, deadline.check_expired(), upload)
 
     def _lookup_project(self, transport: ProviderTransport) -> str | None:
         query = {"name": self._project.name, "version": self._project.version}
@@ -198,10 +274,17 @@ class DependencyTrackVulnerabilityProvider:
 
 
 def _outcome(
-    request: ScanRequest, components: _Pages, in_bom: set[Coordinate], pages: _Pages, findings: Findings, expired: bool
+    request: ScanRequest,
+    components: _Pages,
+    in_bom: set[Coordinate],
+    pages: _Pages,
+    findings: Findings,
+    expired: bool,
+    upload: UploadResult | None = None,
 ) -> ScanOutcome:
     # the pages after the advisory limit are left out by the limit, which has its own reason
     complete = components.complete and findings.complete and (pages.complete or findings.capped)
+    upload_complete = upload is None or not upload.uploaded or upload.completed
     candidates = set(request.candidates)
     dependencies: list[ScannedDependency] = []
     missing: set[Coordinate] = set()
@@ -212,10 +295,12 @@ def _outcome(
         if package in candidates and not in_project:
             missing.add(key)
         assessed = complete and package in candidates
-        detailed = assessed and in_project and not findings.capped
+        detailed = assessed and in_project and not findings.capped and upload_complete
         dependencies.append(ScannedDependency(package, list((found or {}).values()), assessed, detailed))
     limited = len(candidates) < len(set(request.dependencies)) or findings.capped
     reasons = _reasons(components, pages, findings, missing, limited=limited, expired=expired, complete=complete)
+    if upload is not None and upload.reason is not None:
+        reasons.append(upload.reason)
     status = "PARTIAL" if reasons else "SCANNED"
     return ScanOutcome(status, partial_message(DISPLAY_NAME, reasons), len(candidates), dependencies)
 

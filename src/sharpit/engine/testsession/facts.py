@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar, Self, cast
 
 from sharpit.engine.advisors.findings import AdvisorRun, Finding
@@ -175,6 +176,15 @@ class HttpFacts:
         else:
             self.exchanges[key] = 1
 
+    def renamed(self, names: Mapping[str, str]) -> HttpFacts:
+        """The same exchanges with each configured method, route and header by its other name."""
+        exchanges = {
+            (names.get(m, m), names.get(r, r), s, tuple(names.get(h, h) for h in p)): c
+            for (m, r, s, p), c in self.exchanges.items()
+        }
+        incomplete = {(names.get(m, m), names.get(r, r)) for m, r in self.incomplete}
+        return replace(self, exchanges=exchanges, incomplete=incomplete)
+
     def to_json(self) -> dict[str, Any]:
         return {
             "exchanges": [[m, r, s, list(p), c] for (m, r, s, p), c in sorted(self.exchanges.items())],
@@ -210,6 +220,8 @@ class PhaseFacts:
     unbounded_reads: list[UnboundedReadFact] = field(default_factory=list[UnboundedReadFact])
     # repeated-SELECT group -> (first application site, batched-query suggestion), for groups with no relationship
     statement_sites: dict[str, tuple[str | None, str]] = field(default_factory=dict[str, tuple[str | None, str]])
+    # (label, sink) of a declared made-up secret seen in the test's output; the value itself is never kept
+    secret_outputs: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -225,6 +237,7 @@ class PhaseFacts:
             "swallowed": [fact.to_json() for fact in self.swallowed],
             "unboundedReads": [fact.to_json() for fact in self.unbounded_reads],
             "statementSites": {k: list(v) for k, v in self.statement_sites.items()},
+            **({"secretOutputs": self.secret_outputs} if self.secret_outputs else {}),
         }
 
     @classmethod
@@ -242,6 +255,7 @@ class PhaseFacts:
             [SwallowedFact.from_json(fact) for fact in data.get("swallowed", [])],
             [UnboundedReadFact.from_json(fact) for fact in data.get("unboundedReads", [])],
             {k: (v[0], v[1]) for k, v in data.get("statementSites", {}).items()},
+            [(v[0], v[1]) for v in data.get("secretOutputs", [])],
         )
 
 
@@ -256,10 +270,14 @@ class TestFacts:
     findings: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     http: HttpFacts = field(default_factory=HttpFacts)
     completed: bool | None = None
+    # set by a worker whose payload is masked (``baseline.keep_identity``): what the clear node id and texts gave
+    owner: str | None = None
+    unrelaxed: list[tuple[str, int | None]] | None = None  # (fingerprint, observed)
 
     def to_json(self) -> dict[str, Any]:
         budget = self.budget
         return {
+            **({} if self.owner is None else {"owner": self.owner, "unrelaxed": self.unrelaxed}),
             "nodeId": self.key.node_id,
             "worker": self.key.worker,
             "attempt": self.key.attempt,
@@ -302,6 +320,8 @@ class TestFacts:
             list(data["findings"]),
             HttpFacts.from_json(data["http"]) if "http" in data else HttpFacts(),
             data.get("completed"),
+            data.get("owner"),
+            [(pair[0], pair[1]) for pair in data["unrelaxed"]] if "unrelaxed" in data else None,
         )
 
 

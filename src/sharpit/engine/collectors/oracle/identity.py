@@ -18,9 +18,18 @@ NOT_ORACLE = (
     "This datasource did not confirm a genuine Oracle Database 19c+ server (Oracle compatibility modes and non-Oracle "
     "servers are skipped)."
 )
+NO_SESSION = "Required Oracle metadata was not reported; no safety or identity value was inferred."
 _MIN_MAJOR = 19
 _VERSION = re.compile(r"(?<![\d.])(\d+)(?:\.\d+){1,4}", re.ASCII)
 _METADATA = "datasource metadata"
+
+
+class IdentityError(LookupError):
+    """The server's version or session could not be read; ``reason`` is safe to show."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -43,7 +52,8 @@ def identify(conn: Any, budget: ReadBudget, masker: Masker) -> Server:
     """Ask the server for its version, and a supported one for its session.
 
     These statements go out before there is a report with sections, so an error is raised, not noted: a lost connection
-    or a timeout as the driver's error, the end of the time budget as ``TimeoutError``, no session as ``LookupError``.
+    or a timeout as the driver's error, the end of the time budget as ``TimeoutError``, no session or a text that the
+    driver could not decode as ``IdentityError``.
     """
     banner, version = _from_banner(conn, budget, masker) or _from_component(conn, budget, masker) or (None, None)
     if banner is None:
@@ -56,7 +66,7 @@ def identify(conn: Any, budget: ReadBudget, masker: Masker) -> Server:
         return Server(BEFORE_19C, version, banner)
     rows = _read(conn, budget, queries.SESSION_CONTEXT, 1)
     if len(rows.values) != 1 or rows.truncated:
-        raise LookupError("Required Oracle metadata was not reported; no safety or identity value was inferred.")
+        raise IdentityError(NO_SESSION)
     return Server(None, version, banner, rows.values[0])
 
 
@@ -64,6 +74,8 @@ def _read(conn: Any, budget: ReadBudget, sql: str, cap: int) -> queries.Rows:
     if budget.exhausted():
         raise TimeoutError(queries.out_of_time(_METADATA))
     rows = queries.read(conn, sql, {}, cap, budget)
+    if rows.reason == queries.UNDECODED:
+        raise IdentityError(rows.reason)
     if rows.reason:
         raise TimeoutError(queries.out_of_time(_METADATA))
     return rows

@@ -78,7 +78,9 @@ lists it in `baseline.inconclusiveFindings` with the first reason that applies:
    N+1 or unbounded-read entry, the `sqlite3` source lists evidence of untraced SQL in this run (`connections opened
    before capture started are not traced`, `connections opened before capture started could not be counted`, or
    `a connection factory or cursor class that does not subclass sqlite3.Connection / sqlite3.Cursor is not traced`);
-   or, for an unbounded-read entry, the unbounded-read source lists a limitation.
+   or, for an unbounded-read entry, the unbounded-read source lists a limitation; or, for a `sharpit.secret-output`
+   entry, its declared label was not present in `sharpit_canaries` for this run (other declared labels stay
+   unaffected).
 3. `its test did not run`: no test of the run has the entry's owner (deleted, renamed or not collected).
 4. `its test did not complete`: a call phase of its deciding attempt did not pass, or it never reached its call phase
    (skipped, a setup error).
@@ -89,6 +91,9 @@ lists it in `baseline.inconclusiveFindings` with the first reason that applies:
    keeps a fixed max-queries entry inconclusive; clear it as described below. The other rules are checked phase by
    phase: N+1 is a pattern of repeated queries within one phase, so queries split across a fixture and the call phase
    are not summed.
+7. `the same declared secret still reaches that stream in another test`: for a `sharpit.secret-output` entry, an attempt
+   of another test wrote the same declared secret to the same stream, whether that finding is new or in the baseline (a
+   shared fixture's output belongs to the test that ran it first).
 
 Limits of this check: SQL a test sends through a driver beside SQLAlchemy (a raw `aiosqlite`, `psycopg`, `asyncpg` or
 `pymysql` cursor; raw `sqlite3` is traced) is not traced, so an N+1 or query count moved onto such a cursor reads as
@@ -107,6 +112,64 @@ To clear an entry that stays inconclusive, for example one whose test was delete
 `--sharpit-baseline` (with the `sharpit_baseline` ini option set, pass `--sharpit-baseline=`) on a complete run, which
 also drops entries carried for an advisor that did not run in full, or delete its row from the baseline file, found by
 the fingerprint the report lists.
+
+## Secrets in test output
+
+`sharpit.secret-output` fails a test when a made-up secret you declared appears in what the test wrote. It is off until
+you declare one in the pytest configuration; until then the report holds `"secretOutput": false` under `gates`, and the
+terminal names the gate after `sharpit did not check:`.
+
+```toml
+[tool.pytest.ini_options]
+log_level = "DEBUG"
+sharpit_canaries = ["api-token=made-up-token-0123456789"]
+```
+
+Use the same value in the tests, for example as the token of a fake server or in a request header. The gate reads the
+log records, stdout and stderr that pytest captured during the test's setup, call and teardown. The finding names the
+label and where it appeared, never the value. A secret seen only in the teardown is an error of that test, and the
+finding says `in its teardown`; a leak that moves there stays the same baseline entry.
+
+- Declare made-up values only, never a real secret. A value needs at least 12 characters, in plain
+  ASCII without quotes or backslashes. A label holds letters, digits, `.`, `_` and `-`, and
+  shares fewer than eight characters in a row with any declared value, because sharpit prints it.
+- pytest captures log records from the root logger's level up, which is `WARNING` by default. `log_level = "DEBUG"`
+  includes the rest.
+- Without captured output (`-s`, or pytest's `capturemanager` or `logging-plugin` plugin disabled with `-p no:` or
+  unregistered at session start) sharpit refuses to start instead of passing without a check.
+- With `--capture=sys` or `--capture=tee-sys` pytest does not capture the output of child processes and C code, so it
+  is not checked either. The run says so: once as a `warning:` line in the terminal, and in the report among the
+  limitations of the `secret-output` source, which also names the output below that the gate does not read.
+- The gate looks for the whole value as declared. A shortened or encoded value, for example the first 12 characters of a
+  token or the base64 text of a Basic authorization header, is not reported. Neither is a value split across lines by
+  wrapping or interrupted by ANSI colour codes.
+- With `--reruns` only the last attempt counts, as for every sharpit gate. A value written once per process, for
+  example by a cached function, can pass on the second attempt.
+- A baseline does not record the log level, the declared values or the capture method. Compare runs with the same
+  `log_level`, values and `--capture` mode: a higher `log_level`, a new value declared under the same label, or a
+  switch from `--capture=fd` to `--capture=sys` (or `--capture=tee-sys`) can report an unchanged leak as fixed.
+- Not read: output that a test takes itself (`capsys.readouterr()`, `capfd.readouterr()`, `subtests`) or writes while
+  capture is disabled, output written while a test module is imported, Python warnings, log records below pytest's log
+  level, values passed to a log call through `extra=`, and log records of a logger with `propagate = False` (pytest 9
+  captures those of a logger that was already set so before the phase started).
+- A background thread started by one test that writes while another test runs is captured under the running test and
+  blames that test.
+- The setup output of a shared fixture belongs to the test that ran the fixture first, and its teardown output to the
+  test that ran last. With another test order or with
+  `pytest-xdist`, the finding can move: a baseline then reports it as `new` at the other test, and the first test's
+  entry stays `inconclusive` while the same secret still reaches the same stream in any test.
+- Files and network requests are not read, and only the code your tests run is checked. A pass means that no declared
+  secret was seen, not that none can leak.
+
+Everything sharpit writes masks a declared value as `******`: the JSON, JUnit and SARIF reports, the baseline, the
+terminal summary, its error messages, and what a `pytest-xdist` worker sends. Masking covers more than the gate reports:
+the value and any run of eight or more characters of it, in upper or lower case, percent-encoded, or escaped as in JSON or
+a Python `repr`. Limits of the masking:
+
+- Base64 and other encodings are not recognized.
+- A run of characters that is also part of a name or text sharpit itself writes, such as a rule id, stays visible on its
+  own. The whole value is always masked. Prefer random characters to words in a made-up value.
+- pytest itself prints a failed test's captured output and test id, and errors about its own options.
 
 ## Accepted findings and required reasons
 

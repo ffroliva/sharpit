@@ -15,7 +15,8 @@ ROUTES_MATCHED_PIN = 5
 # the six vulnerabilities.dependency-track properties that read a project. 97 adds the address and the login of
 # vulnerabilities.nexus-iq, 99 its application and stage. 103 adds the four of vulnerabilities.snyk. 106 adds the
 # three numeric runtime-journal.sampling properties (enabled stays adapted because sharpit defaults it to false).
-PROPERTIES_MATCHED_PIN = 106
+# 108 adds the two of vulnerabilities.dependency-track that upload.
+PROPERTIES_MATCHED_PIN = 108
 
 
 def test_matched_routes_ratchet() -> None:

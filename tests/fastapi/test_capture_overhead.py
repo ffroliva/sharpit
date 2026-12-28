@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import AsyncIterator
 
 from starlette.authentication import SimpleUser
 from starlette.responses import PlainTextResponse
 from starlette.types import Message
 from tests.overhead import check_budget, paired
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from sharpit import install
 from sharpit.fastapi.adapter import SharpitHandle
 
@@ -37,10 +38,14 @@ SCOPE = {
 }
 
 
+async def _session() -> AsyncIterator[None]:
+    yield  # its exit runs after the response, where the capture marks it
+
+
 def _app(capture: bool) -> tuple[FastAPI, SharpitHandle]:
     app = FastAPI()
 
-    @app.get("/bare")
+    @app.get("/bare", dependencies=[Depends(_session)])
     async def bare() -> PlainTextResponse:  # pyright: ignore[reportUnusedFunction]
         return PlainTextResponse("ok")
 

@@ -83,6 +83,9 @@ class _Server:
     log: list[str] = field(default_factory=list)
     connections: list[_Connection] = field(default_factory=list)
     slow: Callable[[], None] = lambda: None
+    slow_on: str = SLOW  # the statement that waits for ``slow``
+    pause: float = 30  # seconds the async driver then waits as well, until it is cancelled
+    answers: dict[str, tuple[list[str], list[Any]] | Exception] = field(default_factory=dict)  # columns and rows
     rollback_limits: list[int] = field(default_factory=list)  # call_timeout at each ROLLBACK
     pool: _DriverPool | None = None
 
@@ -149,7 +152,7 @@ class _Connection:
         if sql == LOST:
             self.closed = True
             raise _ora("DPY-4011", _OperationalError)
-        if sql == SLOW:
+        if sql == self.server.slow_on:
             self.server.slow()
 
     def run(self, sql: str) -> list[tuple[Any, ...]]:
@@ -166,6 +169,11 @@ class _Connection:
             self.transaction = ""
         elif "'ISDBA'" in sql:
             return [(self.server.user, self.server.is_dba)]
+        answer = self.server.answers.get(sql)
+        if isinstance(answer, Exception):
+            raise answer
+        if answer is not None:
+            return list(answer[1])
         return [("1.1",)] if "SELECT" in sql.upper() else []
 
     def rollback(self) -> None:
@@ -202,8 +210,10 @@ class _Cursor:
 
     def execute(self, sql: str, _parameters: Any = None) -> None:
         self.rows = self.connection.run(sql)
-        columns = len(self.rows[0]) if self.rows else 0
-        self.description = [(f"C{n}", None, None, None, None, None, None) for n in range(columns)] or None
+        answer = self.connection.server.answers.get(sql)
+        unnamed = range(len(self.rows[0]) if self.rows else 0)
+        names = answer[0] if isinstance(answer, tuple) else [f"C{n}" for n in unnamed]
+        self.description = [(name, None, None, None, None, None, None) for name in names] or None
 
     def fetchone(self) -> Any:
         return self.rows.pop(0) if self.rows else None
@@ -242,9 +252,9 @@ class _AsyncConnection(_Connection):
 class _AsyncCursor(_Cursor):
     async def execute(self, sql: str, _parameters: Any = None) -> None:
         super().execute(sql)
-        if sql == SLOW:
+        if sql == self.connection.server.slow_on:
             try:
-                await asyncio.sleep(30)
+                await asyncio.sleep(self.connection.server.pause)
             except asyncio.CancelledError:
                 self.connection.closed = True  # the driver drops the connection of a cancelled call
                 raise

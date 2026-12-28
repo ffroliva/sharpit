@@ -20,8 +20,16 @@ def oracle_error(full_code: str) -> Exception:
     return error
 
 
+def undecodable(raw: str) -> UnicodeDecodeError:
+    """What Python raises for a text that ends inside a character; the error holds the whole text."""
+    data = raw.encode() + "é".encode()[:1]
+    return UnicodeDecodeError("utf-8", data, len(data) - 1, len(data), "unexpected end of data")
+
+
 class FakeResult:
-    def __init__(self, columns: Sequence[str], rows: Sequence[Sequence[Any]]) -> None:
+    """A row that is an error is raised when it is fetched."""
+
+    def __init__(self, columns: Sequence[str], rows: Sequence[Sequence[Any] | Exception]) -> None:
         self.columns, self.rows, self.closed = columns, rows, False
 
     def __enter__(self) -> FakeResult:
@@ -34,13 +42,18 @@ class FakeResult:
         return self.columns
 
     def __iter__(self) -> Iterator[Sequence[Any]]:
-        return iter(self.rows)
+        for row in self.rows:
+            if isinstance(row, Exception):
+                raise row
+            yield row
 
 
 class FakeOracleConnection:
     """``answers`` maps a statement to its error, or to its columns and rows; no answer is an empty result."""
 
-    def __init__(self, answers: Mapping[str, Exception | tuple[Sequence[str], Sequence[Sequence[Any]]]]) -> None:
+    def __init__(
+        self, answers: Mapping[str, Exception | tuple[Sequence[str], Sequence[Sequence[Any] | Exception]]]
+    ) -> None:
         self.answers = answers
         self.sent: list[tuple[str, dict[str, Any]]] = []
         self.results: list[FakeResult] = []

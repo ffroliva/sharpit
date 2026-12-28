@@ -38,7 +38,7 @@ from sharpit.engine.collectors.pools import pools_report
 from sharpit.engine.collectors.restapi.service import RestApiService
 from sharpit.engine.collectors.threads import threads_report
 from sharpit.engine.collectors.vulns.epss import EpssClient
-from sharpit.engine.collectors.vulns.inventory import inventory
+from sharpit.engine.collectors.vulns.inventory import read_inventory as inventory
 from sharpit.engine.collectors.vulns.service import VulnerabilityService, select_provider
 from sharpit.engine.context import SharpitContext
 from sharpit.engine.endpoints import endpoint_targets
@@ -640,7 +640,11 @@ _BASE_TOOLS: tuple[Tool, ...] = (
         "vulnerabilities",
         False,
         lambda c, a: vulnerabilities_view(
-            vulnerability_service(c.ctx).report(), a["query"], a["limit"], c.ctx.masker.mask_text
+            vulnerability_service(c.ctx).report(),
+            a["query"],
+            a["limit"],
+            c.ctx.masker.mask_text,
+            vulnerability_service(c.ctx).scan_notice,
         ),
         VULNERABILITIES_DEFAULT_LIMIT,
     ),
@@ -649,7 +653,9 @@ _BASE_TOOLS: tuple[Tool, ...] = (
         "Run the Dependencies advisor's explicit vulnerability scan (OSV.dev by default) for known vulnerabilities "
         "in this application's dependencies and return severity-ranked findings. This sends package names/versions "
         "to the configured vulnerability provider and, when enabled, CVE ids to FIRST for optional EPSS enrichment; "
-        "run only with approval. Check `scan.status`, `scan.message`, `coverage` and `scan.packagesSkipped`: partial "
+        "run only with approval. With SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_UPLOAD_BOM=true it also replaces the "
+        "component list of the configured Dependency-Track project. "
+        "Check `scan.status`, `scan.message`, `coverage` and `scan.packagesSkipped`: partial "
         "or unknown evidence is not a clean result, and inventory coverage does not prove reachability. Fixed "
         "versions are supported affected-interval candidates, not verified installable upgrades. Verify "
         "compatibility before changing a dependency. EPSS is the highest available per-CVE probability, not a "

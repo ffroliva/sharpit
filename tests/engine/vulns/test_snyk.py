@@ -20,7 +20,7 @@ import pytest
 
 from conftest import SideEffectGuard
 from sharpit.engine.collectors.vulns import snyk as snyk_module
-from sharpit.engine.collectors.vulns.inventory import Package, inventory
+from sharpit.engine.collectors.vulns.inventory import Package, read_inventory
 from vulns.loopback import Serve, reply
 from vulns.nexusiq import CVSS3, CVSS4, Scan, ids, only, row
 from vulns.surfaces import EXPOSURES, CheckSurfaces
@@ -79,7 +79,7 @@ def installed(tmp_path: Path, *specs: tuple[str, str]) -> tuple[Package, ...]:
         info = tmp_path / f"dist-{index}.dist-info"
         info.mkdir()
         (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n", encoding="utf-8")
-    return tuple(inventory(lambda: distributions(path=[str(tmp_path)])))
+    return tuple(read_inventory(lambda: distributions(path=[str(tmp_path)])).packages)
 
 
 class Snyk:

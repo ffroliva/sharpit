@@ -755,7 +755,7 @@ def test_sending_has_what_the_handshake_left(certificate: tuple[Path, Path], mon
         client = ProviderTransport(f"https://127.0.0.1:{port}", {}, ScanDeadline(30.0), timeout=BUDGET)
         elapsed, result = elapsed_and(lambda: outcome(lambda: client.send_json("PUT", "/x", BIG, LIMIT, WHAT)))
     assert elapsed < BUDGET * 1.5
-    assert result == NOT_SENT
+    assert result == ("timeout", None, f"{WHAT} failed: no complete answer in time.")  # the server has a part of it
 
 
 # --- the credential stays inside the transport -----------------------------------------------------------------------

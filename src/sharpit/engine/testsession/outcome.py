@@ -71,7 +71,7 @@ def deciding(tests: Iterable[TestFacts]) -> list[TestFacts]:
     """The last attempt of every ``(node id, worker)``: the only one whose gates decide the outcome."""
     last: dict[tuple[str, str], TestFacts] = {}
     for test in tests:
-        key = (test.key.node_id, test.key.worker)
+        key = (test.owner or test.key.node_id, test.key.worker)
         if key not in last or test.key.attempt >= last[key].key.attempt:
             last[key] = test
     return list(last.values())
