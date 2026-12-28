@@ -5,7 +5,9 @@ A route whose committed read-write transactions never changed an entity and neve
 Deviations from BootUI:
 - Boundary is the HTTP route (Python has no ``@Transactional`` method).
 - Only transactions that end in COMMIT count on SQLAlchemy sessions (closing a read session rolls back SQLAlchemy's
-  implicit transaction and has nothing to improve).
+  implicit transaction and has nothing to improve). One that was closed after a write, or after a statement that could
+  not be judged, still keeps the route out, as does such a statement outside every transaction: a read-only connection
+  would break it.
 - BootUI reads the journal's text; here the recorder judged the statement as it was sent (``sqlEffect``,
   ``sqltext.effect``): a call that is not listed, a lock, ``SET`` or a statement too long to scan make the execution
   unjudged, never a candidate.
@@ -34,7 +36,7 @@ from sharpit.engine.collectors.insights.requests import (
 )
 from sharpit.engine.collectors.insights.snapshot import Snapshot
 from sharpit.engine.collectors.insights.text import counted, millis, stable_hash
-from sharpit.engine.collectors.insights.transaction_windows import TransactionWindows, Window
+from sharpit.engine.collectors.insights.transaction_windows import NO_TRANSACTIONS, TransactionWindows, Window
 
 KIND = "readonly-candidate-transaction"
 TITLE = "Read-write transactions that only read"
@@ -88,6 +90,7 @@ class _Evidence:
 
     windows: TransactionWindows
     statements: dict[int, _Statements]  # by the id of the window
+    outside: _Statements  # those in no transaction that ended
     totals: OrmTotals | None
     whole: bool  # every statement has a place
     orm_whole: bool  # so has every statement that its ORM sessions counted
@@ -130,19 +133,20 @@ def _is_candidate(tx: Mapping[str, object]) -> bool:
 
 def _evidence(windows: TransactionWindows, sql: _Events, totals: OrmTotals | None) -> _Evidence:
     statements: dict[int, _Statements] = {id(window): _Statements() for window in windows.windows}
+    outside = _Statements()
     orm_placed = 0
     for stmt, containing in windows.containing(sql):
         effect = stmt.get("sqlEffect")
         executed = stmt.get("provenance") == "EXECUTION"
         orm_placed += executed and any(_of_orm_session(window.event) for window in containing)
-        for window in containing:
-            found = statements[id(window)]
+        for found in [statements[id(window)] for window in containing] or [outside]:
             found.placed += executed
             found.wrote = found.wrote or effect == "write"
             found.unknown = found.unknown or effect not in {"read", "write"}
     return _Evidence(
         windows,
         statements,
+        outside,
         totals,
         whole=windows.complete and all(windows.can_place(stmt) for stmt in sql),
         orm_whole=totals is not None and totals.statements is not None and orm_placed >= totals.statements,
@@ -186,7 +190,7 @@ def _verdict(tx: Mapping[str, object], evidence: _Evidence) -> _Verdict:
         and not mixed
         and evidence.whole
         and not found.unknown
-        and tx.get("rolledBack") is not True
+        and (tx.get("rolledBack") is not True or _is_implicit_clean_close(tx))
         and tx.get("rollbackOnly") is not True
         and tx.get("failureClass") is None
         and (tx.get("ormSession") is False or (evidence.orm_whole and totals is not None and totals.dirty == 0))
@@ -216,13 +220,20 @@ def _judge_request(request: Request, transactions: _Events, evidence: _Evidence,
         if tx.get("readOnly") is True:
             continue
         verdict = _verdict(tx, evidence)
-        if _is_implicit_clean_close(tx) and verdict is not _Verdict.WROTE:
+        closed = _is_implicit_clean_close(tx)
+        if closed and verdict is _Verdict.CLEAN:
             continue
         window = evidence.windows.of(tx)
         worked = verdict is not _Verdict.CLEAN or (window is not None and evidence.statements[id(window)].placed > 0)
         duration = max(0, count(tx.get("durationNanos")) or 0)
         execution = _Execution(request.request_id, request.route, duration, evidence.totals)
-        judged |= _record(boundary, verdict, _is_candidate(tx) and _of_orm_session(tx) and worked, execution)
+        judged |= _record(
+            boundary, verdict, not closed and _is_candidate(tx) and _of_orm_session(tx) and worked, execution
+        )
+    if evidence.outside.wrote:
+        boundary.other_wrote += 1
+    elif evidence.outside.unknown or not (transactions or evidence.whole):
+        boundary.other_unjudged += 1
     return judged
 
 
@@ -278,11 +289,11 @@ def evaluate(snapshot: Snapshot) -> Evaluation:
             continue
         boundary = boundaries[route] = _Boundary()
         for request in requests:
-            if events := transactions.get(request.request_id):
+            events, statements = transactions.get(request.request_id, []), sql.get(request.request_id, [])
+            if events or statements:
                 totals = snapshot.orm_totals.get(request.request_id)
-                windows = snapshot.transaction_windows[request.request_id]
-                evidence = _evidence(windows, sql.get(request.request_id, []), totals)
-                eligible += _judge_request(request, events, evidence, boundary)
+                windows = snapshot.transaction_windows.get(request.request_id, NO_TRANSACTIONS)
+                eligible += _judge_request(request, events, _evidence(windows, statements, totals), boundary)
     findings: list[Finding] = []
     unjudged = 0
     examined = False
