@@ -80,7 +80,7 @@ A text that holds `BEGIN ... PRIVATE KEY` is cut there: everything from the mark
 
 ### What the last step leaves out
 
-The last step hides a joined key and a private key in the answers and streams of the console, the results of its MCP server and of its command-line tools, a downloaded email, and the reports, terminal lines and stderr lines of the pytest plugin. It is off where masking is: at `FULL` exposure and with secret masking switched off. The pytest plugin always applies it. These texts leave without it, as the other rules show them:
+The last step hides a joined key and a private key in the answers and streams of the console, the results of its MCP server and of its command-line tools, a downloaded email, and the reports, terminal lines and stderr lines of the pytest plugin. It is off at `FULL` exposure, and at `MASKED` exposure when secret masking is switched off. The pytest plugin always applies it. These texts leave without it, as the other rules show them:
 
 - A field that a caller sends back to an action or a lookup, which finds nothing by a hidden name. Only the listings named here keep it; a copy of the value in another answer is hidden:
 
