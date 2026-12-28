@@ -1,7 +1,7 @@
-"""``readonly-candidate-transaction``: which statements it accepts as a read, judged on the text the journal stores.
+"""``readonly-candidate-transaction``: which statements it accepts as a read, judged on the statement as it was sent.
 
 Every raw statement goes the way of a real one: ``dispatch.deliver``, the SQL recorder in the statement's dialect, the
-journal and its masking on read. A table or a generator that wrote the stored text by hand would prove nothing.
+journal and its masking on read. A table or a generator that wrote the journal's answer by hand would prove nothing.
 """
 
 from __future__ import annotations
@@ -92,6 +92,8 @@ def _evaluate(statements: Sequence[tuple[str, str]], **options: Any) -> list[Ans
     return answers
 
 
+LONG_LABELS = [f't.a{i} AS "longName{i}"' for i in range(90)]  # over the 2,000 characters that the journal stores
+
 # One raw statement of each form, the database it is written for and the answer.
 FORMS: tuple[tuple[str, str, Answer], ...] = (
     # a quoted name that is called: the text shows "?" where the name stood
@@ -108,8 +110,17 @@ FORMS: tuple[tuple[str, str, Answer], ...] = (
     (MY, "SELECT `f` (1)", "unknown"),
     (MY, "SELECT `app`.`f`(1)", "unknown"),
     (MY, 'SELECT "f"(1)', "unknown"),
-    # a name in quotes that nothing calls: the text does not show that
-    (PG, 'SELECT "t"."id" FROM "t"', "unknown"),
+    # a name in quotes that nothing calls, in the quotes of the statement's own database
+    (PG, 'SELECT "t"."id" FROM "t"', "read"),
+    (PG, 'SELECT "user".id, "user".name FROM "user" WHERE "user".id = %(id_1)s', "read"),
+    (PG, "SELECT `t`.id FROM t", "unknown"),
+    (PG, "SELECT [t].id FROM t", "unknown"),
+    (MY, "SELECT [t].id FROM t", "unknown"),
+    (LITE, "SELECT [t].id, `t`.a FROM t", "read"),
+    # a quote in a quoted name opens no string, so it hides no call
+    (MY, "SELECT a AS `customer's name`, do_write(b) AS `customer's id` FROM t", "unknown"),
+    (LITE, "SELECT a AS `customer's name`, do_write(b) AS `customer's id` FROM t", "unknown"),
+    (MY, "SELECT a AS `customer's name`, b AS `customer's id` FROM t", "read"),
     # cut at an operator, or at a mark of another database
     (PG, "SELECT d #>> '{a}' FROM t FOR UPDATE", "unknown"),
     (PG, "SELECT a FROM t WHERE n = # p FOR UPDATE", "unknown"),
@@ -118,20 +129,64 @@ FORMS: tuple[tuple[str, str, Answer], ...] = (
     (MY, "SELECT a FROM t # note\n FOR UPDATE", "unknown"),
     (MY, "SELECT 'a\\' , f(1) , 'b'", "unknown"),
     (PG, "SELECT E'a\\'' FROM t", "unknown"),
-    # a comment that the text no longer has
+    (LITE, "SELECT a FROM t WHERE b LIKE:x AND do_write(a)", "unknown"),
+    # a backslash is a letter in SQLite; elsewhere a setting of the server decides
+    (LITE, "SELECT a FROM t WHERE b = 'x\\'", "read"),
+    (PG, "SELECT a FROM t WHERE b = 'x\\'", "unknown"),
+    # a placeholder in a literal: the driver writes a quoted value into it, whose quotes end the literal
+    (PG, "SELECT a FROM t WHERE b = '%(x)s'", "unknown"),
+    (MY, "SELECT a FROM t WHERE b = 'x%s'", "unknown"),
+    (MY, "SELECT a FROM t WHERE b LIKE 'x%%'", "read"),
+    # a lock past what the journal stores, or past what is scanned
+    (PG, f"SELECT {', '.join(LONG_LABELS)} FROM t FOR UPDATE", "unknown"),
+    (PG, f"SELECT {', '.join(LONG_LABELS)} FROM t", "read"),
+    (PG, f"SELECT a FROM t WHERE d = '{'x' * 20_001}' FOR UPDATE", "unknown"),
+    (PG, f"SELECT a FROM t WHERE d = '{'x' * 20_001}'", "unknown"),
+    # what MySQL runs, a hint, and a comment that two databases end in different places are no comments
     (MY, "SELECT a FROM t /*! FOR UPDATE */", "unknown"),
     (MY, "SELECT 1 /*!40001 , f(2) */ FROM t", "unknown"),
     (MY, "SELECT 1 /*M! , f(2) */ FROM t", "unknown"),
     (MY, "SELECT a /*! INTO OUTFILE '/tmp/x' */ FROM t", "unknown"),
-    (PG, "/* page */ SELECT a FROM t", "unknown"),
-    (PG, "SELECT a FROM t -- note", "unknown"),
+    (MY, "SELECT /*+ SET_VAR(sql_mode='') */ a FROM t", "unknown"),
+    (PG, "SELECT a /* x /* y */ , do_write(1) /* */ */ FROM t", "unknown"),
+    (LITE, "SELECT a -- x\r ' \n , do_write(1) -- '", "unknown"),
+    (MY, "SELECT 1 --do_write(1)", "unknown"),
+    (PG, "/* page */ SELECT a FROM t", "read"),
+    (PG, "SELECT a FROM t -- note", "read"),
+    (MY, "SELECT a -- note\n FROM t", "read"),
+    (PG, "SELECT a /* it's */ FROM t", "read"),
     # a secret's mask hides what follows it
     (PG, "SELECT a FROM t WHERE password=f(1)", "unknown"),
     # a function that has a schema, or that the list does not name
     (PG, "SELECT app.count(x) FROM t", "unknown"),
     (PG, "SELECT f(1)", "unknown"),
     (PG, "SELECT app.f(1)", "unknown"),
-    (PG, "SELECT lower(a) FROM t", "unknown"),
+    # a schema that is not the database's own is the application's
+    (PG, "SELECT pg_catalog.count(a) FROM t", "read"),
+    (PG, "SELECT app.pg_catalog.count(a) FROM t", "unknown"),
+    (MY, "SELECT pg_catalog.count(a) FROM t", "unknown"),
+    # a reserved word names a function behind a schema; PostgreSQL's JOIN does without one too
+    (PG, "SELECT room.join(5)", "unknown"),
+    (PG, "SELECT app.values(1)", "unknown"),
+    (PG, "SELECT app . exists (1)", "unknown"),
+    (PG, "SELECT join(1)", "unknown"),
+    (PG, "SELECT a FROM t WHERE a = join(1)", "unknown"),
+    (PG, "SELECT a FROM join((1))", "unknown"),
+    (PG, "SELECT a FROM t JOIN (SELECT b FROM u) AS x ON x.b = t.a", "read"),
+    (PG, "SELECT a FROM t LEFT OUTER JOIN (u AS u_1 JOIN v ON v.b = u_1.b) ON v.a = t.a", "read"),
+    (LITE, "SELECT a FROM t WHERE a = any(1)", "unknown"),
+    # the functions that each database has itself
+    (PG, "SELECT lower(a), upper(a), length(a), now(), current_timestamp FROM t", "read"),
+    (MY, "SELECT lower(a), upper(a), length(a), now(), current_timestamp FROM t", "read"),
+    (LITE, "SELECT lower(a), upper(a), length(a), current_timestamp FROM t", "read"),
+    (LITE, "SELECT now()", "unknown"),
+    (PG, "SELECT row_number() OVER (PARTITION BY a ORDER BY b) FROM t", "read"),
+    (MY, "SELECT row_number() OVER (PARTITION BY a ORDER BY b) FROM t", "read"),
+    (LITE, "SELECT row_number() OVER (PARTITION BY a ORDER BY b) FROM t", "read"),
+    (PG, "SELECT a FROM t WHERE a = $1::INTEGER AND b = %(b)s::UUID", "read"),
+    (PG, "SELECT a FROM t WHERE a = $1::mood", "unknown"),
+    (PG, "SELECT CAST(a AS DATETIME) FROM t", "unknown"),
+    (MY, "SELECT CAST(a AS DATETIME) FROM t", "read"),
     (PG, "SELECT nextval('s')", "unknown"),
     (PG, "SELECT setval('s', 5)", "unknown"),
     (PG, "SELECT pg_advisory_lock(1)", "unknown"),
@@ -200,13 +255,12 @@ FORMS: tuple[tuple[str, str, Answer], ...] = (
 @pytest.mark.parametrize(
     ("name", "raw", "answer"), FORMS, ids=[f"{i}-{name}-{answer}" for i, (name, _, answer) in enumerate(FORMS)]
 )
-def test_each_statement_form_gets_the_answer_its_stored_text_can_prove(name: str, raw: str, answer: Answer) -> None:
+def test_each_statement_form_gets_the_answer_that_the_statement_proves(name: str, raw: str, answer: Answer) -> None:
     assert _evaluate([(name, raw)]) == [answer]
 
 
-# ported: ReadOnlyCandidateTransactionTests.onlyAQueryOrSessionControlWithoutAWriteWordIsRead. Its two reads with a
-# comment and its ``set session x = 1`` are not reads here: the text does not show what was removed, and a rollback
-# undoes a SET.
+# ported: ReadOnlyCandidateTransactionTests.onlyAQueryOrSessionControlWithoutAWriteWordIsRead. Its ``set session
+# x = 1`` is no read here: a rollback undoes a SET.
 def test_only_a_query_or_transaction_control_without_a_write_word_is_read() -> None:
     reads = [
         "select * from tags",
@@ -214,12 +268,12 @@ def test_only_a_query_or_transaction_control_without_a_write_word_is_read() -> N
         "(select 1) union (select 2)",
         "with recent as (select * from tags) select * from recent",
         "values (1)",
+        "/* page */ select * from tags",
+        "-- audit\nselect 1",
         "savepoint s1",
         "select 1;",
     ]
     others = [
-        "/* page */ select * from tags",
-        "-- audit\nselect 1",
         "set session x = 1",
         "insert into tags values (1)",
         "update tags set label = ?",
@@ -247,7 +301,7 @@ def test_only_a_query_or_transaction_control_without_a_write_word_is_read() -> N
 
 @pytest.mark.parametrize("options", [{"expose_values": "FULL"}, {"mask_secrets": False}], ids=["full", "unmasked"])
 def test_no_statement_that_can_write_is_a_read_under_another_exposure(options: dict[str, Any]) -> None:
-    cannot_prove = [(name, raw) for name, raw, answer in FORMS if answer != "read" and '"t"."id"' not in raw]
+    cannot_prove = [(name, raw) for name, raw, answer in FORMS if answer != "read"]
     answers = _evaluate(cannot_prove, **options)
     assert [raw for (_, raw), answer in zip(cannot_prove, answers, strict=True) if answer == "read"] == []
 
@@ -275,6 +329,16 @@ EFFECTS: tuple[tuple[str, str], ...] = (
     ("/*M! do_write({arg}) */ + 1", "my"),
     ("a # do_write({arg})", "pg"),
     ("password=do_write({arg})", "pg my lite"),
+    ("app.join({arg})", "pg my"),
+    ("app{gap}.{gap}values{gap}({arg})", "pg my"),
+    ("app.exists({arg})", "pg my"),
+    ("join{gap}({arg})", "pg"),
+    ("any{gap}({arg})", "lite"),
+    ("now{gap}({arg})", "lite"),
+    ("{arg}::mood", "pg"),
+    ("app.lower({arg})", "pg my"),
+    ("`x'y`, do_write({arg}), `x'y`", "my lite"),
+    ('"x\'y", do_write({arg}), "x\'y"', "pg lite"),
 )
 CONTEXTS = (
     "SELECT {before}, {x} FROM t WHERE a = {after}",
@@ -301,7 +365,7 @@ STATEMENTS = (  # the effect is the statement's, not an expression's
     ("CALL{gap} do_write({before}, {after})", "pg my"),
     ("MERGE{gap} INTO t USING u ON t.a = {before} WHEN MATCHED THEN DELETE", "pg"),
 )
-GAPS = ("", " ", "\n\t", "/**/", "/* ( */", "/* ' */", "-- '\n", "/* */ ")
+GAPS = ("", " ", "\n\t", "/**/", "/* ( */", "/* ' */", "-- '\n", "/* */ ", '/* " */', '-- ` "\n')
 LITERALS = {
     "pg": ("1", "'x'", "'it''s'", "'--'", "'/*'", "'a\\'", "$$a'b$$", "$q$ ) $q$", "E'a\\'b'", "'('",
            "%(a)s", "$1", '"c"'),

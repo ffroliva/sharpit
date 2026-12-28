@@ -80,10 +80,10 @@ def test_sql_journal_event_offered_once_per_statement_with_bootui_fields():
         "callSite",
         "rowCount",
         "onEventLoop",
-        "textPartial",
+        "sqlEffect",
     }
     assert record["source"] == "sql"
-    assert record["textPartial"] is False
+    assert record.get("sqlEffect") == "read"
     assert record["sql"] == "select * from (select ? as n) where ? = ? or n = ?"
     assert record["failed"] is False
     assert record["provenance"] == "EXECUTION"
@@ -186,32 +186,64 @@ def test_sql_journal_event_content_is_this_exact_dict(monkeypatch: pytest.Monkey
             "callSite": None,
             "rowCount": None,  # no driver known to buffer the whole result
             "onEventLoop": None,  # no loop is known to serve the app
-            "textPartial": False,
+            "sqlEffect": "read",
         },
     )
 
 
+def _deliver(handle: Any, statement: str, dialect: str) -> dict[str, object]:
+    from sharpit.engine.sources import dispatch  # noqa: PLC0415
+    from sharpit.engine.sqltext import dialect_of_name  # noqa: PLC0415
+
+    known = dialect_of_name(dialect)
+    assert known is not None
+    event = dispatch.SqlEvent("sqlalchemy", statement, None, False, None, 0, 1, 1, None, "c1", None, known)
+    dispatch.deliver(event, [handle.context])
+    return _records(handle)[-1]
+
+
 @pytest.mark.parametrize(
-    ("statement", "partial"),
+    ("dialect", "statement", "effect"),
     [
-        ("select a from t", False),
-        ("select a from t where b - 1 = 2 / 3", False),
-        ("select a from t /*! FOR UPDATE */", True),
-        ("select a from t -- c", True),
-        ("select a from t # c", True),
-        ("select '\\' from t", True),
+        ("mysql", "select a from t", "read"),
+        ("mysql", "update t set a = 1", "write"),
+        ("mysql", "select f(a) from t", "unknown"),
+        ("mysql", "select a from t /*! FOR UPDATE */", "unknown"),
+        ("mysql", "select a from t -- c", "read"),
+        ("mysql", "select '\\' from t", "unknown"),
+        ("sqlite", "select '\\' from t", "read"),
+        ("mysql", "select a from `t`", "read"),
+        ("postgresql", "select a from `t`", "unknown"),
+        ("oracle", "select a from t", "unknown"),
     ],
 )
-def test_the_event_says_whether_the_statement_held_what_the_stored_text_drops(statement: str, partial: bool) -> None:
-    from sharpit.engine.sources import dispatch  # noqa: PLC0415
-    from sharpit.engine.sqltext import Dialect  # noqa: PLC0415
-
+def test_the_event_says_what_the_statement_does_in_its_own_database(dialect: str, statement: str, effect: str) -> None:
     handle, _ = _install()
-    event = dispatch.SqlEvent(
-        "sqlalchemy", statement, None, False, None, 0, 1, 1, None, "c1", None, Dialect.MYSQL_FAMILY
-    )
-    dispatch.deliver(event, [handle.context])
-    assert _records(handle)[0]["textPartial"] is partial
+    assert _deliver(handle, statement, dialect).get("sqlEffect") == effect
+
+
+def test_the_answer_comes_from_the_statement_as_sent_and_not_from_the_text_the_event_shows() -> None:
+    """The two texts are one: the first statement's comment runs in MySQL, and the journal shows none."""
+    handle, _ = _install()
+    lock, read = (_deliver(handle, sql, "mysql") for sql in ("select a from t /*! FOR UPDATE */", "select a from t"))
+    assert lock["sql"] == read["sql"]
+    assert [lock.get("sqlEffect"), read.get("sqlEffect")] == ["unknown", "read"]
+
+
+def test_a_paused_panel_and_every_exposure_keep_the_answer() -> None:
+    for options in ({}, {"expose_values": "FULL"}, {"expose_values": "METADATA_ONLY"}, {"mask_secrets": False}):
+        handle, _ = _install(**options)
+        recorder = handle.context.capture.sql_trace
+        assert recorder is not None
+        recorder.set_recording(False)
+        assert _deliver(handle, "select a from t", "sqlite").get("sqlEffect") == "read", options
+
+
+def test_no_part_of_the_statement_reaches_the_event_beyond_its_text() -> None:
+    handle, _ = _install()
+    event = _deliver(handle, "select a /* note-one */ from t where b = 'value-two' and do_it(c)", "postgresql")
+    assert "note-one" not in repr(event)
+    assert "value-two" not in repr(event)
 
 
 @pytest.mark.parametrize(
