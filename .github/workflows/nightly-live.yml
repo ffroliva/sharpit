@@ -9,6 +9,9 @@ on:
     branches: [main, mvp, "release/**"]
     paths:
       - "src/sharpit/engine/collectors/oracle/**"
+      - "src/sharpit/engine/tools04/_dbread.py"
+      - "src/sharpit/engine/tools04/oracle.py"
+      - "src/sharpit/fastapi/routes/oracle.py"
       - "src/sharpit/engine/sqla/readonly.py"
       - "src/sharpit/engine/dbread.py"
       - "src/sharpit/engine/masking.py"
