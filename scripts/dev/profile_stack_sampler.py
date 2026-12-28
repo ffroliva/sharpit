@@ -1288,7 +1288,7 @@ def version_matrix_commands() -> tuple[tuple[str, str], ...]:
 
 
 # ---------------------------------------------------------------------------
-# Step 3: Waiting or working (idle frame list recognition)
+# 3. Waiting or working (idle frame list recognition)
 # ---------------------------------------------------------------------------
 
 
@@ -1307,16 +1307,17 @@ class IdleRow:
 
 def _sample_single_thread(
     scenario: str,
-    target_fn: Callable[[threading.Event, threading.Event], None],
+    target_fn: Callable[[threading.Event, threading.Event, list[Callable[[], None]]], None],
     duration_s: float,
 ) -> IdleRow:
     entered = threading.Event()
     stop = threading.Event()
     tid_box: list[int] = []
+    wakers: list[Callable[[], None]] = []
 
     def _wrapper() -> None:
         tid_box.append(threading.get_ident())
-        target_fn(entered, stop)
+        target_fn(entered, stop, wakers)
 
     thread = threading.Thread(target=_wrapper, name=f"idle-{scenario}", daemon=True)
     thread.start()
@@ -1329,6 +1330,9 @@ def _sample_single_thread(
     finally:
         stats = sampler.stop()
         stop.set()
+        for wake in wakers:
+            with contextlib.suppress(Exception):
+                wake()
         thread.join(timeout=2.0)
     top = "none"
     if stats.top_frames:
@@ -1337,73 +1341,86 @@ def _sample_single_thread(
     return IdleRow(scenario, True, stats.total_samples, stats.idle_samples, top)
 
 
-def _wait_select(entered: threading.Event, stop: threading.Event) -> None:
+def _wait_selector(
+    selector_cls: type[selectors.BaseSelector],
+    entered: threading.Event,
+    stop: threading.Event,
+    wakers: list[Callable[[], None]],
+) -> None:
     sock_a, sock_b = socket.socketpair()
-    sel = selectors.SelectSelector()
+    sel = selector_cls()
     sel.register(sock_a, selectors.EVENT_READ)
+    wakers.append(lambda: sock_b.send(b"x"))
     try:
         entered.set()
         while not stop.is_set():
-            sel.select(timeout=0.05)
+            sel.select(timeout=2.0)
     finally:
         sel.close()
         sock_a.close()
         sock_b.close()
 
 
-def _wait_epoll(entered: threading.Event, stop: threading.Event) -> None:
+def _wait_select(entered: threading.Event, stop: threading.Event, wakers: list[Callable[[], None]]) -> None:
+    _wait_selector(selectors.SelectSelector, entered, stop, wakers)
+
+
+def _wait_epoll(entered: threading.Event, stop: threading.Event, wakers: list[Callable[[], None]]) -> None:
     epoll_cls = getattr(selectors, "EpollSelector", None)
     if epoll_cls is None:
         entered.set()
         return
-    sel = epoll_cls()
-    try:
-        entered.set()
-        while not stop.is_set():
-            sel.select(timeout=0.05)
-    finally:
-        sel.close()
+    _wait_selector(epoll_cls, entered, stop, wakers)
 
 
-def _wait_proactor(entered: threading.Event, stop: threading.Event) -> None:
+def _wait_proactor(entered: threading.Event, stop: threading.Event, wakers: list[Callable[[], None]]) -> None:
     loop = asyncio.new_event_loop()
     try:
 
         async def _idle() -> None:
+            done = asyncio.Event()
+            wakers.append(lambda: loop.call_soon_threadsafe(done.set))
             entered.set()
-            while not stop.is_set():
-                await asyncio.sleep(0.05)
+            while not stop.is_set() and not done.is_set():
+                await done.wait()
 
         loop.run_until_complete(_idle())
     finally:
         loop.close()
 
 
-def _wait_queue(entered: threading.Event, stop: threading.Event) -> None:
+def _wait_queue(entered: threading.Event, stop: threading.Event, wakers: list[Callable[[], None]]) -> None:
     q: queue.Queue[int] = queue.Queue()
+    wakers.append(lambda: q.put(0))
     entered.set()
     while not stop.is_set():
         with contextlib.suppress(queue.Empty):
-            q.get(timeout=0.05)
+            q.get(timeout=2.0)
 
 
-def _wait_condition(entered: threading.Event, stop: threading.Event) -> None:
+def _wait_condition(entered: threading.Event, stop: threading.Event, wakers: list[Callable[[], None]]) -> None:
     cond = threading.Condition()
+
+    def _wake() -> None:
+        with cond:
+            cond.notify_all()
+
+    wakers.append(_wake)
     entered.set()
     with cond:
         while not stop.is_set():
-            cond.wait(timeout=0.05)
+            cond.wait(timeout=2.0)
 
 
-def _busy_control(entered: threading.Event, stop: threading.Event) -> None:
+def _busy_control(entered: threading.Event, stop: threading.Event, _wakers: list[Callable[[], None]]) -> None:
     entered.set()
     acc = 0
     while not stop.is_set():
-        acc ^= _cpu_leaf(150)
+        acc ^= _cpu_leaf(1_000)
 
 
 def run_idle_check(cfg: ProfileConfig) -> list[IdleRow]:
-    """Step 3: share of idle samples recognised by ``IDLE_FRAMES`` plus a working control."""
+    """Measure the share of idle samples recognised by ``IDLE_FRAMES`` alongside a working control."""
     rows: list[IdleRow] = [_sample_single_thread("select", _wait_select, cfg.idle_duration_s)]
     if hasattr(selectors, "EpollSelector"):
         rows.append(_sample_single_thread("epoll", _wait_epoll, cfg.idle_duration_s))
@@ -1611,7 +1628,7 @@ def _print_attribution(report: AttributionReport, versions: dict[str, str]) -> N
 
 
 def _print_idle(rows: list[IdleRow]) -> None:
-    print("\n=== Step 3: Waiting vs working frame list recognition (10 ms sampler) ===")
+    print("\n=== 3. Waiting vs working frame list recognition (10 ms sampler) ===")
     header = f"{'Scenario':<20} {'Samples':>8} {'Idle':>8} {'Share':>9} {'Most common top frame'}"
     print(header)
     print("-" * (len(header) + 16))
@@ -1619,10 +1636,7 @@ def _print_idle(rows: list[IdleRow]) -> None:
         if not row.available:
             print(f"{row.scenario:<20} {'n/a':>8} {'n/a':>8} {'n/a':>9} {row.top_frame}")
         else:
-            print(
-                f"{row.scenario:<20} {row.samples:>8d} {row.idle_recognised:>8d} "
-                f"{row.share_pct:>8.2f}% {row.top_frame}"
-            )
+            print(f"{row.scenario:<20} {row.samples:>8d} {row.idle_recognised:>8d} {row.share_pct:>8.2f}% {row.top_frame}")
 
 
 def _print_churn(report: ChurnReport) -> None:

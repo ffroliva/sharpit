@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import queue
 import sys
 import threading
@@ -88,10 +89,8 @@ def test_idle_frame_list_recognises_queue_wait_and_excludes_working_frame() -> N
         tid_box.append(threading.get_ident())
         entered.set()
         while not stop.is_set():
-            try:
+            with contextlib.suppress(queue.Empty):
                 q.get(timeout=0.05)
-            except queue.Empty:
-                pass
 
     th = threading.Thread(target=_waiter, daemon=True)
     th.start()
