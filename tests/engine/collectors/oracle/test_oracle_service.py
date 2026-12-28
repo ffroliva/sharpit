@@ -770,11 +770,17 @@ def test_a_connection_that_becomes_free_in_time_is_used() -> None:
     assert asyncio.run(run())["status"] == "READ"
 
 
+def _hide_the_full_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the service's own look finds a free connection, as when the application takes the last one just after it."""
+    seen = {**vars(sqla), "maximum_pool_size": lambda _pool: None}
+    monkeypatch.setattr(service, "sqla", SimpleNamespace(**seen))
+
+
 def test_the_pools_own_timeout_has_the_same_reason(monkeypatch: pytest.MonkeyPatch) -> None:
     """The application takes the last connection between the look at the pool and the checkout."""
     server = _server()
     ctx, engine = _one(server, pool_timeout=0.01)
-    monkeypatch.setattr(sqla, "maximum_pool_size", lambda _pool: None)
+    _hide_the_full_pool(monkeypatch)
     with engine.connect():
         report = _read(ctx)
     assert report["dataSources"][0]["message"] == POOL_FULL
@@ -786,7 +792,7 @@ def test_the_wall_timeout_without_a_connection_names_both_possible_causes(
     monkeypatch.setattr(service, "READ_BUDGET", 0.5)
     monkeypatch.setattr(service, "STATEMENT_TIMEOUT", 0.05)
     monkeypatch.setattr(dbread, "WALL_MARGIN", 0.05)
-    monkeypatch.setattr(sqla, "maximum_pool_size", lambda _pool: None)
+    _hide_the_full_pool(monkeypatch)
     server = _server()
     ctx, engine = _one(server, driver, pool_timeout=10.0)
     sync = getattr(engine, "sync_engine", engine)
@@ -856,7 +862,7 @@ def test_a_cancelled_request_during_the_pool_check_releases_the_flight(
 def test_a_cancelled_request_during_the_checkout_releases_the_flight_and_connection(
     driver: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(sqla, "maximum_pool_size", lambda _pool: None)
+    _hide_the_full_pool(monkeypatch)
     server = _server(timeout=9000)
     ctx, engine = _one(server, driver, pool_timeout=10.0)
     sync = getattr(engine, "sync_engine", engine)
