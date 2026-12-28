@@ -70,7 +70,7 @@ def test_pauses_during_the_slowest_requests_more_often_than_during_the_others_ar
     assert found["subject"] == "GET /api/report"
     assert found["sentence"] == (
         "A garbage-collection pause completed during 3 of `GET /api/report`'s 5 slowest requests (60 %), against 20 % "
-        "of its other 5 requests; the pauses overlapped those requests for 15 ms."
+        "of its other 5 requests; summed over those requests, the pauses overlapped them for 15 ms."
     )
     assert (found["eligible"], found["affected"]) == (5, 3)
     assert found["exemplarRequestIds"] == ["r11", "r10", "r8"]
