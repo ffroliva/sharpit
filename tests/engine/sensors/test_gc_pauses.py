@@ -187,6 +187,41 @@ def test_more_pauses_than_are_kept_are_a_floor_and_the_lost_ones_are_counted(
     assert journal.status()["dropped"]["gc"] == 3
 
 
+def test_a_pause_that_another_thread_is_still_writing_is_not_read(clock: Clock, make: Callable[[], GcPauses]) -> None:
+    """A thread can lose the interpreter lock inside the callback, after its first number and before its last."""
+    pauses = make()
+    start = clock.now
+    for _ in range(CAPACITY):
+        clock.collection(MS, generation=1)
+
+    class _Interrupted(dict[str, int]):
+        def __getitem__(self, key: str) -> int:
+            slot = gc_pauses._recorded % (len(gc_pauses._ring) // gc_pauses._FIELDS) * gc_pauses._FIELDS
+            for field in range(gc_pauses._FIELDS):
+                gc_pauses._ring[slot + field] = 77 * MS
+            raise RuntimeError("the thread stops here")
+
+    gc_pauses._on_collection("start", {"generation": 2})
+    clock.now += 5 * MS
+    gc_pauses._on_collection("stop", _Interrupted())
+    event: dict[str, Any] = {"startNanos": start, "durationNanos": clock.now - start}
+    pauses.charge(event)
+    assert event["gcPauses"] == CAPACITY
+    assert event["gcPauseNanos"] == CAPACITY * MS
+    assert event["gcOldestGeneration"] == 1
+
+
+def test_pauses_overwritten_while_the_ring_is_read_are_left_out(clock: Clock, make: Callable[[], GcPauses]) -> None:
+    make()
+    for _ in range(CAPACITY):
+        clock.collection(MS)
+    reading = gc_pauses._latest()
+    next(reading)
+    for _ in range(5):
+        clock.collection(MS)
+    assert len(list(reading)) == CAPACITY - 1 - 5
+
+
 def test_the_oldest_generation_is_the_highest_number(clock: Clock, make: Callable[[], GcPauses]) -> None:
     pauses = make()
     start = clock.now

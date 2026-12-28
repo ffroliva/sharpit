@@ -11,8 +11,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
   others: it reports a route when garbage-collection pauses of 1 ms or more completed during at least two of the slowest
   requests, and at least twice as often as during the others. It says that a pause completed during a request, never that
   it caused the latency. While requests are recorded, sharpit keeps one function in `gc.callbacks` to measure the pauses,
-  and it changes no setting of the collector. The pauses are the `gc` source of the runtime journal, and an `http` event
-  has `gcPauses`, `gcPauseNanos` and `gcOldestGeneration`. Suspending the recording removes the function. On a
+  and it changes no setting of the collector. The pauses are the `gc` source of the runtime journal, and the `http` event
+  of a request has their number in `gcPauses`, the time they overlapped it and the oldest generation. Suspending the recording removes the function. On a
   free-threaded Python build the pauses are not assessed, and the check says so.
 - The console shows adaptive request sampling (`SHARPIT_RUNTIME_JOURNAL_SAMPLING_ENABLED=true`). Live Activity has a line
   with its state now (`active` above the threshold, else `quiet`) and how many requests were selected and not selected,

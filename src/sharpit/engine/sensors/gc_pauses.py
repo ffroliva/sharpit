@@ -37,8 +37,9 @@ NOT_MEASURED = (
 )
 
 _FIELDS = 4  # generation, start, duration, shorter collections since the pause before
-_ring = array("q", bytes(8 * _FIELDS * CAPACITY))
-_recorded = 0  # pauses ever written; the next one goes to ``_recorded % CAPACITY``
+_SLOTS = CAPACITY + 1  # one to spare: a pause is written over one that no reader asks for any more
+_ring = array("q", bytes(8 * _FIELDS * _SLOTS))
+_recorded = 0  # pauses ever written; the next one goes to ``_recorded % _SLOTS``
 _shorter = 0  # collections under the threshold since the last pause
 _started = 0  # the running collection's start, 0 for none
 _armed: set[GcPauses] = set()  # one callback serves every application of the process
@@ -59,7 +60,7 @@ def _on_collection(phase: str, info: dict[str, int]) -> None:
         if now - started < THRESHOLD_NS:
             _shorter += 1
             return
-        at = _recorded % CAPACITY * _FIELDS
+        at = _recorded % _SLOTS * _FIELDS
         _ring[at] = info["generation"]
         _ring[at + 1] = started
         _ring[at + 2] = now - started
@@ -82,7 +83,7 @@ def installed() -> bool:
 def _latest() -> Iterator[tuple[int, int, int, int, int]]:
     """``(number, generation, start, duration, shorter)``, newest first, without a pause overwritten meanwhile."""
     for number in range(_recorded - 1, max(_recorded - CAPACITY, 0) - 1, -1):
-        at = number % CAPACITY * _FIELDS
+        at = number % _SLOTS * _FIELDS
         generation, started, duration, shorter = _ring[at : at + _FIELDS]
         if _recorded - number > CAPACITY:
             return

@@ -14,12 +14,13 @@ collection held the process, so that `gc-inflated-latency` can compare the slowe
 - The function takes no lock, writes no journal event, creates no object that the collector tracks and never raises. It
   writes four integers into a ring of 256 pauses. The end of the next recorded request reads the ring.
 - A collection of 1 ms or more is a pause. A shorter one is only counted.
-- A pause is charged to every request it overlapped, with the time of the overlap. A request carries three numbers:
-  `gcPauses`, `gcPauseNanos` and `gcOldestGeneration`, and a flag when more pauses ran than the ring holds. The `gc`
-  journal event carries the start, the length, the generation and the number of shorter collections before it.
-- One function serves every application of the process. It is registered when the first application starts to record and
-  removed when recording is suspended or the last application is uninstalled.
-- A request that began before the function was registered carries none of the three numbers, which means "not measured".
+- A pause is charged to every request it overlapped, with the time of the overlap. The `http` event of a request has
+  `gcPauses`, and with at least one pause also `gcPauseNanos` and `gcOldestGeneration`. `gcPausesTruncated` is there
+  when more pauses may have run than the ring holds. The `gc` event of a pause has its start, its length, its generation
+  and the number of shorter collections before it.
+- One function serves every application of the process. It is registered with the first application that records
+  requests and removed when recording is suspended or the last application is uninstalled.
+- A request that began before the function was registered has none of these keys, which means "not measured".
 - On a free-threaded interpreter the function is not registered, and the check says that pauses are not assessed there.
 
 ## Rationale
