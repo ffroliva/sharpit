@@ -23,15 +23,10 @@ from sharpit.engine.testsession.runtime_gate import SINK_KIND, Evidence, GateRes
 
 REFUSED = "anonymous-data-reach"
 SITE = "app.repo:OwnerRepository.find"
-HTTP = {
-    "source": "http",
-    "events": 3,
-    "byRequestId": 3,
-    "byExecutionId": 0,
-    "byTraceId": 0,
-    "unlinked": 0,
-    "dropped": 0,
-}
+_LINKED = {"byRequestId": 3, "byExecutionId": 0, "byTraceId": 0, "unlinked": 0}
+HTTP = {"source": "http", "events": 3, **_LINKED, "dropped": 0}
+SQL = {**HTTP, "source": "sql"}
+SQL_CHECK = "repeated-selects"  # the check of Runtime Insights that says whether SQL was recorded, wholly or in part
 PASSED = GateResult(SINK_KIND, "PASS")
 ABSENT: Any = object()
 
@@ -84,15 +79,18 @@ def _sinks(
     return {**report, **changes}
 
 
-def _view(requests: int = 3, complete: Any = True, **changes: Any) -> dict[str, Any]:
-    """The answer of ``get_runtime_insights``."""
+def _view(
+    requests: int = 3, complete: Any = True, *, statements: int = 3, sql: str | None = None, **changes: Any
+) -> dict[str, Any]:
+    """The answer of ``get_runtime_insights``; ``sql`` is what it says of ``SQL_CHECK`` when that is not evaluated."""
+    not_run = [f"{REFUSED}: NOT_APPLICABLE, sharpit observes no authorization decision"]
     window = agent_view._WindowCoverage(
         requests=requests,
-        coverage=[dict(HTTP)] if requests else [],
-        not_run=[f"{REFUSED}: NOT_APPLICABLE, sharpit observes no authorization decision"],
+        coverage=[dict(HTTP), {**SQL, "byRequestId": statements}] if requests else [],
+        not_run=not_run if sql is None else [*not_run, f"{SQL_CHECK}: {sql}"],
         not_exercised=[],
         not_exercised_omitted=0,
-        evaluated_checks=["exception-hotspots"],
+        evaluated_checks=[SQL_CHECK] if sql is None else [],
         complete_window=complete,
         exercised_owner_counts={},
     )
@@ -339,8 +337,30 @@ def test_a_row_of_another_sensor_contradicts_the_query() -> None:
 def test_a_sensor_listed_twice_is_not_assessed() -> None:
     report = _sinks()
     report["sensors"].insert(0, {**report["sensors"][-1], "state": "disabled"})
-    twice = [sensor["id"] for sensor in report["sensors"]].count(report["sensors"][0]["id"])
-    assert (twice, _judge(report)) == (2, _not_assessed("SENSOR_NOT_RECORDING"))
+    assert _judge(report) == _not_assessed("SENSOR_NOT_RECORDING")
+
+
+SQL_OFF = "UNAVAILABLE, SQL capture is disabled (SHARPIT_SQL_TRACE_ENABLED=false), so no statement is recorded."
+SQL_IDLE = "INSUFFICIENT, No eligible work was recorded for this check."
+
+
+@pytest.mark.parametrize(
+    ("sql", "statements"),
+    [
+        (SQL_OFF, 0),
+        ("EVALUATED, partly: SQL capture is suspended for sqlite3 (its hook is detached)", 3),
+        ("INSUFFICIENT, 3 statements were not read", 3),
+        ("NOT_APPLICABLE", 0),
+        (SQL_IDLE, 0),
+        (None, 0),
+    ],
+)
+def test_sql_that_was_not_wholly_recorded_in_a_request_is_not_assessed(sql: str | None, statements: int) -> None:
+    assert _judge(_sinks(), _view(sql=sql, statements=statements)) == _not_assessed("SQL_NOT_RECORDED")
+
+
+def test_a_view_that_does_not_name_the_sql_check_is_not_assessed() -> None:
+    assert _judge(_sinks(), _view(evaluatedChecks=["exception-hotspots"])) == _not_assessed("SQL_NOT_RECORDED")
 
 
 def test_an_unknown_kind_is_not_assessed_beside_a_known_one() -> None:
@@ -379,7 +399,7 @@ UNREAD_TEXT = {
     "insights.unavailableReason", "insights.query", "insights.checksNotRun", "insights.checksNotRun.0",
     "insights.observations", "insights.omitted", "insights.notExercised", "insights.notExercisedOmitted",
     "insights.limitations", "insights.limitations.0", "insights.next", "insights.insufficient", "insights.partial",
-    "insights.evaluatedChecks", "insights.evaluatedChecks.0", "insights.exercisedOwnerCounts",
+    "insights.exercisedOwnerCounts",
 }  # fmt: skip
 UNREAD_KEYS = {
     "sensors": {"group", "label", "reason", "rows", "occurrences", "hooks", "toggle"},
@@ -413,6 +433,8 @@ def _broken(reports: dict[str, Any], path: tuple[Any, ...], value: Any) -> dict[
 
 def _unread(path: tuple[Any, ...], reports: dict[str, Any]) -> bool:
     name = ".".join(map(str, path))
+    if path[1:] == ("coverage", 1, "byRequestId"):  # the statements of requests
+        return False
     if name in UNREAD_TEXT or (len(path) == 4 and path[3] in UNREAD_KEYS.get(path[1], ())):
         return True
     if len(path) < 3 or path[1] != "sensors":
@@ -441,7 +463,9 @@ def _survivors() -> tuple[set[str], set[str], int]:
 
 def test_no_broken_value_of_a_key_that_is_read_passes() -> None:
     read, unread, judged = _survivors()
-    assert (read, bool(unread), judged > 1000) == (set(), True, True)
+    assert read == set()
+    assert unread  # a mutant that changes nothing is seen, so the empty set above is a finding
+    assert judged > 1000
 
 
 def test_a_whole_report_that_is_no_report_does_not_pass() -> None:
@@ -466,9 +490,9 @@ def test_the_counters_of_two_applications_are_added_and_judged_once() -> None:
 
 
 def test_every_counter_is_added() -> None:
-    one = Evidence(1, ("a:b",), ("ERROR",), 2, 3, 4, 5, 6, 7)
-    two = Evidence(10, ("a:c", "a:b"), ("ERROR", "UNAVAILABLE"), 20, 30, 40, 50, 60, 70)
-    assert gate.merge([one, two]) == Evidence(11, ("a:b", "a:c"), ("ERROR", "UNAVAILABLE"), 22, 33, 44, 55, 66, 77)
+    one = Evidence(1, ("a:b",), ("ERROR",), 2, 3, 4, 5, 6, 7, 8)
+    two = Evidence(10, ("a:c", "a:b"), ("ERROR", "UNAVAILABLE"), 20, 30, 40, 50, 60, 70, 80)
+    assert gate.merge([one, two]) == Evidence(11, ("a:b", "a:c"), ("ERROR", "UNAVAILABLE"), 22, 33, 44, 55, 66, 77, 88)
 
 
 def test_merged_call_sites_stay_at_five() -> None:
@@ -485,12 +509,38 @@ def test_merged_call_sites_stay_at_five() -> None:
         (_sinks(off=("files",)), _view(), "SENSOR_NOT_RECORDING"),
         (_sinks(), _view(complete=False), "PARTIAL_CAPTURE"),
         ({"available": False}, _view(), "UNAVAILABLE"),
+        (_sinks(), _view(sql=SQL_OFF, statements=0), "SQL_NOT_RECORDED"),
     ],
 )
 def test_one_application_that_cannot_be_assessed_blocks_the_others(report: Any, view: Any, reason: str) -> None:
     clean = gate.read(_sinks(skipped=0, held=9, checked=9), _view())
     merged = gate.merge([clean, gate.read(report, view), clean])
     assert gate.judge([SINK_KIND], merged) == (_not_assessed(reason),)
+
+
+def test_a_process_whose_requests_ran_no_statement_does_not_block_the_others() -> None:
+    merged = gate.merge([gate.read(_sinks(), _view(sql=SQL_IDLE, statements=0)), gate.read(_sinks(), _view())])
+    assert gate.judge([SINK_KIND], merged) == (PASSED,)
+
+
+GOOD = {"requests": 1, "values": 1, "checks": 1, "statements": 1}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"requests": True}, {"values": 1.5}, {"checks": "x"}, {"statements": None}, {"left_out": -1},
+        {"unconfirmed": -1}, {"omitted": math.nan}, {"affected": -1}, {"gaps": ("future gap",)}, {"gaps": None},
+        {"gaps": ["ERROR"]}, {"call_sites": ("select * from private",)}, {"call_sites": (1,)}, {"call_sites": None},
+    ],
+)  # fmt: skip
+def test_evidence_that_is_not_sound_poisons_the_sum(change: dict[str, Any]) -> None:
+    parts = [Evidence(**{**GOOD, **change}), Evidence(**GOOD, left_out=0, unconfirmed=1), Evidence(omitted=1)]
+    assert gate.judge([SINK_KIND], gate.merge(parts)) == (_not_assessed("ERROR"),)
+
+
+def test_evidence_that_is_not_sound_is_not_judged() -> None:
+    assert gate.judge([SINK_KIND], Evidence(**{**GOOD, "values": 1.5})) == (_not_assessed("ERROR"),)
 
 
 def test_one_violation_is_enough() -> None:

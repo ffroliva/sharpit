@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -376,6 +377,16 @@ def _gate(tmp_path: Path, hook: Hook, *paths: str, **options: Any) -> GateResult
     def plain(name: str) -> str:
         return "ok"
 
+    connection = sqlite3.connect(":memory:", check_same_thread=False)
+
+    @app.get("/sql/{name}")
+    def query(name: str) -> str:
+        return str(connection.execute(f"SELECT '{name}'").fetchone()[0])
+
+    @app.get("/bound/{name}")
+    def bound(name: str) -> str:
+        return str(connection.execute("SELECT ?", (name,)).fetchone()[0])
+
     def answer(name: str, query: str) -> Any:  # None: the tool is not served
         result = _rpc(client, "tools/call", {"name": name, "arguments": {"query": query}}).get("result", {})
         return result.get("structuredContent")
@@ -384,6 +395,7 @@ def _gate(tmp_path: Path, hook: Hook, *paths: str, **options: Any) -> GateResult
         statuses = {client.get(path).status_code for path in paths}
         reports = answer(TOOL, "security-sinks"), answer("get_runtime_insights", SINK_KIND)
     handle.uninstall_capture()
+    connection.close()
     assert statuses <= {200}
     return evaluate([SINK_KIND], *reports)[0]
 
@@ -393,8 +405,14 @@ def test_the_runtime_gate_finds_request_input_in_a_file_path(tmp_path: Path, hoo
     assert result == GateResult(SINK_KIND, "VIOLATION", "-", 2, (f"{__name__}:Hook.fire",))
 
 
-def test_the_runtime_gate_passes_a_sink_that_no_request_input_reached(tmp_path: Path, hook: Hook) -> None:
-    assert _gate(tmp_path, hook, f"/fixed/{SEEDED}") == GateResult(SINK_KIND, "PASS")
+def test_the_runtime_gate_finds_request_input_in_sql_text(tmp_path: Path, hook: Hook) -> None:
+    result = _gate(tmp_path, hook, f"/sql/{SEEDED}", f"/sql/{SEEDED[::-1]}")
+    assert result.status == "VIOLATION"
+    assert result.affected == 2
+
+
+def test_the_runtime_gate_passes_statements_that_bind_the_request_input(tmp_path: Path, hook: Hook) -> None:
+    assert _gate(tmp_path, hook, f"/bound/{SEEDED}", f"/fixed/{SEEDED}") == GateResult(SINK_KIND, "PASS")
 
 
 @pytest.mark.parametrize(
@@ -406,6 +424,8 @@ def test_the_runtime_gate_passes_a_sink_that_no_request_input_reached(tmp_path: 
         ((f"/fixed/{SEEDED}",), {"agent_sensors": ("processes", "security-sinks")}, "SENSOR_NOT_RECORDING"),
         ((f"/fixed/{SEEDED}",), {"runtime_journal_enabled": False}, "ERROR"),
         ((f"/fixed/{SEEDED}",) * 20, SAMPLED, "PARTIAL_CAPTURE"),
+        ((f"/sql/{SEEDED}", f"/fixed/{SEEDED}"), {"sql_trace_enabled": False}, "SQL_NOT_RECORDED"),
+        ((f"/fixed/{SEEDED}",), {}, "SQL_NOT_RECORDED"),
     ],
 )
 def test_the_runtime_gate_does_not_assess_incomplete_evidence(

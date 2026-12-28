@@ -98,6 +98,7 @@ class Evidence:
     checks: int = 0
     unconfirmed: int = 0
     omitted: int = 0
+    statements: int = 0
 
 
 class _Gap(Exception):
