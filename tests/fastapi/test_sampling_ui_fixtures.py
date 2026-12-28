@@ -79,7 +79,7 @@ def _forget_earlier_pools(monkeypatch: pytest.MonkeyPatch) -> None:
     """The record of the pools is one per process: the pools of earlier tests change the words of an insight."""
     monkeypatch.setattr(leases, "_marks", {})
     for name in ("_gone", "_leaks"):
-        monkeypatch.setattr(leases, name, collections.deque())
+        monkeypatch.setattr(leases, name, collections.deque[leases.PoolMarks]())
     for name in ("_left_out", "_lost", "_leaks_lost"):
         monkeypatch.setattr(leases, name, False)
 
