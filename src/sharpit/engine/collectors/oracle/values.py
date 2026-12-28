@@ -15,12 +15,14 @@ _DIGITS = re.compile(r"\d+")
 # older servers). A character that does not fit can leave up to three of them free. A client identifier is never cut:
 # the server refuses one of more than 64 bytes.
 _KEPT = {"module": (64,), "action": (64,), "program": (48, 84), "machine": (64,)}
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\s]+")
+# C0/C1 control characters outside \s (\x09-\x0d, \x1c-\x1f, \x85), plus \s
+_CONTROL = re.compile(r"[\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f\s]+")
 _SCHEME = re.compile(r"[a-z][\w+.-]*://", re.IGNORECASE | re.ASCII)
 _USER_PARAMETER = re.compile(r"([?&;]user(?:name)?=)[^&;\s]*", re.IGNORECASE)
 # the masker has these pairs too, but not when values are shown in full or masking is off
 _PASSWORD = re.compile(
-    r"""((?:passw(?:or)?d|pwd)["'\\]*+\s*+(?::?=>?|:)\s*+)(?:"[^"]*"?|'[^']*'?|[^\s)\]}"'])++""", re.IGNORECASE
+    r"""((?:passw(?:or)?d|pwd)["'\\]*+\s*+(?::?=>?|:)\s*+)(?:"[^"]*"?|'[^']*'?|[^\s)\]}"'])++""",  # NOSONAR - splitting key/value loses backtracking across (?::?=>?|:) and narrows masking  # noqa: E501
+    re.IGNORECASE,
 )
 _IDENTIFIED_BY = re.compile(r"(identified\W++by\b).*", re.IGNORECASE | re.DOTALL)
 
