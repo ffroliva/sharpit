@@ -56,10 +56,15 @@ the outbound URL check of the `security-sinks` sensor finds that function by its
 - When another tool wrapped a client after sharpit did, uninstalling leaves sharpit's function inside that wrap. It then
   passes every call through.
 - A call of another client, of `http.client` used directly or of a compiled library is not recorded.
+- A recorded call ends at the last response head that `http.client` read during it, if there is one. A direct
+  `http.client` call that a hook makes inside the recorded call can therefore set that time.
+- An address of another protocol (`file:`, `data:`, `ftp:`) is no HTTP call and is not recorded. A call of a wrapped
+  client whose address names no HTTP host, such as `http+docker:`, counts as lost.
 - A model call without an OpenTelemetry span in the calling context appears as an outbound call.
 
 ## Enforced by
 
-- `tests/engine/test_import_boundary.py` permits the clients' names in that one file.
+- `tests/engine/test_import_boundary.py` refuses an import of a client in every module, and holds the list of the replaced
+  methods in `AGENTS.md` to the ones the module replaces.
 - `tests/engine/capture/test_outbound.py` covers the events, planted secrets, other tools' wraps and removal.
 - `tests/engine/capture/test_outbound_overhead.py` holds the cost of a call to a budget.
