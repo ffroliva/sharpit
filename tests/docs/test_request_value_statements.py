@@ -33,7 +33,8 @@ def _prose(path: Path) -> str:
         "`get_sql_traces` lists the statement",
         "The request that first imports Jinja2, `httpx`, `httpx2`, or `aiohttp` is not checked",
         "A value shorter than 4 characters is never matched, and only `requestValuesTooShort` counts it",
-        "`requestValueSqlChecks` must be above 0 and `sqlNotRecorded` empty",
+        "`requestValueSqlChecks` must be above 0",
+        "`requestValueGaps` must be empty",
     ],
 )
 def test_the_playbook_ties_an_empty_report_to_the_sensor_that_watched_the_sink(path: Path, said: str) -> None:

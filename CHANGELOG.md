@@ -177,9 +177,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
   but the sensor has not been on. The sensor's reason names four more
   causes of a check that was not made.
 - `get_side_effects` and `sharpit side-effects` also answer `requestValueSqlChecks` (SQL statements compared with a
-  value of their own request), `requestValuesTooShort`, `requestValueGaps` (the skipped checks by cause) and
-  `sqlNotRecorded`: the sources and drivers whose SQL statements were not compared, such as `aiosqlite` or `psycopg`
-  called beside SQLAlchemy.
+  value of their own request), `requestValuesTooShort`, `requestsWithValues` and `requestValueGaps`: what was not
+  compared, by reason, such as a driver called beside SQLAlchemy, a library first imported by a request, a sensor that
+  was off, or work after the response. An empty object means that nothing was left out.
+- During a request the files sensor also compares a path under `sys.prefix` with the request's values, for an
+  application that keeps its data in `/usr/local`. A module that Python imports is not compared.
 
 ### Changed
 
