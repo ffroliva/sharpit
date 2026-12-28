@@ -686,8 +686,17 @@ class FastApiIntrospector:
 
     def _row(self, info: RouteInfo) -> RouteInfo:
         """The one place a declared path is masked; the template as written stays beside it, for matching only."""
-        masked: RouteInfo = replace(info, path=self.shown(info.path), declared=info.path)
-        return masked
+        return RouteInfo(
+            methods=info.methods,
+            path=self.shown(info.path),
+            handler=info.handler,
+            host=info.host,
+            produces=info.produces,
+            consumes=info.consumes,
+            name=info.name,
+            exercise_supported=info.exercise_supported,
+            declared=info.path,
+        )
 
     @staticmethod
     def _leaf(route: BaseRoute, prefix: str, host: str | None) -> RouteInfo:

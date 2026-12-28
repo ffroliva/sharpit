@@ -443,7 +443,20 @@ def _with_unreadable(scan: _Scan) -> _Scan:
         return scan
     missing = f"{_unreadable_text(scan)} and {'is' if scan.unreadable == 1 else 'are'} missing"
     status = "PARTIAL" if scan.status == "SCANNED" else scan.status
-    return replace(scan, status=status, message=f"{scan.message} {missing} from this inventory.")
+    return _Scan(
+        scanning_enabled=scan.scanning_enabled,
+        status=status,
+        message=f"{scan.message} {missing} from this inventory.",
+        scanned_at=scan.scanned_at,
+        packages_scanned=scan.packages_scanned,
+        packages_skipped=scan.packages_skipped,
+        dependencies=scan.dependencies,
+        scanner=scan.scanner,
+        raw_aliases=scan.raw_aliases,
+        unreadable=scan.unreadable,
+        folders=scan.folders,
+        limitations=scan.limitations,
+    )
 
 
 def _render(scan: _Scan, dismissed: set[str], triage: dict[str, VulnerabilityTriage] | None = None) -> dict[str, Any]:
