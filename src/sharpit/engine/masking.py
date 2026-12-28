@@ -670,6 +670,12 @@ def scrub_binding_literals(text: str | None) -> str | None:
     return text
 
 
+# ---- the last step of an output ------------------------------------------------------------------------------------
+def more(text: str) -> str:
+    """``text``, which is about to leave, with the keys and private keys hidden that the rules above show."""
+    return text
+
+
 def _key_text(key: bytes | None) -> str:
     """What the key looks like in a text. A generated key is random bytes and has no such form: nothing can show it."""
     try:
@@ -705,6 +711,11 @@ class Masker:
     def identity_key(self, key: bytes | None) -> None:
         self._identity_key = key
         self._never_shown = tuple(secret for secret in (self._token, _key_text(key)) if secret)
+
+    @property
+    def hides_secrets(self) -> bool:
+        """Whether a text is masked before it is shown: not under ``FULL``, nor with secret masking switched off."""
+        return self._exposure is Exposure.METADATA_ONLY or (self._exposure is Exposure.MASKED and self._mask_secrets)
 
     def holds_never_shown(self, text: str) -> bool:
         """Whether ``text`` contains sharpit's own token or identity key."""

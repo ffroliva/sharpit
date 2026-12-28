@@ -60,6 +60,11 @@ GENERATORS: dict[str, Callable[[int], str]] = {
     "bearer-chain": _repeat("bearer token "),
     "jwt-prefix": _repeat("eyJ"),
     "pem-prefix": _repeat("=BEGIN "),
+    "pem-markers": _repeat("BEGIN PRIVATE" + " KEY "),
+    "pem-ends": _repeat("PRIVATE" + " KEY"),
+    "pem-open-ends": _repeat("END PRIVATE" + " KEY a"),
+    "key-prefixes": _repeat("ask_test_"),
+    "aws-prefixes": _repeat("xAKIA"),
     "mixed": _repeat('"k":[ \\" [SQL: eyJ BEGIN token "1 '),
     # a quoted name is the one place the scan's output keeps a run of spaces
     "quoted-name-spaces": lambda size: "SELECT 1, `" + " " * size + "`",
@@ -109,6 +114,7 @@ def _pair_substitution(text: str) -> str:
 Entry = Callable[[str], object]
 ENTRY_POINTS: dict[str, Entry] = {
     "mask_text": MASKER.mask_text,
+    "more": masking.more,
     "mask_error": lambda text: mask_error(MASKER, text, Dialect.POSTGRESQL),
     "pair_substitution": _pair_substitution,
     "mask_spans": MASKER.mask_spans,
