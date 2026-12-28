@@ -43,8 +43,9 @@ the outbound URL check of the `security-sinks` sensor finds that function by its
 - Ordinary host names of that form are hidden too: `server01`, `worker12`, `ec2-203-0-113-25`, the names of a Cloud Run
   service, a CloudFront distribution, an API Gateway, a load balancer, a managed database and a Kubernetes pod. Two such
   hosts under one domain read alike.
-- A host label below those limits cannot be recognized as a secret and is shown: one of up to 7 characters, or of up to
-  20 with at most one digit.
+- What is below those limits cannot be recognized as a secret and is shown: a part of up to 7 characters, one of up to 20
+  with at most one digit, and a number of 8 or 9 digits. A label of several such parts is shown whole, so an identifier
+  in short groups with a letter that is not hexadecimal, such as `a1b2-c3d4-e5g6`, is shown.
 - A client that sharpit cannot wrap, because another tool replaced its method with an object that is no plain function,
   is not observed. A warning in the log names it, and the event count of `rest-client` is reported as incomplete.
 - When another tool takes sharpit's function off a client, for example by restoring an original it had kept, the calls of
