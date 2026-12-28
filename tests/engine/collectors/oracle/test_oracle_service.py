@@ -629,6 +629,37 @@ def test_a_full_pool_is_not_queued_for(limits: dict[str, float], driver: str, mo
     assert checked_out == 0
 
 
+def test_a_full_pool_with_copies_waits_once_and_reaches_the_next_engine(
+    ticks: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waits = 0
+    real_sleep = asyncio.sleep
+
+    async def step(_delay: float) -> None:
+        nonlocal waits
+        waits += 1
+        ticks.s += service.POOL_WAIT
+        await real_sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", step)
+    first, second = _server(), _server()
+    busy, other = double._engine(first), double._engine(second)
+    for server, engine in ((first, busy), (second, other)):
+        asyncio.run(_warm(server, engine))
+    ctx = _ctx(
+        ("orders", busy),
+        ("orders_a", busy.execution_options(logging_token="a")),
+        ("orders_b", busy.execution_options(logging_token="b")),
+        ("billing", other),
+    )
+    with busy.connect():
+        report = _read(ctx)
+    assert waits == 1
+    assert (report["status"], report["dataSourcesRead"]) == ("PARTIAL", 1)
+    assert _shown(report)["sources"] == [("orders", "ERROR", POOL_FULL), ("billing", "READ", None)]
+    assert report["limitations"] == []
+
+
 def test_a_connection_that_becomes_free_in_time_is_used() -> None:
     server = _server()
     ctx, engine = _one(server)

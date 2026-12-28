@@ -127,7 +127,7 @@ async def _read(ctx: SharpitContext, policy: _Policy, comparisons: Comparisons, 
             source = await reader.read(name, shown, engine)
             if source is not None:
                 sources.append(source)
-            if source is None or source["status"] != "ERROR":
+            if source is None or source["status"] != "ERROR" or source["message"] == POOL_FULL:
                 pools.add(engine.pool)
     finally:
         budget.deadline = float("-inf")  # a worker thread whose reader left asks the server nothing more
