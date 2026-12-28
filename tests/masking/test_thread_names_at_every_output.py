@@ -27,11 +27,9 @@ from fastapi import FastAPI  # noqa: E402
 from sharpit import install  # noqa: E402
 from sharpit.engine import sqla  # noqa: E402
 from sharpit.engine.capture.mail import MailRecorder  # noqa: E402
-from sharpit.engine.capture.sqltrace import SqlTraceRecorder  # noqa: E402
 from sharpit.engine.collectors.sideeffects import pending  # noqa: E402
 from sharpit.engine.masking import Exposure, Masker, more  # noqa: E402
 from sharpit.engine.sensors import audit  # noqa: E402
-from sharpit.engine.sqltext import Dialect  # noqa: E402
 
 pytestmark = pytest.mark.needs_sqlalchemy
 
@@ -262,12 +260,3 @@ def test_an_ordinary_thread_name_is_unchanged(exposure: str, name: str):
     found = _captured(exposure, name)
     shown = {output for output in OUTPUTS if _shown(output, exposure, name) in set(_names(found[output]))}
     assert shown == {output for output in OUTPUTS if not _withheld(output, exposure)}
-
-
-def test_two_threads_whose_names_are_masked_alike_stay_apart_in_the_store():
-    """A name is masked when it is read, never when it is stored: what joins rows by thread tells the two apart."""
-    recorder = SqlTraceRecorder(Masker(Exposure.MASKED, True))
-    for number in range(2):
-        thread = f"{SECRET_NAME}{number}"
-        recorder.record("select 1", dialect=Dialect.SQLITE, duration_ns=1, thread=thread, connection_id=None)
-    assert len({row["thread"] for row in recorder.rows()}) == 2

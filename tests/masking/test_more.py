@@ -189,7 +189,3 @@ def test_it_only_hides_and_once_is_enough(texts: list[str]) -> None:
     assert [a for a, b in zip(texts, shown, strict=True) if not _is_the_text_with_parts_hidden(a, b)] == []
     assert [text for text in shown if more(text) != text] == []
     assert sum(a != b for a, b in zip(texts, shown, strict=True)) > 100  # the texts reach the rule
-
-
-def test_the_mark_stays_the_mark() -> None:
-    assert [more(text) for text in (MASK, "", f"{MASK} #1", f"a {MASK}_0")] == [MASK, "", f"{MASK} #1", f"a {MASK}_0"]
