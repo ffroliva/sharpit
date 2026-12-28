@@ -70,6 +70,7 @@ class OrmTotals:
     wrote: bool | None  # ``None``: a statement ran whose effect the session does not know
     entities: int | None
     entities_lower_bound: bool
+    unsized_sessions: int  # those that never flushed or committed, so nothing measured their entities
 
     @property
     def total_flush_nanos(self) -> int | None:
@@ -107,6 +108,7 @@ class OrmTotals:
             wrote=_wrote(events),
             entities=max((size for size, _ in sizes), default=None),
             entities_lower_bound=any(event.get("entitiesLowerBound") is not False for _, event in sizes),
+            unsized_sessions=len(events) - len(sizes),
         )
 
 

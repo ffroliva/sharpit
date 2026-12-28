@@ -23,7 +23,7 @@ from sharpit.engine.masking import Masker
 from sharpit.engine.sources import dispatch
 from sharpit.engine.sqla.dialect_source import exception_dialect
 from sharpit.engine.sqla.events import add_pool_listener
-from sharpit.engine.sqla.session_events import OWNER as ORM_OWNER
+from sharpit.engine.sqla.session_events import used_by_session
 from sharpit.engine.sqltext import Dialect, error_text
 
 if TYPE_CHECKING:
@@ -760,7 +760,7 @@ def tx_begin(conn: Any) -> None:
 def tx_commit(conn: Any) -> None:
     try:
         info = conn.info  # a property chain: one read per listener
-        info[PENDING_COMMIT] = _end(info, "COMMITTED", hasattr(conn, ORM_OWNER))
+        info[PENDING_COMMIT] = _end(info, "COMMITTED", used_by_session(conn))
     except Exception as exc:  # noqa: BLE001
         dispatch.routing_failed(exc)
 
@@ -769,7 +769,7 @@ def tx_rollback(conn: Any) -> None:
     try:
         conn_info = conn.info
         _settle(conn_info)
-        _end(conn_info, "ROLLED_BACK", hasattr(conn, ORM_OWNER))
+        _end(conn_info, "ROLLED_BACK", used_by_session(conn))
     except Exception as exc:  # noqa: BLE001
         dispatch.routing_failed(exc)
 

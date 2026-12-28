@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from sharpit.engine.collectors.insights import listing
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
-from sharpit.engine.collectors.insights.orm_totals import OrmTotals, no_orm_sessions
+from sharpit.engine.collectors.insights.orm_totals import OrmTotals, left_uncounted, no_orm_sessions
 from sharpit.engine.collectors.insights.requests import Request, ids_withheld, requests_by_route
 from sharpit.engine.collectors.insights.snapshot import Snapshot
 from sharpit.engine.collectors.insights.text import EXPUNGE_ALL_LOSES, counted, millis, unit
@@ -25,6 +25,7 @@ IMPLEMENTED = True
 MIN_ENTITIES = 500
 MIN_REQUESTS = 3
 PROMINENT_INSUFFICIENT_FLUSH_NANOS = 5_000_000  # 5 ms
+UNSIZED = "an ORM session of unknown size, since it never flushed or committed,"
 
 COLUMNS = ["Request", "Entities at a flush", "Flush time (ms)"]
 CHECKS = [
@@ -94,25 +95,30 @@ def _finding(route: str, large: list[OrmTotals], measured: int) -> Finding:
     )
 
 
-def _evaluate_route(snapshot: Snapshot, route: str, requests: list[Request]) -> tuple[Finding | None, int]:
+def _evaluate_route(snapshot: Snapshot, route: str, requests: list[Request]) -> tuple[Finding | None, int, int]:
+    """The finding, how many requests were measured, and how many were not: any session of unknown size can have been
+    the large one, unless another one was."""
     large: list[OrmTotals] = []
-    measured = 0
+    measured = unsized = 0
     for request in requests:
-        totals = snapshot.orm_totals.get(request.request_id)
-        if totals is None or totals.entities is None:
+        if (totals := snapshot.orm_totals.get(request.request_id)) is None:
+            continue
+        if (totals.entities or 0) >= MIN_ENTITIES:
+            large.append(totals)
+        elif totals.unsized_sessions > 0:
+            unsized += 1
             continue
         measured += 1
-        if totals.entities >= MIN_ENTITIES:
-            large.append(totals)
-    return (_finding(route, large, measured) if large else None), measured
+    return (_finding(route, large, measured) if large else None), measured, unsized
 
 
 def evaluate(snapshot: Snapshot) -> Evaluation:
     findings: list[Finding] = []
-    eligible = 0
+    eligible = unsized = 0
     for route, requests in requests_by_route(snapshot).items():
-        finding, measured = _evaluate_route(snapshot, route, requests)
+        finding, measured, route_unsized = _evaluate_route(snapshot, route, requests)
         eligible += measured
+        unsized += route_unsized
         if finding is not None:
             findings.append(finding)
-    return Evaluation(eligible, findings)
+    return Evaluation(eligible, findings, left_uncounted(unsized, "request", UNSIZED) if unsized > 0 else None)

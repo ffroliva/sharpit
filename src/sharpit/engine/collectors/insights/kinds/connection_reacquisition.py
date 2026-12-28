@@ -54,8 +54,9 @@ REFRESH_CHECK = (
     "If the route uses an object after `session.commit()`, do both: call `session.flush()`, `session.refresh(obj)`, "
     "then `session.commit()`, with no refresh after it, and create the session with `expire_on_commit=False`. Either "
     "one alone still borrows again: a refresh after the commit does, and so does reading an object that the "
-    "commit expired. The object then keeps its values from before the commit and can be stale: read it again where a "
-    "change by another transaction matters."
+    "commit expired. Also load each relationship that the response reads before the commit, for example with "
+    '`session.refresh(obj, ["name"])`: the first read of one after it borrows again. The object then keeps its values '
+    "from before the commit and can be stale: read it again where a change by another transaction matters."
 )
 BASE_LIMITATIONS: tuple[str, ...] = (
     "Counts SQLAlchemy's session connection acquisitions per engine, not the pool's total borrow count or how long "

@@ -242,6 +242,11 @@ def _live_owners(connection: Any) -> list[SessionState]:
     return live
 
 
+def used_by_session(connection: Any) -> bool:
+    """Whether an ORM session uses the connection now; one that was dropped without ``close()`` does not."""
+    return hasattr(connection, OWNER) and bool(_live_owners(connection))
+
+
 def statement(connection: Any, nanos: int, context: Any) -> None:
     """A statement ran on a connection that sessions use (the statement listener calls this)."""
     try:  # its own guard: a failure here never loses the statement's own row
