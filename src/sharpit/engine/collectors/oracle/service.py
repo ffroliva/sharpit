@@ -153,7 +153,9 @@ async def _read(ctx: SharpitContext, policy: _Policy, comparisons: Comparisons, 
             if source is None or source["status"] != "ERROR" or source["message"] == POOL_FULL:
                 pools.add(engine.pool)
     finally:
-        budget.deadline = float("-inf")  # a worker thread whose reader left asks the server nothing more
+        # an abandoned worker already in collect asks nothing more; one that gets its connection late still sends
+        # SET TRANSACTION READ ONLY, the account query and a rollback before identify sees the deadline
+        budget.deadline = float("-inf")
     comparisons.retain(reached)
     status = _status(sources, limitations)
     limitations += [
