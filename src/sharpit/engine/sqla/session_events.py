@@ -4,9 +4,16 @@ One listener on the ``Session`` class sees every session: subclasses, ``sessionm
 session of an ``AsyncSession``, made before or after the listener.
 
 SQLAlchemy reports no end of a session: a ``close()`` after a commit fires nothing. A session thus has one meter per
-request, published when the request ends; outside a request, one per outermost transaction, published when that ends.
-So a session that two requests share is never mixed, and one that is never closed leaves nothing behind: its state is in
-its own ``info``, and a meter is held only by the request it belongs to or by that state.
+request, published when the request ends, or, in a request that stays open, once the session is gone and the next one
+starts; outside a request, one per outermost transaction, published when that ends. So a session that two requests share
+is never mixed, and one that is never closed leaves nothing behind: its state is in a weak map, and a meter is held only
+by the request it belongs to or by that state. A request keeps at most ``MAX_SESSIONS`` meters; the sessions beyond them
+are counted in the journal's ``dropped``.
+
+A statement belongs to the one session whose open transaction uses its connection. Where that is not known, for two
+sessions on one ``Connection`` or a transaction that was open before the listeners, the event says that its statements
+are incomplete and gives no number that rests on them. A statement the application executes itself on the connection of
+a session's open transaction counts as the session's: SQLAlchemy does not tell the two apart.
 
 A flush is measured from ``before_flush`` to the ``after_transaction_end`` of the flush's own transaction, which also
 fires when the flush raises (``after_flush_postexec`` does not). ``before_flush`` also fires for a flush that then finds
@@ -26,6 +33,7 @@ from __future__ import annotations
 import sys
 import time
 import weakref
+from collections.abc import Iterable
 from types import FrameType
 from typing import TYPE_CHECKING, Any
 
@@ -34,11 +42,13 @@ from sharpit.engine.capture.orm_journal import SOURCE, FlushKind, FlushWindow, S
 from sharpit.engine.sources import dispatch  # the module, not its names: dispatch imports this package
 
 if TYPE_CHECKING:
+    from sharpit.engine.capture.journal import JournalSink
     from sharpit.engine.context import SharpitContext
 
-INFO_KEY = "sharpit_orm"  # a session's ``SessionState`` in its ``info``
-OWNER = "_sharpit_orm"  # the same on the ``Connection`` it executes on: the statement listener reads it
+OWNER = "_sharpit_orm"  # on a ``Connection``, the states whose transaction uses it: the statement listener reads it
+MAX_SESSIONS = 100  # meters one request keeps: far more than a request opens, and at most a few hundred KB
 MAX_FRAMES = 14
+_SESSION_MODULE = "sqlalchemy.orm.session"
 _KINDS = {"_autoflush": FlushKind.AUTO, "_prepare_impl": FlushKind.COMMIT}
 _gaps = 0  # how often the listeners were removed: a meter that spans a gap missed events
 
@@ -46,19 +56,30 @@ _gaps = 0  # how often the listeners were removed: a meter that spans a gap miss
 class SessionState:
     """What sharpit keeps of one session. It holds neither the session nor its connections."""
 
-    __slots__ = ("connections", "flush", "gaps", "meter")
+    __slots__ = ("connections", "flush", "gaps", "left_out_of", "meter", "missed", "session")
 
-    def __init__(self) -> None:
+    def __init__(self, session: Any) -> None:
+        self.session = weakref.ref(session)
+        self.missed = False  # the open transaction took a connection before the listeners saw it
+        self.left_out_of: str | None = None  # the last request that had no room for it
         self.connections: list[weakref.ref[Any]] = []  # those marked with ``OWNER``, until the transaction ends
         self.flush: tuple[FlushWindow, weakref.ref[Any]] | None = None  # the open one, and its flush context
         self.meter: SessionMeter | None = None  # of the work outside a request
         self.gaps = _gaps
 
 
-def _state(session: Any) -> SessionState:
-    state = session.info.get(INFO_KEY)
+_states: weakref.WeakKeyDictionary[Any, SessionState] = weakref.WeakKeyDictionary()
+
+
+def _state(session: Any, begun: Any = None) -> SessionState:
+    """The session's state. ``begun`` is the connection its transaction takes at this moment."""
+    state = _states.get(session)
     if state is None or state.gaps != _gaps:
-        state = session.info[INFO_KEY] = SessionState()
+        state = _states[session] = SessionState(session)
+        root = session.get_transaction()
+        if root is not None:
+            taken = getattr(root, "_connections", None)  # no public name says it; without it, nothing is claimed
+            state.missed = taken is None or any(entry[0] is not begun for entry in taken.values())
     return state
 
 
@@ -70,39 +91,61 @@ def _meter(state: SessionState) -> SessionMeter | None:
     if info is not None and not info.call_returned:
         if not info.sampled:
             return None
-        meter = info.orm_sessions.get(state)
-        if meter is None:
-            meter = info.orm_sessions[state] = SessionMeter(info.id)
+        meter = info.orm_sessions.get(state) or _open(info, state)
+    else:
+        request_id = None if info is None else info.id
+        if state.meter is None or state.meter.request_id != request_id:
+            _publish_outside(state)
+            state.meter = SessionMeter(request_id)
+        meter = state.meter
+    if meter is not None and state.missed:
+        meter.incomplete = True
+    return meter
+
+
+def _open(info: RequestInfo, state: SessionState) -> SessionMeter | None:
+    """A meter for a session new to the request, after the sessions that are gone are published: an event stream may
+    open one per poll for as long as it lives. ``None`` for a session over the limit, which is counted once."""
+    sessions = info.orm_sessions
+    journals = [ctx.capture.journal for ctx in dispatch.connection_targets(None, SOURCE)]  # the request's own
+    for gone in [known for known in list(sessions) if known.session() is None]:
+        if (ended := sessions.pop(gone, None)) is not None:
+            _publish(gone, ended, journals)
+    if len(sessions) < MAX_SESSIONS:
+        meter = sessions[state] = SessionMeter(info.id)
         return meter
-    request_id = None if info is None else info.id
-    if state.meter is None or state.meter.request_id != request_id:
-        _publish_outside(state)
-        state.meter = SessionMeter(request_id)
-    return state.meter
+    if state.left_out_of != info.id:
+        state.left_out_of = info.id
+        for journal in journals:
+            if journal is not None:
+                journal.count_dropped(SOURCE)
+    return None
 
 
 def _flush_kind(frame: FrameType | None) -> FlushKind:
-    """Who called ``Session.flush``: SQLAlchemy before a query, a commit, or anybody else."""
+    """Who called ``Session.flush``: SQLAlchemy before a query, a commit, or anybody else.
+
+    With another function in between, a wrapper of ``Session.flush`` and a hook that flushes look the same: unknown."""
+    kind = FlushKind.UNKNOWN  # until the caller of ``flush`` is found
     flushing = False
     for _ in range(MAX_FRAMES):
         if frame is None:  # an async session's flush runs in a greenlet: its stack ends here
-            break
+            return FlushKind.EXPLICIT if flushing else kind
         name = frame.f_code.co_name
-        if name in _KINDS and frame.f_globals.get("__name__") == "sqlalchemy.orm.session":
-            return _KINDS[name]
+        if name in _KINDS and frame.f_globals.get("__name__") == _SESSION_MODULE:
+            return _KINDS[name] if kind is FlushKind.UNKNOWN else FlushKind.UNKNOWN
         if name == "flush":  # ``Session.flush``, and a subclass's or a ``scoped_session``'s around it
             flushing = True
         elif flushing:
-            break
+            kind = FlushKind.EXPLICIT  # unless SQLAlchemy's own call is behind it
         frame = frame.f_back
-    return FlushKind.EXPLICIT
+    return kind
 
 
 def before_flush(session: Any, flush_context: Any, instances: Any) -> None:
     del instances
     try:
         state = _state(session)
-        state.flush = None  # one left open found nothing to do
         meter = _meter(state)
         if meter is None:
             return
@@ -115,9 +158,10 @@ def before_flush(session: Any, flush_context: Any, instances: Any) -> None:
 def after_begin(session: Any, transaction: Any, connection: Any) -> None:
     """The session's transaction got ``connection``: its statements are the session's until the transaction ends."""
     try:
-        state = _state(session)
-        if getattr(connection, OWNER, None) is not state:
-            setattr(connection, OWNER, state)
+        state = _state(session, None if transaction.nested else connection)
+        owners = getattr(connection, OWNER, ())
+        if state not in owners:
+            setattr(connection, OWNER, (*owners, state))
             state.connections.append(weakref.ref(connection))
         meter = _meter(state)
         # a savepoint uses the connection its parent has, and a session bound to a ``Connection`` acquires none
@@ -134,8 +178,7 @@ def _acquired(transaction: Any, connection: Any) -> bool:
 
 def before_commit(session: Any) -> None:
     try:
-        state = session.info.get(INFO_KEY)
-        if state is not None and (meter := _meter(state)) is not None:
+        if (meter := _meter(_state(session))) is not None:
             meter.sample(len(session.identity_map))
     except Exception as exc:  # noqa: BLE001 - a listener never changes the host's commit
         dispatch.routing_failed(exc)
@@ -144,7 +187,7 @@ def before_commit(session: Any) -> None:
 def after_transaction_end(session: Any, transaction: Any) -> None:
     ended_ns = time.perf_counter_ns()  # first, so a flush ends before the bookkeeping below
     try:
-        state: SessionState | None = session.info.get(INFO_KEY)
+        state = _states.get(session)
         if state is None:
             return
         if state.flush is not None:
@@ -155,20 +198,32 @@ def after_transaction_end(session: Any, transaction: Any) -> None:
         if transaction.parent is None:
             _publish_outside(state)
             for ref in state.connections:
-                connection = ref()
-                if connection is not None and getattr(connection, OWNER, None) is state:
-                    delattr(connection, OWNER)
+                if (connection := ref()) is not None:
+                    _disown(connection, state)
             state.connections.clear()
+            state.missed = False
     except Exception as exc:  # noqa: BLE001 - a listener never changes the host's transaction
         dispatch.routing_failed(exc)
 
 
-def statement(state: SessionState, nanos: int, context: Any) -> None:
-    """A statement ran on a connection of the session (the statement listener calls this)."""
+def _disown(connection: Any, state: SessionState) -> None:
+    others = tuple(owner for owner in getattr(connection, OWNER, ()) if owner is not state)
+    if others:
+        setattr(connection, OWNER, others)
+    else:
+        connection.__dict__.pop(OWNER, None)  # a connection without a session costs its statements one lookup
+
+
+def statement(owners: tuple[SessionState, ...], nanos: int, context: Any) -> None:
+    """A statement ran on a connection that sessions use (the statement listener calls this)."""
     try:  # its own guard: a failure here never loses the statement's own row
-        meter = _meter(state)
-        if meter is not None:
-            meter.statement(nanos, _wrote(context))
+        for state in owners:
+            if state.gaps != _gaps or (meter := _meter(state)) is None:
+                continue
+            if len(owners) == 1:
+                meter.statement(nanos, _wrote(context))
+            else:  # any of them may have sent it
+                meter.incomplete = True
     except Exception as exc:  # noqa: BLE001 - a listener never changes the host's query
         dispatch.routing_failed(exc)
 
@@ -186,31 +241,31 @@ def _wrote(context: Any) -> bool | None:
 def _publish_outside(state: SessionState) -> None:
     """Offer the work done outside a request, to the contexts whose engine it ran on."""
     meter, state.meter = state.meter, None
-    if meter is None or state.gaps != _gaps:
+    if meter is None:
         return
-    connection = next((c for ref in state.connections if (c := ref()) is not None), None)
-    event = None if connection is None else meter.event()
-    if connection is not None and event is not None:
-        for ctx in dispatch.connection_targets(connection.engine.pool, SOURCE):
-            _offer(ctx, event)
+    pools = [connection.engine.pool for ref in state.connections if (connection := ref()) is not None]
+    contexts = {id(ctx): ctx for pool in pools for ctx in dispatch.connection_targets(pool, SOURCE)}
+    _publish(state, meter, [ctx.capture.journal for ctx in contexts.values()])
 
 
-def request_ended(ctx: SharpitContext, info: RequestInfo) -> None:
+def publish_request(ctx: SharpitContext, info: RequestInfo) -> None:
     """Offer one event for each session that worked for the request."""
     sessions, info.orm_sessions = info.orm_sessions, {}
     # another install keeps the shared listeners attached: a suspended or uninstalled capture still takes nothing
-    if "sqlalchemy" in ctx.capture.suspended_sources or not dispatch.routes_context(ctx):
-        return
-    for state, meter in list(sessions.items()):
-        event = meter.event()
-        if event is not None and state.gaps == _gaps:
-            _offer(ctx, event)
-
-
-def _offer(ctx: SharpitContext, event: dict[str, object]) -> None:
     journal = ctx.capture.journal
-    if journal is not None and journal.accepts(SOURCE):
-        journal.offer(event)
+    if journal is None or not journal.accepts(SOURCE) or not dispatch.routes_context(ctx):
+        return
+    if "sqlalchemy" not in ctx.capture.suspended_sources:
+        for state, meter in sessions.items():
+            _publish(state, meter, [journal])
+
+
+def _publish(state: SessionState, meter: SessionMeter, journals: Iterable[JournalSink | None]) -> None:
+    event = meter.event() if state.gaps == _gaps else None  # across a gap, events were missed
+    if event is not None:
+        for journal in journals:
+            if journal is not None:
+                journal.offer(event)
 
 
 _LISTENERS = {

@@ -72,7 +72,7 @@ def test_orm_journal_event_overhead_budget(handle: SharpitHandle):
                 session.commit()
             REQUEST.reset(token)
             info.call_returned = True
-            sqla.request_ended(ctx, info)
+            sqla.publish_request(ctx, info)
         return (time.perf_counter_ns() - started) // PER_ROUND
 
     run()  # warm the compiled statements

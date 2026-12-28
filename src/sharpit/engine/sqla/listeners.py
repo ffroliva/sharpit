@@ -137,8 +137,8 @@ def _emit(
 ) -> None:
     started, targets = state
     duration = time.perf_counter_ns() - started
-    if (session := getattr(conn, _session_events.OWNER, None)) is not None:  # inline: Core pays one lookup
-        _session_events.statement(session, duration, context)
+    if (owners := getattr(conn, _session_events.OWNER, None)) is not None:  # inline: Core pays one lookup
+        _session_events.statement(owners, duration, context)
     try:
         connection_id: str | None = hex(id(conn.connection.dbapi_connection))
     except Exception:  # noqa: BLE001 - an invalidated connection has no DBAPI connection

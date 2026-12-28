@@ -478,15 +478,17 @@ def orm_flushes(event: Mapping[str, object], request_start: int) -> list[dict[st
         if not isinstance(raw_flush, Mapping):
             continue
         flush = cast("Mapping[str, object]", raw_flush)
-        auto = bool(flush.get("auto"))
+        auto = flush.get("auto")
+        origin = "Flush of unknown origin" if "auto" in flush and auto is None else "Flush"
+        nanos = int_or_none(flush.get("durationNanos", 0))
         entities = int_or(flush.get("entities"), 0)
         items.append(
             {
                 "source": "orm",
-                "label": "Auto-flush before a query" if auto else "Flush",
+                "label": "Auto-flush before a query" if auto else origin,
                 "detail": f"{bound}{entities} {'entity' if entities == 1 else 'entities'} in context",
                 "offsetMillis": event_ms + int_or(flush.get("offsetNanos"), 0) // 1_000_000 - request_start,
-                "durationMicros": int_or(flush.get("durationNanos"), 0) // 1_000,
+                "durationMicros": None if nanos is None else nanos // 1_000,
                 "severity": "WARN" if auto else "OK",
                 "thread": thread,
                 "threadKind": thread_kind,

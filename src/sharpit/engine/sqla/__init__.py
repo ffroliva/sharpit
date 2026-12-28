@@ -184,7 +184,7 @@ from sharpit.engine.sqla.readonly import (  # noqa: E402
     is_internal,
     run_db_read,
 )
-from sharpit.engine.sqla.session_events import request_ended  # noqa: E402
+from sharpit.engine.sqla.session_events import publish_request  # noqa: E402
 
 __all__ = [
     "TEST",
@@ -229,7 +229,7 @@ __all__ = [
     "logger",
     "note_request_captured",
     "remove",
-    "request_ended",
+    "publish_request",
     "routed",
     "run_db_read",
     "sessions_unavailable_reason",

@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import subprocess
 import sys
+import threading
 import time
 import weakref
 from collections.abc import Generator, Iterator
@@ -23,7 +26,7 @@ from fastapi import Depends, FastAPI  # noqa: E402
 from sharpit import install  # noqa: E402
 from sharpit.engine import sqla  # noqa: E402
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo, internal  # noqa: E402
-from sharpit.engine.capture.orm_journal import FlushKind, FlushWindow, SessionMeter  # noqa: E402
+from sharpit.engine.capture.orm_journal import MAX_TIMELINE_FLUSHES, FlushKind, FlushWindow, SessionMeter  # noqa: E402
 from sharpit.engine.capture.request_journal.timeline import orm_flushes  # noqa: E402
 from sharpit.engine.collectors.insights.service import insights_service  # noqa: E402
 from sharpit.engine.sqla import session_events  # noqa: E402
@@ -35,7 +38,7 @@ FIELDS = {
     "source", "epochMillis", "durationNanos", "traceId", "thread", "requestId", "failedOrSlow", "persistenceUnit",
     "statements", "statementNanos", "connectionAcquisitions", "acquisitionNanos", "flushes", "commitFlushes",
     "flushNanos", "partialFlushes", "partialFlushNanos", "dirtyEntities", "entitiesInContext", "entitiesLowerBound",
-    "wrote", "flushTimeline",
+    "wrote", "flushTimeline", "statementsIncomplete", "unknownFlushes", "unknownFlushNanos",
 }  # fmt: skip
 
 
@@ -98,7 +101,7 @@ def _inside(info: RequestInfo) -> Generator[None]:
 
 def _end(handle: Any, info: RequestInfo) -> None:
     info.call_returned = True  # as the capture middleware ends a request
-    sqla.request_ended(handle.context, info)
+    sqla.publish_request(handle.context, info)
 
 
 @contextmanager
@@ -201,7 +204,7 @@ def test_a_flush_that_raises_closes_its_measurement_and_the_next_one_starts_afre
         session.add(Item(name="a"))
         with pytest.raises(sa.exc.IntegrityError):
             session.flush()
-        state = session.info[session_events.INFO_KEY]
+        state = session_events._states[session]
         assert state.flush is None
         session.rollback()
         time.sleep(0.05)
@@ -288,7 +291,7 @@ def test_the_stack_is_read_once_per_flush_and_never_past_fourteen_frames(monkeyp
             Frame.reads += 1
             return self
 
-    assert real(Frame()) is FlushKind.EXPLICIT  # type: ignore[arg-type]
+    assert real(Frame()).name == "UNKNOWN"  # type: ignore[arg-type]
     assert Frame.reads == session_events.MAX_FRAMES
 
 
@@ -607,3 +610,313 @@ def test_the_insights_say_why_the_source_is_not_recorded(monkeypatch: pytest.Mon
     assert "sqlalchemy.orm is not imported" in reason(handle)
     monkeypatch.setitem(sys.modules, "sqlalchemy.orm", loaded)
     assert "imported after the listeners were attached" in reason(handle)
+
+
+def test_nothing_is_written_into_the_sessions_info():
+    handle = _install()
+    with _request(handle), orm.Session(handle.engine, info={"tenant": "a"}) as session:
+        session.add(Item(name="a"))
+        session.commit()
+        assert session.info == {"tenant": "a"}
+    assert _only(handle)["statements"] == 1
+
+
+def test_a_session_made_with_the_info_of_another_has_its_own_event():
+    handle = _install()
+    with _request(handle), orm.Session(handle.engine) as first:
+        first.execute(sa.text("select 1"))
+        with orm.Session(handle.engine, info=first.info) as second:
+            second.execute(sa.text("select 1"))
+    assert [event["statements"] for event in _records(handle)] == [1, 1]
+
+
+UNKNOWN_WHEN_INCOMPLETE = (
+    "statements", "statementNanos", "connectionAcquisitions", "flushNanos", "partialFlushes", "partialFlushNanos",
+    "unknownFlushNanos",
+)  # fmt: skip
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["flush", "savepoint"])
+def test_a_transaction_open_before_the_listeners_has_unknown_statements(nested: bool):
+    handle = _install()
+    wiring = handle.context.capture.wiring
+    with orm.Session(handle.engine) as session:
+        session.execute(sa.text("select 1"))
+        wiring.suspend_hook(HOOK_SQLA_LISTENERS)
+        wiring.resume_hook(HOOK_SQLA_LISTENERS)
+        with _request(handle):
+            if nested:
+                session.begin_nested()
+            session.add(Item(name="a"))
+            session.flush()
+            session.commit()
+            session.execute(sa.text("select 2"))  # a transaction seen whole does not make the event complete again
+    event = _only(handle)
+    assert event["flushes"] == 1
+    assert event.get("statementsIncomplete") is True
+    assert {key: event.get(key, "absent") for key in UNKNOWN_WHEN_INCOMPLETE} == dict.fromkeys(UNKNOWN_WHEN_INCOMPLETE)
+    assert [flush["durationNanos"] for flush in event["flushTimeline"]] == [None]
+    with _request(handle, "later"):
+        session.execute(sa.text("select 1"))
+    session.close()
+    assert _records(handle)[-1]["statements"] == 1  # the next transaction, in a request of its own
+
+
+@pytest.mark.parametrize("first_work", ["flush", "execute", "savepoint", "connection", "no net change"])
+def test_a_transaction_seen_whole_has_complete_statements(first_work: str):
+    handle = _install()
+    with orm.Session(handle.engine) as session:
+        session.add(Item(name="kept"))
+        session.commit()
+    with _request(handle), handle.engine.connect() as connection:
+        session = orm.Session(connection if first_work == "connection" else handle.engine)
+        if first_work == "execute":
+            session.execute(sa.text("select 1"))
+        elif first_work == "savepoint":
+            session.begin_nested()
+        elif first_work == "no net change":
+            item = session.scalars(sa.select(Item)).one()
+            item.name = "other"
+            item.name = "kept"
+            session.flush()
+        session.add(Item(name="a"))
+        session.commit()
+        session.close()
+    event = _records(handle)[-1]
+    # a savepoint is two statements: SAVEPOINT and RELEASE
+    assert event["statements"] == {"execute": 2, "no net change": 2, "savepoint": 3}.get(first_work, 1)
+    assert event.get("statementsIncomplete") is False
+
+
+def test_statements_on_a_connection_that_two_sessions_share_are_charged_to_neither():
+    handle = _install()
+    with _request(handle), handle.engine.connect() as connection:
+        first, second = orm.Session(connection), orm.Session(connection)
+        first.execute(sa.text("select 1"))
+        second.execute(sa.text("select 2"))
+        second.close()
+        first.execute(sa.text("select 3"))
+        first.close()
+    events = _records(handle)
+    assert [event["statements"] for event in events] == [None, None]
+    assert [event["statementsIncomplete"] for event in events] == [True, True]
+    assert [event["wrote"] for event in events] == [None, None]
+
+
+def test_the_end_of_one_session_leaves_the_connection_to_the_other():
+    handle = _install()
+    with _request(handle), handle.engine.connect() as connection:
+        first, second = orm.Session(connection), orm.Session(connection)
+        first.execute(sa.text("select 1"))
+        second.connection()  # its transaction begins and ends, and it executes nothing
+        second.close()
+        first.execute(sa.text("select 2"))
+        first.close()
+    event = _only(handle)
+    assert event["statements"] == 2
+    assert event["statementsIncomplete"] is False
+
+
+def test_sessions_that_use_one_connection_in_turn_have_their_own_statements():
+    handle = _install()
+    with _request(handle), handle.engine.connect() as connection:
+        for count in (1, 2):
+            with orm.Session(connection) as session:
+                for _ in range(count):
+                    session.execute(sa.text("select 1"))
+    assert [event["statements"] for event in _records(handle)] == [1, 2]
+
+
+def test_a_request_that_stays_open_publishes_each_session_once_it_is_gone():
+    handle = _install()
+    with _request(handle) as info:
+        for poll in range(3):  # an event stream that opens a session for every poll
+            with orm.Session(handle.engine) as session:
+                session.execute(sa.text("select 1"))
+                session.commit()
+                session.execute(sa.text("select 2"))  # a second transaction is the same session, as in BootUI
+            del session
+            assert len(_records(handle)) == poll
+        assert len(info.orm_sessions) == 1
+    assert [event["statements"] for event in _records(handle)] == [2, 2, 2]
+
+
+def test_sessions_over_the_limit_of_a_request_are_left_out_and_counted_once_each(monkeypatch: pytest.MonkeyPatch):
+    handle = _install()
+    monkeypatch.setattr(session_events, "MAX_SESSIONS", 2, raising=False)
+    sessions = [orm.Session(handle.engine) for _ in range(4)]
+    with _request(handle):
+        for session in sessions:
+            session.execute(sa.text("select 1"))
+            session.execute(sa.text("select 2"))
+    assert [event["statements"] for event in _records(handle)] == [2, 2]
+    assert handle.context.capture.journal.status()["dropped"].get("orm") == 2
+    for session in sessions:
+        session.close()
+
+
+def _wrap_flush(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = orm.Session.flush
+
+    def traced(self: Any, objects: Any = None) -> None:
+        real(self, objects)
+
+    monkeypatch.setattr(orm.Session, "flush", traced)
+
+
+def test_a_flush_behind_a_wrapper_of_another_name_has_an_unknown_origin(monkeypatch: pytest.MonkeyPatch):
+    handle = _install()
+    _wrap_flush(monkeypatch)
+    with _request(handle), orm.Session(handle.engine) as session:
+        session.add(Item(name="auto"))
+        session.execute(sa.select(Item)).all()
+        session.add(Item(name="commit"))
+        session.commit()
+    event = _only(handle)
+    assert event.get("unknownFlushes") == 2
+    assert event["unknownFlushNanos"] > 0
+    assert (event["flushes"], event["commitFlushes"], event["partialFlushes"]) == (0, 0, 0)
+    assert [flush["auto"] for flush in event["flushTimeline"]] == [None, None]
+    assert [item["label"] for item in orm_flushes(event, 0)] == ["Flush of unknown origin"] * 2
+
+
+def test_a_flush_the_application_calls_from_a_deep_stack_is_explicit():
+    handle = _install()
+
+    def deep(session: Any, frames: int) -> None:
+        if frames:
+            deep(session, frames - 1)
+        else:
+            session.flush()
+
+    with _request(handle), orm.Session(handle.engine) as session:
+        session.add(Item(name="a"))
+        deep(session, 2 * session_events.MAX_FRAMES)
+    event = _only(handle)
+    assert event["flushes"] == 1
+    assert event.get("unknownFlushes") == 0
+
+
+def test_only_the_first_flushes_are_on_the_timeline_and_all_are_counted():
+    meter = SessionMeter("r-cap")
+    for _ in range(MAX_TIMELINE_FLUSHES + 1):
+        meter.flush_ended(FlushWindow(meter, FlushKind.EXPLICIT), time.perf_counter_ns(), 0)
+    event: Any = meter.event()
+    assert len(event["flushTimeline"]) == MAX_TIMELINE_FLUSHES
+    assert event["flushes"] == MAX_TIMELINE_FLUSHES + 1
+
+
+def test_a_flush_shorter_than_its_statements_has_no_time_of_its_own():
+    meter = SessionMeter("r-clamp")
+    window = FlushWindow(meter, FlushKind.EXPLICIT)
+    meter.statement(10**12, True)
+    meter.flush_ended(window, time.perf_counter_ns(), 0)
+    event: Any = meter.event()
+    assert event["flushNanos"] == 0
+
+
+def test_without_the_private_map_a_connection_counts_as_acquired_and_the_transaction_as_missed():
+    class Session:
+        def get_transaction(self) -> object:
+            return object()  # a transaction whose connections cannot be read
+
+    assert session_events._acquired(object(), object()) is True
+    assert session_events._state(Session()).missed is True
+
+
+def test_the_mark_of_a_session_from_before_a_gap_opens_no_meter():
+    handle = _install()
+    wiring = handle.context.capture.wiring
+    with orm.Session(handle.engine) as session:
+        session.execute(sa.text("select 1"))
+        wiring.suspend_hook(HOOK_SQLA_LISTENERS)
+        wiring.resume_hook(HOOK_SQLA_LISTENERS)
+        with _inside(info := _info(handle)):
+            session.execute(sa.text("select 2"))
+        assert info.orm_sessions == {}
+
+
+def test_a_failure_to_publish_never_changes_the_response_or_loses_the_request(monkeypatch: pytest.MonkeyPatch):
+    handle = _install(("orm", "http"))
+    calls: list[object] = []
+
+    def broken(*args: object) -> None:
+        calls.append(args)
+        raise RuntimeError("broken")
+
+    @handle.host.get("/items")
+    def items() -> int:
+        with orm.Session(handle.engine) as session:
+            return session.execute(sa.text("select 1")).scalar_one()
+
+    monkeypatch.setattr(sqla, "publish_request", broken)
+    with TestClient(handle.host, client=("127.0.0.1", 50000)) as client:
+        assert client.get("/items").json() == 1
+    assert len(calls) == 1
+    assert len(handle.context.capture.journal.records("http")) == 1
+
+
+def test_a_session_of_two_installs_outside_a_request_is_in_the_journal_of_each():
+    ours, theirs = _install(), _install()
+    with orm.Session(ours.engine) as session:
+        session.execute(sa.text("select 1"))
+        session.execute(sa.text("select 1"), bind_arguments={"bind": theirs.engine})
+    assert [event["statements"] for event in _records(ours)] == [2]
+    assert [event["statements"] for event in _records(theirs)] == [2]
+
+
+def test_sessions_of_two_threads_of_a_request_do_not_mix():
+    handle = _install()
+    barrier = threading.Barrier(2)
+
+    def work(statements: int) -> None:
+        engine = sa.create_engine("sqlite://")
+        with orm.Session(engine) as session:
+            barrier.wait(timeout=30)
+            for _ in range(statements):
+                session.execute(sa.text("select 1"))
+        engine.dispose()
+
+    with _request(handle):
+        threads = [threading.Thread(target=contextvars.copy_context().run, args=(work, count)) for count in (20, 30)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+    assert sorted(event["statements"] for event in _records(handle)) == [20, 30]
+
+
+def test_a_session_closed_during_its_flush_ends_the_measurement():
+    handle = _install()
+    with _request(handle), orm.Session(handle.engine) as session:
+
+        def close(target: Any, context: Any) -> None:
+            target.close()
+
+        sa.event.listen(session, "after_flush", close, once=True)
+        session.add(Item(name="a"))
+        with contextlib.suppress(sa.exc.SQLAlchemyError):
+            session.flush()
+        assert session_events._states[session].flush is None
+        session.close()
+        session.add(Item(name="b"))
+        session.commit()
+    event = _only(handle)
+    assert event["flushes"] == 2
+    assert event["commitFlushes"] == 1
+    assert event["statements"] == 2
+
+
+def test_a_two_phase_commit_is_measured_with_the_statements_of_its_two_phases(monkeypatch: pytest.MonkeyPatch):
+    handle = _install()
+    dialect = handle.engine.dialect
+    # SQLite has no two-phase commit: as PostgreSQL's dialect, which sends each phase as a statement
+    monkeypatch.setattr(dialect, "do_begin_twophase", lambda connection, xid: None)
+    monkeypatch.setattr(dialect, "do_prepare_twophase", lambda conn, xid: conn.exec_driver_sql("select 1"))
+    monkeypatch.setattr(dialect, "do_commit_twophase", lambda conn, *_, **__: conn.exec_driver_sql("select 2"))
+    with _request(handle), orm.Session(handle.engine, twophase=True) as session:
+        session.add(Item(name="a"))
+        session.commit()
+    event = _only(handle)
+    assert (event["commitFlushes"], event["connectionAcquisitions"], event["statements"]) == (1, 1, 3)
+    assert event["statementsIncomplete"] is False

@@ -10,7 +10,11 @@ Deviations from BootUI:
   has no name. The ``l2*`` keys are absent: SQLAlchemy has no second-level cache.
 - ``entitiesInContext`` is null, not -1, when it was never read. The identity map holds its entities weakly, so its
   length is a sample and the peak a lower bound: ``entitiesLowerBound`` says so.
-- ``commitFlushes`` (of ``flushes``, those a commit ran) and ``wrote`` have no BootUI counterpart.
+- ``commitFlushes`` (of ``flushes``, those a commit ran) and ``wrote`` have no BootUI counterpart. Nor have
+  ``unknownFlushes`` and ``unknownFlushNanos``: flushes whose caller is not recognised, which are in no other count and
+  have ``auto`` null in the timeline.
+- ``statementsIncomplete``: a statement ran that sharpit cannot charge to one session, or the transaction was open
+  before the listeners. The numbers that rest on the statements or on the connection are then null: unknown, never 0.
 - ``durationNanos`` ends with the session's last observed work, since SQLAlchemy reports no end of a session.
 """
 
@@ -29,7 +33,8 @@ MAX_TIMELINE_FLUSHES = 16  # OrmPayload.MAX_TIMELINE_FLUSHES
 class FlushKind(Enum):
     AUTO = "auto"  # before a query
     COMMIT = "commit"  # of a transaction or a savepoint
-    EXPLICIT = "explicit"  # every other: ``flush()``, ``begin_nested()``
+    EXPLICIT = "explicit"  # ``flush()``, ``begin_nested()``
+    UNKNOWN = "unknown"  # the stack does not say which
 
 
 class FlushWindow:
@@ -50,14 +55,16 @@ class SessionMeter:
 
     __slots__ = (
         "acquisitions", "auto_flush_ns", "auto_flushes", "commit_flushes", "dirty", "entities", "epoch_ms", "flush_ns",
-        "flushes", "last_ns", "opened_ns", "request_id", "statement_ns", "statements", "thread", "timeline", "trace_id",
-        "wrote",
+        "flushes", "incomplete", "last_ns", "opened_ns", "request_id", "statement_ns", "statements", "thread",
+        "timeline", "trace_id", "unknown_flush_ns", "unknown_flushes", "wrote",
     )  # fmt: skip
 
     def __init__(self, request_id: str | None) -> None:
         self.request_id = request_id
         self.acquisitions = self.statements = self.statement_ns = self.dirty = 0
+        self.unknown_flushes = self.unknown_flush_ns = 0
         self.flushes = self.commit_flushes = self.flush_ns = self.auto_flushes = self.auto_flush_ns = 0
+        self.incomplete = False  # the session may have statements or a connection that are not counted here
         self.entities: int | None = None  # the most seen at once; None while never read
         self.wrote: bool | None = False  # None: a statement ran whose effect sharpit does not know
         self.timeline: list[dict[str, object]] = []
@@ -83,8 +90,11 @@ class SessionMeter:
         own = max(0, ended_ns - window.started_ns - (self.statement_ns - window.statement_ns))
         self.sample(entities)
         self.last_ns = ended_ns
-        auto = window.kind is FlushKind.AUTO
-        if auto:
+        auto = None if window.kind is FlushKind.UNKNOWN else window.kind is FlushKind.AUTO
+        if auto is None:
+            self.unknown_flush_ns += own
+            self.unknown_flushes += 1
+        elif auto:
             self.auto_flush_ns += own
             if self.statements == window.statements:
                 return
@@ -94,34 +104,38 @@ class SessionMeter:
             self.flushes += 1
             self.commit_flushes += window.kind is FlushKind.COMMIT
         if len(self.timeline) < MAX_TIMELINE_FLUSHES:
-            offset = max(0, window.started_ns - self.opened_ns)
+            offset = window.started_ns - self.opened_ns
             self.timeline.append({"offsetNanos": offset, "durationNanos": own, "auto": auto, "entities": entities})
 
     def event(self) -> dict[str, object] | None:
         """The session's journal event, or ``None`` when it did no database work."""
-        if not (self.statements or self.flushes or self.auto_flushes):
+        if not (self.statements or self.flushes or self.auto_flushes or self.unknown_flushes or self.incomplete):
             return None
+        known = not self.incomplete
         return {
             "source": SOURCE,
             "epochMillis": self.epoch_ms,
-            "durationNanos": max(0, self.last_ns - self.opened_ns),
+            "durationNanos": self.last_ns - self.opened_ns,
             "traceId": self.trace_id,
             "thread": self.thread,
             "requestId": self.request_id,
             "failedOrSlow": False,
             "persistenceUnit": None,
-            "statements": self.statements,
-            "statementNanos": self.statement_ns,
-            "connectionAcquisitions": self.acquisitions,
+            "statementsIncomplete": self.incomplete,
+            "statements": self.statements if known else None,
+            "statementNanos": self.statement_ns if known else None,
+            "connectionAcquisitions": self.acquisitions if known else None,
             "acquisitionNanos": None,  # not measured
             "flushes": self.flushes,
             "commitFlushes": self.commit_flushes,
-            "flushNanos": self.flush_ns,
-            "partialFlushes": self.auto_flushes,
-            "partialFlushNanos": self.auto_flush_ns,
+            "flushNanos": self.flush_ns if known else None,
+            "partialFlushes": self.auto_flushes if known else None,
+            "partialFlushNanos": self.auto_flush_ns if known else None,
+            "unknownFlushes": self.unknown_flushes,
+            "unknownFlushNanos": self.unknown_flush_ns if known else None,
             "dirtyEntities": self.dirty,
             "entitiesInContext": self.entities,
             "entitiesLowerBound": True,
-            "wrote": self.wrote,
-            "flushTimeline": self.timeline,
+            "wrote": self.wrote if known or self.wrote else None,
+            "flushTimeline": self.timeline if known else [{**flush, "durationNanos": None} for flush in self.timeline],
         }
