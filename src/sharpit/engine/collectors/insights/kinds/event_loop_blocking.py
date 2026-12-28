@@ -12,6 +12,7 @@ Deviations (see ``docs/reference/matrix-updates/0.13.0-event-loop-blocking.tsv``
 
 from __future__ import annotations
 
+import functools
 from dataclasses import dataclass, field
 
 from sharpit.engine.capture.journal_events import ON_EVENT_LOOP
@@ -19,7 +20,12 @@ from sharpit.engine.collectors.insights.finding import Evaluation, Finding
 from sharpit.engine.collectors.insights.listing import ON_REQUEST
 from sharpit.engine.collectors.insights.requests import Request, ids_withheld, project_requests, text_or_none
 from sharpit.engine.collectors.insights.snapshot import Snapshot
-from sharpit.engine.collectors.insights.sql_readability import event_call_site, event_duration, read_statement
+from sharpit.engine.collectors.insights.sql_readability import (
+    CACHED_TEXTS,
+    event_call_site,
+    event_duration,
+    read_statement,
+)
 from sharpit.engine.collectors.insights.text import counted, millis, stable_hash, statement_ref, statement_text, unit
 
 KIND = "event-loop-blocking"
@@ -48,6 +54,8 @@ LIMITATIONS = [
     "A statement of a background task, or of another task that the request started, counts for that request.",
 ]
 
+_text = functools.lru_cache(maxsize=CACHED_TEXTS)(statement_text)  # one statement can have run 50,000 times
+
 
 @dataclass
 class _Site:
@@ -67,7 +75,7 @@ class _Site:
             [
                 request.request_id,
                 text_or_none(event.get("thread")) or "",
-                statement_text(sql),
+                _text(sql),
                 millis(nanos) if nanos >= 0 else "unknown",
             ]
         )

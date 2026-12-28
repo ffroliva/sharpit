@@ -10,6 +10,7 @@ from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import http_event
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.collectors.fastapi_advisor.rules_async import RULES
+from sharpit.engine.collectors.insights import text
 from sharpit.engine.collectors.insights.service import InsightsService
 from sharpit.engine.collectors.insights.sqlcapture import SqlCapture
 from sharpit.engine.masking import Exposure, Masker
@@ -190,6 +191,19 @@ def test_without_a_call_site_the_statement_is_the_site() -> None:
         "`select * from orders`.",
         "`select id from stock`.",
     ]
+
+
+def test_the_text_of_a_statement_is_built_once_however_often_it_ran(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A full journal can hold 50,000 runs of one statement: a text per run took the report 11 seconds."""
+    built: list[str] = []
+    shape = text.display_shape
+    monkeypatch.setattr(text, "display_shape", lambda sql: built.append(sql) or shape(sql))
+    run = Run()
+    once = "select id from built_once"
+    for _ in range(3):
+        run.request("/orders", *[_sql(sql=once)] * 50)
+    assert run.only()["evidenceRows"] == 20
+    assert built.count(once) <= 1
 
 
 def test_routes_are_reported_apart() -> None:
