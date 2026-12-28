@@ -253,9 +253,11 @@ def _make_connect(real: Callable[..., sqlite3.Connection]) -> Callable[..., sqli
 
 def _count_preexisting() -> int:
     """Connections that already exist, minus those owned by coverage, pytest, aiosqlite or SQLAlchemy."""
-    wanted = {id(kind) for kind in _untraced_classes()}
-    # never isinstance or a set of classes: a proxy's __class__, a metaclass's __hash__ would run their own code
-    conns = [obj for obj in cast("list[object]", gc.get_objects()) if id(type(obj)) in wanted]
+    connection, traced = sqlite3.Connection, _TracedConnectionMixin
+    # never isinstance or a set of classes: a proxy's __class__, a metaclass's __hash__ would run their own code; never
+    # id() for each object either: it raises an audit event, which a hook of the host would answer that often
+    found = [obj for obj in cast("list[object]", gc.get_objects()) if issubclass(type(obj), connection)]
+    conns = [obj for obj in found if not issubclass(type(obj), traced)]
     if not conns:  # gc.get_referrers() with no arguments would still walk the whole heap
         return 0
     owned = _owned_elsewhere(conns)
@@ -384,15 +386,15 @@ def preexisting_connections() -> int:
 
 def early_aliases() -> list[str]:
     """``"<module>.<name>"`` for module globals bound to the original ``sqlite3.connect`` or ``dbapi2.connect``."""
-    originals: list[object] = [f for f in (_real, dbapi2.connect) if f is not None]  # held, so no id is reused
-    wanted = {id(original) for original in originals}  # every global of every module is read: one lookup for each
+    original: object = dbapi2.connect
+    real: object = original if _real is None else _real  # every global of every module is read: no call for each
     found: list[str] = []
     for name, module in tuple(sys.modules.items()):  # a snapshot: imports on other threads
         if name in _SKIPPED_MODULES or name == __name__ or name.startswith("sqlalchemy.") or name == "sqlalchemy":
             continue
         try:
-            namespace = vars(module)
-            found += [f"{name}.{attr}" for attr, value in tuple(namespace.items()) if id(value) in wanted]
+            namespace = tuple(vars(module).items())
+            found += [f"{name}.{attr}" for attr, value in namespace if value is real or value is original]
         except TypeError:  # an entry without a __dict__
             continue
     return found
