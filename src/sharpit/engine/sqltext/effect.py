@@ -1,0 +1,206 @@
+"""What a statement can do to the database, judged on the statement as the application sent it.
+
+The journal's text is no evidence for this: its literals and some names are ``?``, it has no comments, though MySQL runs
+what stands in ``/*! */``, and it can be cut or masked. So the recorder asks once per statement and dialect, while it
+holds the raw text, and only the answer is kept.
+
+``"read"`` needs every token to be one that a read can hold where it stands, in the statement's own dialect; ``"write"``
+needs a word that only a write has. The rest is ``"unknown"``: a call that the list does not name, a lock, ``SET`` (a
+rollback undoes it), a literal whose end depends on a server setting. An application can still define a function, a cast
+or an operator of its own under a listed name, which no statement shows.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Set as AbstractSet
+from typing import Literal, NamedTuple
+
+from sharpit.engine.sqltext.dialect import Dialect
+from sharpit.engine.sqltext.row_limits import MAX_SCAN_LENGTH
+
+type Effect = Literal["read", "write", "unknown"]
+
+_READ_FIRST = frozenset({"select", "with", "values", "show", "savepoint", "release"})
+_WRITE_FIRST = frozenset(
+    {"insert", "update", "delete", "merge", "replace", "truncate", "create", "alter", "drop", "grant", "revoke"}
+)
+_WRITE_ANYWHERE = frozenset({"insert", "delete", "merge", "into"})
+_NEVER_IN_A_READ = _WRITE_ANYWHERE | {"update", "for", "lock", "nextval", ";"}
+_OPERATORS = frozenset({"=", "<", ">", "<=", ">=", "<>", "!=", "+", "-", "*", "/", "%", "%%", "||", "->", "->>"})
+# reserved words that no function can have as its name, unless a schema stands before it
+_OPENS_GROUP = frozenset({
+    "select", "from", "where", "and", "or", "not", "in", "on", "having", "values", "as", "case", "when", "then", "else",
+    "exists", "using", "union", "distinct",
+})  # fmt: skip
+# words that a function can have as its name, so "(" after one is no call only behind one of these
+_OPENS_GROUP_BEHIND: dict[str, AbstractSet[str]] = {
+    "over": frozenset({")"}),
+    "filter": frozenset({")"}),
+    "by": frozenset({"order", "group", "partition"}),
+    "any": _OPERATORS,
+    "all": _OPERATORS | {"union"},
+    "varying": frozenset({"character"}),
+    "join": frozenset({"inner", "left", "right", "full", "outer", "cross", "natural"}),
+    **dict.fromkeys(("varchar", "char", "character", "numeric", "decimal", "timestamp", "time"), {"::", "as"}),
+}
+_BEFORE_VALUE = (
+    _OPENS_GROUP
+    | _OPENS_GROUP_BEHIND.keys()
+    | _OPERATORS
+    | {"(", ",", "like", "ilike", "escape", "between", "limit", "offset", "is", "date", "time", "timestamp", "interval"}
+    | {"zone", "first", "next"}
+)
+
+# A client-side driver writes a quoted value where a placeholder stands, in a literal or a comment too: only a doubled
+# ``%``, or one that begins no conversion, is a letter there.
+_PERCENT = r"%%|%(?![-+\ \#0-9.*]*[A-Za-z(])"
+_GAP = rf"""(?:
+    [ \t\r\n]
+    |/\*(?![!+]|[Mm]!)(?:[^*/%]|\*(?!/)|/(?!\*)|{_PERCENT})*+\*/
+    |--(?=[ \t\n]|\Z)(?:[^\r\n%]|{_PERCENT})*+(?=\n|\Z)
+)*+"""
+_STRING = rf"'(?:[^'\\%]|''|{_PERCENT})*+'"
+_BOUND = r"%\(\w+\)s(?!\w)|%s(?!\w)|\?"
+
+
+def _tokens_of(strings: str, bound: str, names: str) -> re.Pattern[str]:
+    return re.compile(
+        rf"""{_GAP}(?:
+            (?P<value>{bound}|{strings}|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?(?![\w$.]))
+            |(?P<quoted>{names})
+            |(?P<word>[^\W\d][\w$]*)
+            |(?P<symbol>::|(?:(?!{bound}|--|/\*)[-+*/%<>=!|~&^@\#])+|[(),.;])
+            |(?P<end>\Z)
+        )""",
+        re.VERBOSE,
+    )
+
+
+class _Rules(NamedTuple):
+    """What one database reads its own way."""
+
+    tokens: re.Pattern[str]
+    functions: AbstractSet[str]  # its own, which only read
+    types: AbstractSet[str]  # its own: a cast to any other type can call a function
+    not_groups: AbstractSet[str] = frozenset()  # words of ``_OPENS_GROUP_BEHIND`` that are a plain name here
+    schema: str | None = None  # the one that holds its own functions
+
+
+_FUNCTIONS = frozenset({
+    "count", "sum", "avg", "min", "max", "coalesce", "nullif", "cast", "lower", "upper", "length", "row_number",
+})  # fmt: skip
+_RULES = {
+    Dialect.POSTGRESQL: _Rules(
+        _tokens_of(_STRING, rf"{_BOUND}|\$[0-9]+(?!\w)", rf'"(?:[^"%]|""|{_PERCENT})++"'),
+        _FUNCTIONS | {"now"},
+        frozenset({
+            "varchar", "char", "character", "numeric", "decimal", "timestamp", "time", "integer", "int", "bigint",
+            "smallint", "text", "boolean", "real", "float", "date", "interval", "uuid", "json", "jsonb", "bytea",
+        }),
+        schema="pg_catalog",
+    ),
+    Dialect.MYSQL_FAMILY: _Rules(  # "..." is a string or, by a server setting, a name: either only reads
+        _tokens_of(_STRING, _BOUND, rf'"(?:[^"\\%]|""|{_PERCENT})*+"|`(?:[^`%]|``|{_PERCENT})++`'),
+        _FUNCTIONS | {"now", "concat"},
+        frozenset({
+            "char", "decimal", "time", "signed", "unsigned", "date", "datetime", "json", "binary", "float", "double",
+            "real",
+        }),
+    ),
+    Dialect.SQLITE: _Rules(  # its parameters never become part of the text
+        _tokens_of(
+            r"'(?:[^']|'')*+'", r"\?[0-9]*+(?!\w)|[:@$][^\W\d]\w*+", r'"(?:[^"]|"")*+"|`(?:[^`]|``)*+`|\[[^\]]*+\]'
+        ),
+        _FUNCTIONS,
+        frozenset({
+            "varchar", "char", "character", "numeric", "decimal", "timestamp", "time", "integer", "int", "bigint",
+            "smallint", "text", "boolean", "real", "float", "double", "date", "datetime", "json", "blob",
+        }),
+        not_groups=frozenset({"any"}),
+    ),
+}  # fmt: skip
+
+
+def _tokenize(sql: str, rules: _Rules) -> tuple[list[str], bool]:
+    """The statement's words, symbols, values (``?``) and quoted names (``"``), and whether they are all of it. A listed
+    function glued to its ``(`` is ``name(``: with a space between, MySQL reads a function of the application."""
+    tokens: list[str] = []
+    at, match_at, functions = 0, rules.tokens.match, rules.functions
+    while (match := match_at(sql, at)) is not None:
+        at, kind = match.end(), match.lastgroup
+        if kind == "word":
+            word = match["word"]
+            if word.isascii():  # a database folds ASCII letters only
+                word = word.lower()
+            tokens.append(word + "(" if word in functions and sql.startswith("(", at) else word)
+        elif kind == "end":
+            return tokens, True
+        else:
+            tokens.append("?" if kind == "value" else '"' if kind == "quoted" else match["symbol"])
+    return tokens, False
+
+
+def _opens_group(tokens: list[str], at: int, rules: _Rules) -> bool:
+    """Whether the ``(`` at ``at`` opens a group or a function that only reads. ``tokens`` begins with three ``""``."""
+    before, behind = tokens[at - 1], tokens[at - 2]
+    if behind == ".":  # whatever the word is, behind a schema it names a function: the database's own, or another
+        return before.endswith("(") and tokens[at - 3] == rules.schema and tokens[at - 4 : at - 3] != ["."]
+    if before.endswith("(") or before in _OPENS_GROUP or before in _OPERATORS or before in {"", ","}:
+        return True
+    if before == "join" and tokens[at + 1 : at + 2] == ["select"]:  # no argument of a call begins with SELECT
+        return True
+    if behind == "with" or tokens[at - 3 : at - 1] == ["with", "recursive"]:  # the columns of a named query
+        return True
+    return before not in rules.not_groups and behind in _OPENS_GROUP_BEHIND.get(before, ())
+
+
+def _only_reads(tokens: list[str], rules: _Rules) -> bool:
+    """Whether every token is one that a read can have where it stands; anything not listed is no proof."""
+    opened: list[str] = []
+    tokens = ["", "", "", *tokens]
+    for at in range(3, len(tokens)):
+        part, before = tokens[at], tokens[at - 1]
+        if before == "::" or (before == "as" and opened and opened[-1] == "cast("):
+            allowed = part in rules.types
+        elif part == "(":
+            allowed = _opens_group(tokens, at, rules)
+            opened.append(before)
+        elif part == ")":
+            if not opened:
+                return False
+            opened.pop()
+            allowed = True
+        elif part == "?":
+            allowed = before in _BEFORE_VALUE  # elsewhere the word before it can be a type of the application
+        elif part == ".":
+            allowed = before == '"' or before.isidentifier()
+        elif part in {",", "::", '"'} or part in _OPERATORS:
+            allowed = True
+        else:
+            allowed = part not in _NEVER_IN_A_READ and (part[0].isalpha() or part[0] == "_")
+        if not allowed:
+            return False
+    return not opened
+
+
+def statement_effect(sql: str, dialect: Dialect) -> Effect:
+    """What ``sql`` does, as far as its text proves it. A statement over the scan limit is not read at all."""
+    rules = _RULES.get(dialect)
+    if rules is None or len(sql) > MAX_SCAN_LENGTH:
+        return "unknown"
+    tokens, whole = _tokenize(sql, rules)
+    head = next((part for part in tokens if part != "("), "")
+    if head in _WRITE_FIRST:
+        return "write"
+    if not whole or head not in _READ_FIRST:
+        return "unknown"
+    if tokens[-1] == ";":
+        tokens.pop()
+    if _only_reads(tokens, rules):
+        return "read"
+    wrote = any(
+        part in _WRITE_ANYWHERE or (part == "update" and before not in {"for", "key"})
+        for before, part in zip(("", *tokens), tokens, strict=False)
+    )
+    return "write" if wrote and ";" not in tokens else "unknown"

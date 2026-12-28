@@ -350,7 +350,7 @@ def _readonly_tx(run: Sampled, _: int) -> None:
     select: Row = {
         "source": "sql", "sql": "select id from items where owner = ?", "callSite": "app.py:1", "dataSource": "db",
         "failed": False, "provenance": "EXECUTION", "durationNanos": 5 * MS, "completedNanos": 10 * MS, "thread": "t",
-        "textPartial": False,
+        "sqlEffect": "read",
     }  # fmt: skip
     run.request(f"GET {ITEMS}", tx, select, orm_clean)
 

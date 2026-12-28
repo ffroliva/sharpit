@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from sharpit.engine.capture.sqltrace import SqlTraceRecorder
     from sharpit.engine.context import SharpitContext
     from sharpit.engine.sensors.sinks.matcher import SinkMatcher
+    from sharpit.engine.sqltext.effect import Effect
 
 
 class SqlEvent(NamedTuple):
@@ -170,12 +171,12 @@ def recording(engine: object | None, source: str = "sqlalchemy") -> list[Sharpit
 
 _SQL_KEYS = (
     "source", "sql", "traceId", "requestId", "thread", "durationNanos", "startedAt", "dataSource", "failed", "phase",
-    "completedNanos", "codePathStamp", "provenance", "batchSize", "callSite", "rowCount", "textPartial",
+    "completedNanos", "codePathStamp", "provenance", "batchSize", "callSite", "rowCount", "sqlEffect",
     ON_EVENT_LOOP,
 )  # fmt: skip
-# every key's length, the two constant texts ("sql", "EXECUTION") and the eleven scalar fields (``phase`` is always
+# every key's length, the two constant texts ("sql", "EXECUTION") and the ten scalar fields (``phase`` is always
 # None): what ``_flat`` charges
-_SQL_EVENT_BYTES = sum(map(len, _SQL_KEYS)) + len("sql") + len("EXECUTION") + 11 * SCALAR_BYTES
+_SQL_EVENT_BYTES = sum(map(len, _SQL_KEYS)) + len("sql") + len("EXECUTION") + 10 * SCALAR_BYTES
 
 
 # the drivers that hold a SELECT's whole result when the statement ends, so ``rowcount`` is the rows it returned
@@ -234,6 +235,7 @@ def _journal_event(
     info: RequestInfo | None,
     thread: str,
     site: str | None,
+    effect: Effect,
 ) -> tuple[dict[str, str | int | bool | None], int, int]:
     """BootUI's ``sql`` journal event (``SqlPayload`` and its envelope), its charged size and its loss start (what the
     journal's ``_lost_start`` would read: its start if it names a unit of work, else 0), computed here per statement
@@ -242,13 +244,12 @@ def _journal_event(
     ``phase`` is None: BootUI's ``RequestPhase`` (FILTERS/HANDLER/RESPONSE) has no sharpit source, and outside a request
     it is null, so the lifespan's STARTUP/SHUTDOWN is not carried.
 
-    ``textPartial`` (no BootUI counterpart): the raw statement has a comment, a ``#`` or a backslash. The text loses the
-    first two without a mark, though MySQL runs what stands in ``/*! */``, and a server setting decides what a backslash
-    does, so such a text does not prove what the statement did."""
+    ``sqlEffect`` (no BootUI counterpart, which judges the text): ``read``, ``write`` or ``unknown``, judged on the raw
+    statement (``sqltext.effect``). The text cannot prove it: it has no comments, though MySQL runs what stands in
+    ``/*! */``, its literals and names can be ``?``, and it can be cut."""
     trace_id = otel.current_trace_id()
     request_id = info.id if info is not None and info.context_id == ctx.context_id else None
     site = site if recorder.capture_call_site else None
-    sql = event.sql
     started_at = time.time_ns() // 1_000_000 - event.duration_ns // 1_000_000
     dialect = getattr(event.engine, "dialect", None)  # read once, for the two fields that ask it
     record: dict[str, str | int | bool | None] = {
@@ -269,12 +270,13 @@ def _journal_event(
         "batchSize": _batch(event),
         "callSite": site,
         "rowCount": _row_count(event, dialect),
-        "textPartial": "/*" in sql or "--" in sql or "#" in sql or "\\" in sql,
+        "sqlEffect": effect,
         ON_EVENT_LOOP: _on_event_loop(ctx, event, dialect),
     }
     size = (
         _SQL_EVENT_BYTES
         + len(text)
+        + len(effect)
         + len(thread)
         + (SCALAR_BYTES if trace_id is None else len(trace_id))
         + (SCALAR_BYTES if request_id is None else len(request_id))
@@ -365,7 +367,7 @@ def _record(  # NOSONAR - per-statement hot path; splitting shifts call_site's f
             continue
         # the guard stays inline: a statement with no journal takes no extra call on the per-statement path
         if (journal := ctx.capture.journal) is not None and text is not None:
-            _offer_to_journal(journal, ctx, recorder, event, text, info, thread, site)
+            _offer_to_journal(journal, ctx, recorder, event, dialect, text, info, thread, site)
 
 
 def _offer_to_journal(
@@ -373,13 +375,15 @@ def _offer_to_journal(
     ctx: SharpitContext,
     recorder: SqlTraceRecorder,
     event: SqlEvent,
+    dialect: Dialect,
     text: str,
     info: RequestInfo | None,
     thread: str,
     site: str | None,
 ) -> None:
     try:  # its own guard: a journal failure is never reported as the SQL hook's
-        record, size, started = _journal_event(ctx, recorder, event, text, info, thread, site)
+        effect = recorder.effect(event.sql, dialect)
+        record, size, started = _journal_event(ctx, recorder, event, text, info, thread, site, effect)
         # SqlTraceRecorder.isFailedOrSlow; the event carries no flag (D-sqlslow)
         journal.offer_flat(record, size, started, event.error is not None or recorder.slow_held(event.duration_ns))
     except Exception as exc:  # noqa: BLE001

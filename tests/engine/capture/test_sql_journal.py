@@ -231,7 +231,7 @@ def test_the_answer_comes_from_the_statement_as_sent_and_not_from_the_text_the_e
 
 
 def test_a_paused_panel_and_every_exposure_keep_the_answer() -> None:
-    for options in ({}, {"expose_values": "FULL"}, {"expose_values": "METADATA_ONLY"}, {"mask_secrets": False}):
+    for options in ({}, {"expose_values": "FULL"}, {"mask_secrets": False}):  # METADATA_ONLY shows no text at all
         handle, _ = _install(**options)
         recorder = handle.context.capture.sql_trace
         assert recorder is not None
@@ -274,7 +274,7 @@ def test_sql_journal_event_size_is_what_the_flat_walk_charges(
         "sqlalchemy", "select 1", None, True, 4, 0, 7, 1, None, None, None, Dialect.SQLITE
     )  # fmt: skip
     built, size, loss_start = dispatch._journal_event(  # pyright: ignore[reportPrivateUsage]
-        handle.context, recorder, event, "select ?", request, "worker-7", site
+        handle.context, recorder, event, "select ?", request, "worker-7", site, "unknown"
     )
     assert built["traceId"] == trace_id
     assert size == _flat(built)[1]
@@ -406,9 +406,9 @@ def test_sql_journal_event_request_id_only_for_a_request_of_its_own_context():
     recorder = handle.context.capture.sql_trace
     other = RequestInfo("r-other", "another-context", "GET", "/x", None, 0, None)
     own = RequestInfo("r-own", handle.context.context_id, "GET", "/x", None, 0, None)
-    built, _, _ = dispatch._journal_event(handle.context, recorder, _event(), "select ?", other, "t", None)  # pyright: ignore[reportPrivateUsage]
+    built, _, _ = dispatch._journal_event(handle.context, recorder, _event(), "select ?", other, "t", None, "read")  # pyright: ignore[reportPrivateUsage]
     assert built["requestId"] is None
-    built, _, _ = dispatch._journal_event(handle.context, recorder, _event(), "select ?", own, "t", None)  # pyright: ignore[reportPrivateUsage]
+    built, _, _ = dispatch._journal_event(handle.context, recorder, _event(), "select ?", own, "t", None, "read")  # pyright: ignore[reportPrivateUsage]
     assert built["requestId"] == "r-own"
 
 

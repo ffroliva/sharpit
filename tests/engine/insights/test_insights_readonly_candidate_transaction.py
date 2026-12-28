@@ -20,6 +20,8 @@ from sharpit.engine.collectors.insights.kinds import readonly_candidate_transact
 from sharpit.engine.collectors.insights.service import InsightsService, insights_service
 from sharpit.engine.collectors.insights.snapshot import project
 from sharpit.engine.masking import Exposure, Masker
+from sharpit.engine.sqltext import Dialect
+from sharpit.engine.sqltext.effect import statement_effect
 from sharpit.settings_registry import JOURNAL_SOURCES
 
 MS = 1_000_000
@@ -70,7 +72,7 @@ def _sql(statement: str, completed_nanos: int | None = 120) -> Row:
         "provenance": "EXECUTION",
         "durationNanos": 1,
         "thread": "http-1",
-        "textPartial": False,
+        "sqlEffect": statement_effect(statement, Dialect.POSTGRESQL),
     }
     if completed_nanos is not None:
         event["completedNanos"] = completed_nanos
@@ -182,6 +184,7 @@ def test_a_route_whose_every_execution_was_clean_is_reported_with_its_executions
     assert any("PostgreSQL" in check for check in obs["whatToCheck"])
     assert any("Keep the transaction read-write" in check for check in obs["whatToCheck"])
     assert any("retained window" in lim for lim in obs["limitations"])
+    assert any("`count(integer)`" in lim and "SQLite" in lim and "`t.f`" in lim for lim in obs["limitations"])
     assert run.check()["status"] == "EVALUATED"
     assert run.check()["reason"] is None
     detail = run.detail(str(obs["id"]))
@@ -331,14 +334,17 @@ def test_when_nothing_could_be_judged_the_check_says_so_instead_of_no_eligible_w
     assert "No eligible work" not in str(check["reason"])
 
 
-# ported: ReadOnlyCandidateTransactionTests.aStatementShortenedByTheRecorderIsNotReadableSoItsTransactionIsNotJudged
-def test_a_statement_shortened_by_the_recorder_is_not_readable_so_its_transaction_is_not_judged() -> None:
+# ported: ReadOnlyCandidateTransactionTests.aStatementShortenedByTheRecorderIsNotReadableSoItsTransactionIsNotJudged.
+# The recorder's cut hides nothing here: it judged the whole statement, and one too long to scan stays unknown.
+@pytest.mark.parametrize(("effect", "judged"), [("read", True), ("unknown", False)])
+def test_a_shortened_text_is_judged_by_what_the_whole_statement_did(effect: str, judged: bool) -> None:
     run = Run()
+    shortened = {**_sql("select * from tags where id in (…", 150), "sqlEffect": effect}
     for _ in range(3):
-        run.request("GET", _tx(False), _select(120), _sql("select * from tags where id in (…", 150))
+        run.request("GET", _tx(False), _select(120), shortened)
 
-    assert run.observations() == []
-    assert "3 executions of read-write transactions could not be judged" in str(run.check()["reason"])
+    assert bool(run.observations()) is judged
+    assert ("could not be judged" in str(run.check()["reason"])) is not judged
 
 
 # ported: ReadOnlyCandidateTransactionTests.aMethodWithoutAnameIsNeverReported
@@ -429,7 +435,7 @@ def test_only_committed_transactions_count_a_closed_read_session_is_not_reported
     @app.get("/text-func")
     def read_text_func() -> dict[str, int]:
         with orm.Session(engine) as session:
-            rows = session.execute(sa.text("SELECT lower(name) FROM ro_commit_tag")).all()
+            rows = session.execute(sa.text("SELECT hex(name) FROM ro_commit_tag")).all()
             session.commit()
         return {"n": len(rows)}
 
@@ -501,9 +507,10 @@ def test_a_count_that_the_session_event_does_not_carry_is_unknown_and_not_zero(k
     assert "3 executions of read-write transactions could not be judged" in str(run.check()["reason"])
 
 
-def test_a_statement_whose_event_does_not_say_that_its_text_is_whole_is_not_a_read() -> None:
+@pytest.mark.parametrize("answer", [{}, {"sqlEffect": None}, {"sqlEffect": "READ"}, {"sqlEffect": "unknown"}])
+def test_a_statement_whose_event_does_not_say_that_it_is_a_read_is_not_one(answer: Row) -> None:
     run = Run()
-    statement = {k: v for k, v in _select().items() if k != "textPartial"}
+    statement = {**{k: v for k, v in _select().items() if k != "sqlEffect"}, **answer}
     for _ in range(3):
         run.request("GET", _tx(False), statement, orm_event=_orm(1))
 

@@ -6,8 +6,9 @@ Deviations from BootUI:
 - Boundary is the HTTP route (Python has no ``@Transactional`` method).
 - Only transactions that end in COMMIT count on SQLAlchemy sessions (closing a read session rolls back SQLAlchemy's
   implicit transaction and has nothing to improve).
-- Statements are classified with ``sql_readability.classify_readonly``, which reads only what the stored text proves: a
-  call it does not know, a lock, ``SET`` or a text that is not whole make the execution unjudged, never a candidate.
+- BootUI reads the journal's text; here the recorder judged the statement as it was sent (``sqlEffect``,
+  ``sqltext.effect``): a call that is not listed, a lock, ``SET`` or a statement too long to scan make the execution
+  unjudged, never a candidate.
 - A transaction is ORM work when an ORM session used its connection (``ormSession``); one that Core alone committed is
   no candidate, though a write in it keeps the route out.
 - An ORM session without a flush is judged: SQLAlchemy calls no flush when nothing is pending, where Hibernate always
@@ -32,7 +33,6 @@ from sharpit.engine.collectors.insights.requests import (
     requests_by_route,
 )
 from sharpit.engine.collectors.insights.snapshot import Snapshot
-from sharpit.engine.collectors.insights.sql_readability import classify_readonly
 from sharpit.engine.collectors.insights.text import counted, millis, stable_hash
 from sharpit.engine.collectors.insights.transaction_windows import TransactionWindows, Window
 
@@ -58,6 +58,9 @@ LIMITATIONS: tuple[str, ...] = (
     "was active; a write on another thread or connection, through a connection SQL Trace does not trace, inside a "
     "database trigger, a view, a computed column or a row security policy, or to an external resource such as a "
     "message broker is not seen.",
+    "A statement does not show a function, a cast or an operator that the application defined under a built-in name, "
+    "such as its own `count(integer)` on PostgreSQL or a SQLite function `count`, nor that `t.f` on PostgreSQL calls a "
+    "function `f(t)`: check these before the transaction becomes read-only.",
 )
 
 
@@ -86,7 +89,7 @@ class _Evidence:
     windows: TransactionWindows
     statements: dict[int, _Statements]  # by the id of the window
     totals: OrmTotals | None
-    whole: bool  # every statement has a text and a place
+    whole: bool  # every statement has a place
     orm_whole: bool  # so has every statement that its ORM sessions counted
 
 
@@ -125,29 +128,23 @@ def _is_candidate(tx: Mapping[str, object]) -> bool:
     return begun and boundary_known and not savepoint and not nested and not read_only
 
 
-def _readable(stmt: Mapping[str, object]) -> bool:
-    text = stmt.get("sql")
-    return isinstance(text, str) and bool(text.strip()) and "…" not in text
-
-
 def _evidence(windows: TransactionWindows, sql: _Events, totals: OrmTotals | None) -> _Evidence:
     statements: dict[int, _Statements] = {id(window): _Statements() for window in windows.windows}
     orm_placed = 0
     for stmt, containing in windows.containing(sql):
-        text = stmt.get("sql")
-        effect = classify_readonly(text if isinstance(text, str) else None, stmt.get("textPartial") is not False)
+        effect = stmt.get("sqlEffect")
         executed = stmt.get("provenance") == "EXECUTION"
         orm_placed += executed and any(_of_orm_session(window.event) for window in containing)
         for window in containing:
             found = statements[id(window)]
             found.placed += executed
             found.wrote = found.wrote or effect == "write"
-            found.unknown = found.unknown or effect == "unknown"
+            found.unknown = found.unknown or effect not in {"read", "write"}
     return _Evidence(
         windows,
         statements,
         totals,
-        whole=windows.complete and all(windows.can_place(stmt) and _readable(stmt) for stmt in sql),
+        whole=windows.complete and all(windows.can_place(stmt) for stmt in sql),
         orm_whole=totals is not None and totals.statements is not None and orm_placed >= totals.statements,
     )
 

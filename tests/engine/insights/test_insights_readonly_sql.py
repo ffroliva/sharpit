@@ -180,6 +180,12 @@ FORMS: tuple[tuple[str, str, Answer], ...] = (
     (MY, "SELECT lower(a), upper(a), length(a), now(), current_timestamp FROM t", "read"),
     (LITE, "SELECT lower(a), upper(a), length(a), current_timestamp FROM t", "read"),
     (LITE, "SELECT now()", "unknown"),
+    (MY, "SELECT a FROM t WHERE a LIKE concat('%%', %s, '%%')", "read"),
+    (LITE, "SELECT concat(a, b) FROM t", "unknown"),
+    # the columns of a query that WITH names
+    (PG, "WITH RECURSIVE r(a, b) AS (SELECT a, b FROM t) SELECT r.a FROM r", "read"),
+    (PG, "WITH r(a) AS (SELECT f(a) FROM t) SELECT r.a FROM r", "unknown"),
+    (PG, "SELECT recursive r(a)", "unknown"),
     (PG, "SELECT row_number() OVER (PARTITION BY a ORDER BY b) FROM t", "read"),
     (MY, "SELECT row_number() OVER (PARTITION BY a ORDER BY b) FROM t", "read"),
     (LITE, "SELECT row_number() OVER (PARTITION BY a ORDER BY b) FROM t", "read"),

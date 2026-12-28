@@ -254,7 +254,7 @@ def _request_events(request: int) -> list[dict[str, str | int | bool | None]]:
             "thread": "MainThread", "durationNanos": 1_000_000, "startedAt": 1_700_000_000_000 + request,
             "dataSource": None, "failed": False, "phase": None, "completedNanos": 10_000 + request,
             "codePathStamp": 0, "provenance": "EXECUTION", "batchSize": 1, "callSite": f"app/db.py:load:{n}",
-            "rowCount": None, "textPartial": False, "onEventLoop": True,
+            "rowCount": None, "sqlEffect": "read", "onEventLoop": True,
         }
         for n in range(7)
     ]  # fmt: skip
