@@ -458,7 +458,8 @@ FINISHED = (
 def _not_accepted(server: Server, project: str = f"project {UUID}") -> str:
     host = urlsplit(server.base_uri).netloc
     return (
-        f" The names and versions of all installed packages were sent to {host} ({project}), which did not accept them."
+        f" The names and versions of all installed packages were sent to {host} ({project}), "
+        "which did not accept them. An upload replaces the project's component list."
     )
 
 
@@ -700,13 +701,14 @@ def test_a_redirected_upload_says_that_the_list_was_sent(
     assert _request_paths(server) == [("PUT", "/api/v1/bom")]
 
 
-# the genuine case: a connection that was never made carried nothing
+# a connection that was never made carried nothing, and the next scan uploads: the text says both
 def test_an_unreachable_server_is_not_said_to_have_the_list(
     serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
 ) -> None:
-    unreachable = SimpleNamespace(base_uri="http://127.0.0.1:1")
-    message = _scan(tmp_state_dir, monkeypatch, api_key, unreachable, UPLOAD_BOM="true")["scan"]["message"]  # type: ignore[arg-type]
-    assert message == f"{NAME} scan failed: {NAME} BOM upload failed: the server could not be reached."
+    unreachable: Any = SimpleNamespace(base_uri="http://127.0.0.1:1")
+    message = _scan(tmp_state_dir, monkeypatch, api_key, unreachable, UPLOAD_BOM="true")["scan"]["message"]
+    failed = f"{NAME} scan failed: {NAME} BOM upload failed: the server could not be reached."
+    assert message == f"{failed} Nothing was uploaded. {_announced(unreachable)}"
 
 
 # new: Dependency-Track 4.13.6 answers 401, not 403, when the key may upload but not create the project
