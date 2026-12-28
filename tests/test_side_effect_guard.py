@@ -5,6 +5,7 @@ from __future__ import annotations
 import gc
 import linecache
 import os
+import re
 import sys
 import threading
 import tokenize
@@ -199,6 +200,29 @@ def test_an_installation_may_register_a_hook_and_a_read_after_it_may_not(tmp_pat
         undo()
     with pytest.raises(AssertionError, match=r"interpreter state changed: gc\.callbacks"):
         guard.verify()
+
+
+@pytest.mark.parametrize(
+    ("change", "reported"),
+    [
+        ("gc.set_threshold", "gc threshold"),
+        ("gc.disable", "gc enabled"),
+        ("sys.settrace", r"sys\.settrace"),
+        ("sys.setprofile", r"sys\.setprofile"),
+    ],
+)
+def test_an_installation_that_changed_another_interpreter_setting_is_reported(
+    tmp_path: Path, change: str, reported: str
+) -> None:
+    guard = SideEffectGuard(tmp_path)
+    undo = CHANGES[change](tmp_path)
+    try:
+        guard.installed()
+        error = _verify_error(guard)
+    finally:
+        undo()
+    assert error is not None, f"verify() did not report {change}"
+    assert re.search(f"interpreter state changed: {reported}", str(error))
 
 
 def test_an_installation_that_wrote_or_called_out_is_still_reported(tmp_path: Path) -> None:
