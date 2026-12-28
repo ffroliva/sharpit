@@ -13,8 +13,9 @@ Deviations from BootUI:
 - ``commitFlushes`` (of ``flushes``, those a commit ran) and ``wrote`` have no BootUI counterpart. Nor have
   ``unknownFlushes`` and ``unknownFlushNanos``: flushes whose caller is not recognised, which are in no other count and
   have ``auto`` null in the timeline.
-- ``statementsIncomplete``: a statement ran that sharpit cannot charge to one session, or the transaction was open
-  before the listeners. The numbers that rest on the statements or on the connection are then null: unknown, never 0.
+- ``statementsIncomplete``: a statement ran that sharpit cannot charge to one session, the transaction or the request
+  began before the listeners, or another ``after_begin`` listener runs before sharpit's. The numbers that rest on the
+  statements or on the connection are then null: unknown, never 0.
 - ``durationNanos`` ends with the session's last observed work, since SQLAlchemy reports no end of a session.
 """
 
