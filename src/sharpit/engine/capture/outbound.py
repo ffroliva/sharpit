@@ -320,9 +320,10 @@ def _begin(client: _Client, args: Args, kwargs: Kwargs) -> _Call | None:
 def _end(call: _Call, args: Args, kwargs: Kwargs, response: object, error: BaseException | None) -> None:
     ended_ns = time.perf_counter_ns()
     call.ended = True
+    token, call.token, call.owner = call.token, None, None  # a copied context keeps the call, not the host's client
     try:
-        if call.token is not None:
-            _OPEN.reset(call.token)
+        if token is not None:
+            _OPEN.reset(token)
         _record(call, args, kwargs, _outcome(response, error), ended_ns)
     except Exception:  # noqa: BLE001 - as above
         _lose()

@@ -19,6 +19,7 @@ import time
 import types
 import urllib.error
 import urllib.request
+import weakref
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -627,6 +628,22 @@ def test_a_task_that_outlives_a_call_is_not_a_part_of_it(app: Installed, server:
     session.hooks["response"].clear()
     contexts[0].run(session.get, f"{server.base_uri}/orders")
     assert [event["path"] for event in app.events] == ["/users", "/orders"]
+
+
+def test_a_context_that_outlives_a_call_does_not_keep_the_client(app: Installed) -> None:
+    contexts: list[contextvars.Context] = []
+
+    def answer(_request: httpx.Request) -> httpx.Response:
+        contexts.append(contextvars.copy_context())
+        return httpx.Response(200)
+
+    with httpx.Client(transport=httpx.MockTransport(answer), verify=TLS) as client:
+        client.get("https://api.example.test/users")
+    alive = weakref.ref(client)
+    del client
+    gc.collect()
+    assert [len(app.events), len(contexts)] == [1, 1]
+    assert alive() is None
 
 
 def test_a_request_left_out_by_sampling_records_only_what_failed(app: Installed, server: Server) -> None:
