@@ -683,20 +683,29 @@ def test_the_pools_own_timeout_has_the_same_reason(monkeypatch: pytest.MonkeyPat
 
 
 @pytest.mark.parametrize(
-    "faults",
-    [{}, {SLOW: ["ORA-00942"]}, {SLOW: ["DPY-4024"]}, {SLOW: ["DPY-4011"]}, {queries.SESSION_CONTEXT: ["ORA-01013"]}],
+    ("faults", "saved", "during"),
+    [
+        ({}, 0, 5000),
+        ({SLOW: ["ORA-00942"]}, 9000, 5000),
+        ({SLOW: ["DPY-4024"]}, 1234, 1234),
+        ({SLOW: ["DPY-4011"]}, 1234, 1234),
+        ({queries.SESSION_CONTEXT: ["ORA-01013"]}, 9000, 5000),
+    ],
     ids=["complete", "denied", "timeout", "lost", "timeout at the start"],
 )
-def test_the_connection_goes_back_as_it_came(faults: dict[str, list[str]], driver: str) -> None:
-    server = _server(timeout=1234, fail=faults)
+def test_the_connection_goes_back_as_it_came(
+    faults: dict[str, list[str]], saved: int, during: int, driver: str
+) -> None:
+    server = _server(timeout=saved, fail=faults, slow_on=queries.VERSION_V_DOLLAR)
     ctx, engine = _one(server, driver)
     limits: list[int] = []
     server.slow = lambda: limits.append(server.connections[-1].call_timeout)
     _read(ctx)
     pooled = [connection for connection in server.connections if not connection.closed]
+    assert limits == [during]
     assert engine.pool.checkedout() == 0
     assert [connection.transaction for connection in pooled] == [""] * len(pooled)
-    assert [connection.call_timeout for connection in pooled] == [1234] * len(pooled)
+    assert [connection.call_timeout for connection in pooled] == [saved] * len(pooled)
     lost = "DPY-4011" in faults.get(SLOW, [])  # there is nothing left to roll back: the server ends that session
     assert len(pooled) == (0 if lost else 1)
     ended = [] if lost else ["ROLLBACK"]
