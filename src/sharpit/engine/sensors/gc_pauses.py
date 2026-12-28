@@ -153,7 +153,7 @@ class GcPauses:
 
     def publish(self, journal: RuntimeJournal) -> None:
         """Hand the pauses since the last call to ``journal``, oldest first. They belong to no request."""
-        if self._next == _recorded or not self._publishing.acquire(blocking=False):
+        if self._since is None or self._next == _recorded or not self._publishing.acquire(blocking=False):
             return
         try:
             first, self._next = self._next, _recorded

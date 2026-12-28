@@ -309,6 +309,17 @@ def test_two_applications_share_one_callback_until_the_last_leaves(make: Callabl
     assert not gc_pauses.installed()
 
 
+def test_an_application_that_left_publishes_nothing_while_another_keeps_the_callback(
+    clock: Clock, make: Callable[[], GcPauses]
+) -> None:
+    left, stayed = make(), make()
+    clock.collection(3 * MS)  # before it left, and not yet published
+    left.detach()
+    clock.collection(5 * MS)
+    assert _published(left) == []
+    assert [event["durationNanos"] for event in _published(stayed)] == [3 * MS, 5 * MS]
+
+
 def test_a_collection_running_when_the_callback_arrives_is_not_measured(
     clock: Clock, make: Callable[[], GcPauses]
 ) -> None:
