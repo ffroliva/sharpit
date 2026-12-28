@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import socket
 import subprocess
 import sys
 import time
@@ -32,26 +33,48 @@ def test_runner_runs_in_the_given_directory(tmp_path: Path):
     assert Path(result.output.strip()).resolve() == tmp_path.resolve()
 
 
+def _timed_out(code: str, tmp_path: Path, timeout: float) -> tuple[alembic_cli.RunResult, socket.socket, float]:
+    """The run of ``code`` past its timeout, the connection ``{port}`` got from it, and the seconds the run took.
+
+    The system closes the connection of a process that dies, so its end shows the kill without a wait for an effect that
+    must not come. A busy machine may not start the program in time: then the run has a longer timeout.
+    """
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        server.settimeout(0.2)
+        while True:
+            started = time.monotonic()
+            result = _run(code.format(port=server.getsockname()[1]), tmp_path, timeout)
+            took = time.monotonic() - started - timeout
+            try:
+                return result, server.accept()[0], took
+            except TimeoutError:
+                assert timeout < 20, "the program never started"
+                timeout *= 3
+
+
+def _assert_killed(connection: socket.socket) -> None:
+    with connection:
+        connection.settimeout(5)  # the program would hold it for 30 seconds
+        with contextlib.suppress(ConnectionResetError):  # how Windows closes the connection of a killed process
+            assert connection.recv(1) == b""
+
+
+HOLD = "import socket, time; held = socket.create_connection(('127.0.0.1', {port})); time.sleep(30)"
+
+
 def test_runner_timeout_kills_the_child_and_reports_it(tmp_path: Path):
-    marker = tmp_path / "survived"
-    code = f"import time, pathlib; time.sleep(3); pathlib.Path({str(marker)!r}).write_text('x')"
-    started = time.monotonic()
-    result = _run(code, tmp_path, timeout=0.5)
+    result, connection, took = _timed_out(HOLD, tmp_path, timeout=0.5)
     assert result.failure == "timeout"
     assert result.returncode is None
-    assert time.monotonic() - started < 2.5
-    time.sleep(3.5)
-    assert not marker.exists()  # the child was killed, not abandoned
+    assert took < 2
+    _assert_killed(connection)  # not abandoned
 
 
 def test_runner_timeout_kills_a_grandchild_too(tmp_path: Path):
-    marker = tmp_path / "grandchild"
-    inner = f"import time, pathlib; time.sleep(3); pathlib.Path({str(marker)!r}).write_text('x')"
-    code = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {inner!r}]); time.sleep(30)"
-    result = _run(code, tmp_path, timeout=1.0)
+    code = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {HOLD!r}]); time.sleep(30)"
+    result, connection, _took = _timed_out(code, tmp_path, timeout=1.0)
     assert result.failure == "timeout"
-    time.sleep(4.5)
-    assert not marker.exists()
+    _assert_killed(connection)
 
 
 def test_runner_reports_a_missing_program_without_raising(tmp_path: Path):
