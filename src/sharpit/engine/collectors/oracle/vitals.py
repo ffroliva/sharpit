@@ -137,7 +137,11 @@ class _Counters(NamedTuple):
 
 
 def _stat_unit(name: str, _row: Row) -> str:
-    return "bytes" if name == "redo size" else "blocks" if name in _BLOCKS else "count"
+    if name == "redo size":
+        return "bytes"
+    if name in _BLOCKS:
+        return "blocks"
+    return "count"
 
 
 def _sga_unit(_name: str, _row: Row) -> str:

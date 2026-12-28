@@ -188,7 +188,7 @@ class TransactionRecorder:
                     stubs.append(transaction_journal.incomplete_packet(evicted))
         return dropped, stubs
 
-    def begin(
+    def begin(  # NOSONAR - per-transaction hot path; splitting into a helper adds a call per begin
         self,
         parent: int | None,
         method: str,

@@ -33,17 +33,20 @@ _STRING_REST = re.compile(r"(?:[^']++|'')*+'")
 _QUOTED_REST = re.compile(r'(?:[^"]++|"")*+"')
 _CLOSING = {"[": "]", "{": "}", "<": ">", "(": ")"}
 _NO_DELIMITER = tuple(" \t\r\n")
-_NUMBER = re.compile(r"[0-9.]+(?:[eE][+-]?[0-9]+)?[fFdD]?")
+_NUMBER = re.compile(r"[\d.]+(?:[eE][+-]?\d+)?[fFdD]?", re.ASCII)
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_$#]{0,127}")  # PIVOT names a column after its value, such as "7839"
 
 # The rules below read the text without its literals, comments and non-ASCII names, each space run one space.
 # The kinds the panel collects, and those that name an account, a role or a link before IDENTIFIED BY. Any other may
 # hold a password after words of its own, or another language with other quotes.
-_KINDS = re.compile(
-    r"""[( ]*(?:select|with|insert|update|delete|merge|begin|declare)(?![\w$#])
-    |(?:(?:alter|create)[ ]user|set[ ]role|grant|create[ ](?:shared[ ]|public[ ])*database[ ]link)[ ]
-        [\w$#",.? ]*?\bidentified[ ]by(?![\w$#])""",
-    re.VERBOSE | re.IGNORECASE,
+_STATEMENT_KIND = re.compile(
+    r"[( ]*(?:select|with|insert|update|delete|merge|begin|declare)(?![\w$#])",
+    re.IGNORECASE,
+)
+_ACCOUNT_KIND = re.compile(
+    r"(?:(?:alter|create) user|set role|grant|create (?:shared |public )*database link) "
+    r'[\w$#",.? ]*?\bidentified by(?![\w$#])',
+    re.IGNORECASE,
 )
 # Another language inside those kinds, where ``"x"`` may be a string or ``//`` a comment, and what no statement holds
 _OTHER_LANGUAGE = re.compile(
@@ -55,7 +58,7 @@ _SECOND = re.compile(r"[( ]*(?:select|insert|update|delete|merge)(?![\w$#])[^;]*
 _PASSWORDS = re.compile(r"\b(identified by)(?![\w$#]).*", re.IGNORECASE)
 _QUOTED_AFTER_BY = re.compile(r'(?<![\w$#"])(by) ?"[^"]*"', re.IGNORECASE)
 _JSON = re.compile(r"json|[\[{]", re.IGNORECASE)
-_MEMBER = re.compile(r': ?(?:[0-9]+|"[^"]*")')  # with JSON in the text a value, no bind variable and no name
+_MEMBER = re.compile(r': ?(?:\d+|"[^"]*")', re.ASCII)  # with JSON in the text a value, no bind variable and no name
 _IN_LIST = re.compile(r"\b(in) ?\( ?\?(?: ?, ?\?)+ ?\)", re.IGNORECASE)
 
 
@@ -106,6 +109,10 @@ def _shown(raw: str, token: re.Match[str], end: int) -> str | None:
     return "?"
 
 
+def _is_known_kind(text: str) -> bool:
+    return _STATEMENT_KIND.match(text) is not None or _ACCOUNT_KIND.match(text) is not None
+
+
 def _scrub(raw: str, cut: bool) -> str | None:
     """``raw`` without literals, comments and passwords; None when the end of one is missing and nothing cut it."""
     out: list[str] = []
@@ -125,7 +132,7 @@ def _scrub(raw: str, cut: bool) -> str | None:
             break
         at = end
     text = re.sub(" +", " ", "".join(out)).strip()
-    if not _KINDS.match(text) or _OTHER_LANGUAGE.search(text) or _SECOND.match(text):
+    if not _is_known_kind(text) or _OTHER_LANGUAGE.search(text) or _SECOND.match(text):
         return None
     if _JSON.search(text):
         text = _MEMBER.sub(":?", text)
