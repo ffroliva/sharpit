@@ -11,12 +11,12 @@ const entry = {
   securedPrincipal: null, sqlNPlusOneSuspected: true,
 };
 const kpis = { requestsPerMinute: 12, errorRatePercent: 0, p50LatencyMs: 3, p95LatencyMs: 40, slowestEndpoint: '/owners', slowestEndpointMs: 1500 };
-const report = (entries: unknown[]) => ({ available: true, entries, typeCounts: {}, kpis, sources: ['http-exchanges'], warnings: [], pageInfo: null });
+const report = (entries: unknown[]) => ({ available: true, entries, typeCounts: {}, kpis, sources: ['http-exchanges'], warnings: [], sampling: null, pageInfo: null });
 const profile = {
   available: true, unavailableReason: null, request: { ...entry, method: 'GET' }, sql: [],
   sqlGroups: [{ sql: 'SELECT * FROM pet WHERE owner_id = ?', category: 'SELECT', executions: 7, totalDurationMillis: 21, maxDurationMillis: 4, potentialNPlusOne: true, callSites: ['app.py:30'] }],
   sqlCorrelationApproximate: false, exceptions: [], security: [], trace: null,
-  timing: { totalMs: 1500, sqlMs: 21, sqlCount: 7, sqlPercent: 1.4 }, notes: [],
+  timing: { totalMs: 1500, sqlMs: 21, sqlCount: 7, sqlPercent: 1.4 }, notes: [], childrenSampled: true,
 };
 
 const h = harness();

@@ -7,6 +7,16 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The console shows adaptive request sampling (`SHARPIT_RUNTIME_JOURNAL_SAMPLING_ENABLED=true`). Live Activity has a line
+  with its state now (`active` above the threshold, else `quiet`) and how many requests were selected and not selected,
+  and marks the error rate and the latencies as sampled once a request was not selected. The drawer of a request that
+  was not selected says that its total SQL time and share are unknown.
+  `#/activity?request=<id>` opens a request by its id. Runtime Insights names a sampled capture window, and Side Effects
+  says how many requests were not checked in full. A number that is not known reads "unknown". With sampling off, the
+  default, the three pages look the same and send the same requests as before.
+- `GET /sharpit/api/activity` has `sampling` (null while sampling is off), `GET /sharpit/api/activity/request/{id}` has
+  `childrenSampled`, and `GET /sharpit/api/side-effects` and `GET /sharpit/api/side-effects/sensor` have
+  `requestsNotSampled`. The last two are null when the value is not known.
 - The runtime journal records the `orm` source: one event for each SQLAlchemy ORM session of a request, with its
   statements, connection acquisitions, flushes (automatic, explicit, and at a commit), flush time without the statements,
   and the largest number of entities seen in its identity map, which is a lower bound. Entities, parameters and

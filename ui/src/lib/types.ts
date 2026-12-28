@@ -243,23 +243,31 @@ export interface ActivityEntry {
   profileable: boolean;
   sqlNPlusOneSuspected: boolean;
 }
+export interface ActivitySampling {
+  aboveThreshold: boolean | null;
+  thresholdPerSecond: number | null;
+  sampledRequests: number | null;
+  unsampledRequests: number | null;
+}
 export interface ActivityReport {
   available: boolean;
   entries: ActivityEntry[];
   kpis: Record<string, number | string | null>;
   sources: string[];
   warnings: string[];
+  sampling?: ActivitySampling | null; // null: sampling is off; missing: not known
 }
 export interface SqlGroup { sql: string; category: string; executions: number; totalDurationMillis: number; maxDurationMillis: number; potentialNPlusOne: boolean; callSites: string[] }
 export interface RequestProfile {
   available: boolean;
   unavailableReason: string | null;
-  request: ActivityEntry | null;
+  request: (Partial<ActivityEntry> & { method?: string | null; path?: string | null; summary?: string | null }) | null;
   sqlGroups: SqlGroup[];
   sqlCorrelationApproximate: boolean;
   exceptions: { exceptionClassName?: string; message?: string | null }[];
-  timing: { totalMs: number; sqlMs: number; sqlCount: number; sqlPercent: number | null } | null;
+  timing: { totalMs: number | null; sqlMs: number | null; sqlCount: number | null; sqlPercent: number | null } | null;
   notes: string[];
+  childrenSampled?: boolean | null;
 }
 
 export interface LogLine { timestamp: number; level: string; logger: string; message: string; thread: string | null }
@@ -283,7 +291,18 @@ export interface MetricDetail { metricsAvailable: boolean; name: string; descrip
 export interface RuntimeInsightCheck { kind: string; title: string; status: string; eligibleRequests: number; findings: number; reason: string | null }
 export interface RuntimeInsightObservation { id: string; kind: string; subject: string; status: string; sentence: string; eligible: number | null; affected: number; minimumTier: string; whatToCheck: string[]; exemplarRequestIds: string[]; evidenceRows: number; limitations: string[]; listed: boolean; unlistedReason: string | null }
 export interface RuntimeInsightCoverage { source: string; events: number; byRequestId: number; byExecutionId: number; byTraceId: number; unlinked: number; dropped: number }
-export interface RuntimeInsightWindow { runId: string | null; firstEventAt: number | null; lastEventAt: number | null; retainedEvents: number; requests: number; evictedEvents: number; droppedEvents: number }
+export interface RuntimeInsightWindow {
+  runId: string | null;
+  firstEventAt: number | null;
+  lastEventAt: number | null;
+  retainedEvents: number | null;
+  requests: number | null;
+  evictedEvents: number | null;
+  droppedEvents: number | null;
+  recordingClears?: number;
+  captureInterrupted?: boolean;
+  unsampledRequests?: number | null;
+}
 export interface RuntimeInsightsReport { available: boolean; unavailableReason: string | null; window: RuntimeInsightWindow | null; coverage: RuntimeInsightCoverage[]; checks: RuntimeInsightCheck[]; observations: RuntimeInsightObservation[]; limitations: string[]; notExercised: string[]; notExercisedOmitted: number }
 export interface RuntimeInsightEvidence { available: boolean; unavailableReason: string | null; observation: RuntimeInsightObservation | null; columns: string[]; rows: { cells: string[] }[]; truncated: boolean }
 
@@ -530,6 +549,7 @@ export interface SideEffectsReport {
   unavailableReason: string | null;
   sensors: SideEffectsSensor[];
   limitations: string[];
+  requestsNotSampled?: number | null;
 }
 
 export interface SideEffectsRow {
@@ -568,4 +588,5 @@ export interface SideEffectsSensorReport {
   rows: SideEffectsRow[];
   page: { total: number; matched: number; offset: number; limit: number; returned: number; hasMore: boolean };
   limitations: string[];
+  requestsNotSampled?: number | null;
 }

@@ -21,4 +21,8 @@ describe('parse', () => {
     expect(parse('#/%E0%A4%A?q=x')).toEqual({ panel: '%E0%A4%A', q: 'x' });
     expect(parse('#/%')).toEqual({ panel: '%', q: '' });
   });
+  it('reads an explicit request query parameter without adding it when absent', () => {
+    expect(parse('#/activity?request=req-left-out')).toEqual({ panel: 'activity', q: '', request: 'req-left-out' });
+    expect(parse('#/activity?q=foo')).toEqual({ panel: 'activity', q: 'foo' });
+  });
 });

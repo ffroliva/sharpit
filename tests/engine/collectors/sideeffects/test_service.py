@@ -151,7 +151,13 @@ def test_an_idle_or_low_footprint_suspend_keeps_the_side_effects_rows() -> None:
 
 def test_report_keys_follow_the_dto_order() -> None:
     service, _rows = _service_with_rows()
-    assert list(service.report()) == ["available", "unavailableReason", "sensors", "limitations"]
+    assert list(service.report()) == [
+        "available",
+        "unavailableReason",
+        "sensors",
+        "limitations",
+        "requestsNotSampled",
+    ]
 
 
 def test_sensor_report_keys_follow_the_dto_order() -> None:
@@ -163,6 +169,7 @@ def test_sensor_report_keys_follow_the_dto_order() -> None:
         "rows",
         "page",
         "limitations",
+        "requestsNotSampled",
     ]
 
 
