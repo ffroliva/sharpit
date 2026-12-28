@@ -45,7 +45,9 @@ _OPENS_GROUP_BEHIND: dict[str, AbstractSet[str]] = {
     "all": _OPERATORS | {"union"},
     "varying": frozenset({"character"}),
     "join": frozenset({"inner", "left", "right", "full", "outer", "cross", "natural"}),
-    **dict.fromkeys(("varchar", "char", "character", "numeric", "decimal", "timestamp", "time"), {"::", "as"}),
+    **dict.fromkeys(
+        ("varchar", "char", "character", "numeric", "decimal", "timestamp", "time"), frozenset({"::", "as"})
+    ),
 }
 _BEFORE_VALUE = (
     _OPENS_GROUP
