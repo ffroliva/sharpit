@@ -15,6 +15,7 @@ from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.exchanges import http_event
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.collectors.insights.service import InsightsService, PoolLookups
+from sharpit.engine.collectors.insights.sqlcapture import SqlCapture
 from sharpit.engine.masking import Exposure, Masker
 
 KIND = "transaction-across-remote-call"
@@ -309,8 +310,8 @@ def test_the_outermost_of_nested_transactions_is_named_and_a_savepoint_never_is(
         run.request(
             "POST /api/orders",
             transaction(UPDATE, 20, 90),
-            transaction(PLACE, 0, 100),
-            transaction(SUBMIT, -100, 200, savepoint=True),
+            transaction(PLACE, 10, 100),
+            transaction(SUBMIT, 0, 200, savepoint=True),
             call("/items", 80, 50),
         )
     assert "`app.orders:place:40` kept its transaction open" in run.only()["sentence"]
@@ -362,6 +363,14 @@ def test_without_the_sql_source_no_transaction_is_said_to_only_read() -> None:
     run = Run(("http", "transaction", "rest-client"))
     for _ in range(3):
         run.request("POST /api/orders", transaction(PLACE, 0, 100), call("/items", 80, 50))
+    assert "before the transaction begins or after it commits" in run.only()["whatToCheck"][0]
+
+
+def test_while_some_engines_are_not_traced_no_transaction_is_said_to_only_read() -> None:
+    run = Run()
+    run.service.sql_capture = lambda: SqlCapture.recorded_except("One engine is not traced.")
+    for _ in range(3):
+        run.request("POST /api/orders", transaction(PLACE, 0, 100), sql("read"), call("/items", 80, 50))
     assert "before the transaction begins or after it commits" in run.only()["whatToCheck"][0]
 
 
