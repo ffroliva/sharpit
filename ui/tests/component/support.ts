@@ -47,7 +47,7 @@ export class FakeEventSource {
   }
 }
 
-export type Router = (url: string, init: RequestInit | undefined) => Response | undefined;
+export type Router = (url: string, init: RequestInit | undefined) => Response | Promise<Response> | undefined;
 
 /** Mounts views in jsdom with `fetch` routed by `route` (undefined answers 404) and a fake EventSource. */
 export function harness() {
