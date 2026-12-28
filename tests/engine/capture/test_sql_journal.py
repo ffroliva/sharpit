@@ -16,6 +16,7 @@ from sharpit import install  # noqa: E402
 from sharpit.engine import sqla  # noqa: E402
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo, internal  # noqa: E402
 from sharpit.engine.sqltext import effect as effect_module  # noqa: E402
+from sharpit.engine.sqltext.row_limits import MAX_SCAN_LENGTH  # noqa: E402
 
 pytestmark = pytest.mark.needs_sqlalchemy
 
@@ -245,6 +246,14 @@ def test_statements_that_differ_only_in_their_numbers_are_judged_once(monkeypatc
     texts = [f"select a from t{n} where b = {n} limit 10 offset {n}" for n in (1, 20, 300)]
     assert [_deliver(handle, text, "sqlite").get("sqlEffect") for text in texts] == ["read"] * 3
     assert len(judged) == 1
+
+
+def test_a_number_in_a_name_and_the_length_of_a_number_still_count() -> None:
+    handle, _ = _install()
+    casts = [f"select cast(a as {name}) from t" for name in ("int", "int4", "int")]
+    assert [_deliver(handle, sql, "postgresql").get("sqlEffect") for sql in casts] == ["read", "unknown", "read"]
+    long = "select a from t where b = " + "1" * MAX_SCAN_LENGTH
+    assert _deliver(handle, long, "postgresql").get("sqlEffect") == "unknown"
 
 
 def test_a_paused_panel_and_every_exposure_keep_the_answer() -> None:

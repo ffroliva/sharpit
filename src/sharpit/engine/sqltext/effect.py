@@ -12,7 +12,9 @@ or an operator of its own under a listed name, which no statement shows.
 
 from __future__ import annotations
 
+import functools
 import re
+from collections.abc import Callable
 from collections.abc import Set as AbstractSet
 from typing import Literal, NamedTuple
 
@@ -21,6 +23,7 @@ from sharpit.engine.sqltext.row_limits import MAX_SCAN_LENGTH
 
 type Effect = Literal["read", "write", "unknown"]
 
+_DIGITS = re.compile(r"[0-9]+")
 _READ_FIRST = frozenset({"select", "with", "values", "show", "savepoint", "release"})
 _WRITE_FIRST = frozenset(
     {"insert", "update", "delete", "merge", "replace", "truncate", "create", "alter", "drop", "grant", "revoke"}
@@ -204,3 +207,14 @@ def statement_effect(sql: str, dialect: Dialect) -> Effect:
         for before, part in zip(("", *tokens), tokens, strict=False)
     )
     return "write" if wrote and ";" not in tokens else "unknown"
+
+
+def remembered_effect(maxsize: int) -> Callable[[str, Dialect], Effect]:
+    """``statement_effect`` with its last answers. A statement with its numbers in the text is a new one each time, but
+    no rule above tells one run of digits from another, so they share one answer."""
+    judged = functools.lru_cache(maxsize=maxsize)(statement_effect)
+
+    def effect(sql: str, dialect: Dialect) -> Effect:
+        return judged(_DIGITS.sub("0", sql), dialect) if len(sql) <= MAX_SCAN_LENGTH else "unknown"
+
+    return effect
