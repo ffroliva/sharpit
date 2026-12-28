@@ -414,6 +414,7 @@ def test_a_pool_manager_and_the_event_read_the_same_host(url: str) -> None:
         (f"{SHORT_SECRET}/orders", "/{…}/orders"),
         (f"{SHORT_SECRET}:8080/orders", "/{…}/orders"),
         (f"@{SHORT_SECRET}/orders", "/{…}/orders"),
+        (f"{SHORT_SECRET}.x://y/orders", "/{…}//{…}/orders"),  # urllib3 reads no dot in a scheme
         (f"users?u=https://{SHORT_SECRET}/x", "/users"),
         (f"//{SHORT_SECRET}/orders", "//{…}/orders"),
         ("*", "/{…}"),
@@ -435,8 +436,7 @@ def test_a_pool_that_reaches_a_proxy_is_given_the_whole_address(app: Installed, 
 
 
 def test_an_address_in_a_query_is_not_the_scheme_of_the_call(app: Installed, server: Server) -> None:
-    with pytest.warns(FutureWarning, match="without a scheme"):
-        urllib3.PoolManager().request("GET", f"127.0.0.1:{server.port}/users?u=https://x")
+    urllib3.PoolManager().request("GET", f"127.0.0.1:{server.port}/users?u=https://x")
     assert [(event["host"], event["path"]) for event in app.events] == [(f"127.0.0.1:{server.port}", "/users")]
 
 

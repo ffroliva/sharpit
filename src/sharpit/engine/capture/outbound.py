@@ -63,7 +63,7 @@ _PATCHED = "__sharpit_outbound_import__"
 _IN_PROCESS = frozenset({"starlette.testclient", "httpx._transports.asgi", "httpx._transports.wsgi"})
 
 _WHOLE_ADDRESS = re.compile(r"[a-zA-Z][a-zA-Z0-9+-]*:|/")  # urllib3's ``_SCHEME_RE``: any other text starts with a host
-_WITH_SCHEME = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://")
+_WITH_SCHEME = re.compile(r"[a-zA-Z][a-zA-Z0-9+-]*://")
 
 Args = tuple[Any, ...]
 Kwargs = dict[str, Any]
