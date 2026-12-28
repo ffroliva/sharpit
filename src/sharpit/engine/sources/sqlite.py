@@ -380,6 +380,11 @@ def is_attached() -> bool:
     return _real is not None
 
 
+def is_replaced() -> bool:
+    """Another library put its own function in the place of the tracing one: what it opens may not be traced."""
+    return _patched is not None and sqlite3.connect is not _patched
+
+
 def preexisting_connections() -> int:
     return _preexisting
 

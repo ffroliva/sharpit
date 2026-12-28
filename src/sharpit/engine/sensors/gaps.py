@@ -44,15 +44,21 @@ REASONS: Mapping[str, tuple[str, str]] = {
     "lateImport": ("sinks were first watched during the request that imported them", "import them before any request"),
     "argumentsCut": ("commands were checked in their first 32 arguments only", "pass fewer"),
     "urlsCut": ("outbound URLs were checked in their first 8 KB only", "use shorter ones"),
-    "unread": ("calls of a watched sink could not be read", "read the reason of the sensor security-sinks"),
-    "sinksOff": ("sinks could not be watched", "read the reason of the sensor security-sinks"),
+    "unread": (
+        "calls of a watched sink could not be read",
+        "read the reason of the sensor security-sinks, and name a program in a command that only sets NAME=value",
+    ),
+    "sinksOff": (
+        "sinks could not be watched",
+        "read the reason of the sensor security-sinks, and use no audit hook that raises an error for a new one",
+    ),
     "interrupted": ("times a sensor was off or the recording was cleared", "keep sensors and capture on throughout"),
     "sql-trace": ("SQL source is off: SQL Trace", "set SHARPIT_SQL_TRACE_ENABLED=true and switch its panel on"),
     "sqlalchemy": ("SQL source is not recorded: SQLAlchemy", "import 2.0 or later before any request, keep capture on"),
     "sqlite3": (
         "SQL source may have connections that are not recorded: sqlite3",
         "set SHARPIT_SQL_TRACE_SQLITE3_ENABLED=true, and install sharpit before a connection is opened or"
-        " sqlite3.connect is imported by name",
+        " sqlite3.connect is imported by name or replaced",
     ),
     "sqlalchemy-raw-connection": ("connections were taken out of SQLAlchemy", "use no raw_connection()"),
     **dict.fromkeys(

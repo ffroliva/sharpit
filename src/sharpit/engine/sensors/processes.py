@@ -267,12 +267,19 @@ class ProcessesSensor:
     def record(self, event: str, args: tuple[Any, ...]) -> Sequence[Mapping[str, object]]:
         target = self._target(event, args)
         if not target:
-            return ()
+            return self._not_named(event, args)
         req = _REQUEST_GET()
         matcher = self._matcher
         if matcher is None or not matcher.enabled or req is None:
             return [_process_row(target, self._context_id, req)]
         return self._record_matched(matcher, event, args, target, req)
+
+    def _not_named(self, event: str, args: tuple[Any, ...]) -> tuple[()]:
+        """A command that names no program, as one made only of assignments, gives no row and is not compared."""
+        command = _text(args[0]) if event == _SYSTEM and args else None
+        if self._matcher is not None and (event != _SYSTEM or len(command or "") >= MIN_LENGTH):
+            self._matcher.missed(_REQUEST_GET(), "unread")
+        return ()
 
     def _record_matched(
         self,

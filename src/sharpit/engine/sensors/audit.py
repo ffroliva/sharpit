@@ -4,10 +4,14 @@ It is installed on the first ``enable`` and never before, so a process that conf
 installed after ``release``: with nothing subscribed it does a dict lookup and returns. A subscription holds its sink
 weakly, so a dropped context is not kept alive by the hook. The dispatcher never raises, never re-enters (an event
 fired from inside a sensor or a sink is ignored on that thread) and never logs.
+
+CPython drops a new hook without a word when an earlier hook of the process raises an error for it. One event of
+sharpit's own, right after the hook was added, tells whether it is heard; if not, every sensor counts ``sinksOff``.
 """
 
 from __future__ import annotations
 
+import contextlib
 import sys
 import threading
 import weakref
@@ -74,6 +78,22 @@ class Sensor(Protocol):
     def record(self, event: str, args: tuple[Any, ...]) -> Iterable[Mapping[str, object]]: ...
 
 
+_PROBE = "sharpit.hook"
+
+
+class _Probe:
+    """The sensor that listens once, for the event the hub raises itself."""
+
+    name = _PROBE
+    events: tuple[str, ...] = (_PROBE,)
+    heard = False
+
+    def record(self, event: str, args: tuple[Any, ...]) -> tuple[()]:
+        del event, args
+        self.heard = True
+        return ()
+
+
 class _Busy(threading.local):
     active = False
 
@@ -105,6 +125,7 @@ class AuditHub:
     def __init__(self, add_hook: Callable[[Callable[[str, tuple[Any, ...]], None]], None] | None = None) -> None:
         self._add_hook = add_hook
         self._installed = False
+        self._refused = False
         self._subs: dict[int, _Subscription] = {}  # by id(sensor): a sensor is subscribed once
         self._by_event: dict[str, tuple[_Subscription, ...]] = {}  # rebuilt on change; the hook only reads it
         self._lock = threading.Lock()
@@ -117,11 +138,23 @@ class AuditHub:
     def enable(self, sensor: Sensor, sink: JournalSink, gaps: Gaps | None = None) -> None:
         """``gaps`` is told of every error of the sensor."""
         with self._lock:
-            self._subs[id(sensor)] = _Subscription(sensor, sink, Gaps() if gaps is None else gaps)
+            sub = self._subs[id(sensor)] = _Subscription(sensor, sink, Gaps() if gaps is None else gaps)
             self._rebuild()
             if not self._installed:
                 (self._add_hook or sys.addaudithook)(self._dispatch)
                 self._installed = True
+                self._refused = self._add_hook is None and not self._is_heard(sink)
+            if self._refused:
+                sub.gaps["sinksOff"] += 1
+
+    def _is_heard(self, sink: JournalSink) -> bool:
+        """Whether CPython took the hook; the caller holds the lock."""
+        probe = _Probe()
+        self._by_event = {**self._by_event, _PROBE: (_Subscription(probe, sink, Gaps()),)}
+        with contextlib.suppress(Exception):  # an earlier hook may raise for an event it does not know
+            sys.audit(_PROBE)
+        self._rebuild()
+        return probe.heard
 
     def disable(self, sensor: Sensor) -> bool:
         """Switch ``sensor`` off, keeping nothing but the flag test per event; False when it was not on."""

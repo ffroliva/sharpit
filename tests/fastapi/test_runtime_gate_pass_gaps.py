@@ -106,6 +106,8 @@ class Child:
             __import__(early)
         if self.scenario == "own-prefix" and self.gap:
             sys.prefix = str(self.folder / "local")  # /usr/local in a Python image
+        if self.scenario == "hook-refused" and self.gap:
+            sys.addaudithook(_no_more_hooks)
 
         from fastapi import FastAPI
         from sharpit import install
@@ -247,6 +249,9 @@ class Child:
 
         return raw
 
+    def _hook_refused(self) -> Callable[..., Any]:
+        return self._own_prefix()
+
     def _listing(self) -> Callable[..., Any]:
         uploads = self._outside()
         (self.folder / "local" / "etc" / "app.conf").write_text("planted", encoding="utf-8")
@@ -293,6 +298,12 @@ class Child:
                 return client.get(f"http://up.test/{q}").text
 
         return raw
+
+
+def _no_more_hooks(event: str, _args: Any) -> None:
+    """CPython drops the hook that is being added, and does not tell."""
+    if event == "sys.addaudithook":
+        raise RuntimeError
 
 
 def _gaps(side_effects: Any) -> dict[str, int]:
@@ -369,6 +380,7 @@ def test_an_ordinary_application_passes_through_the_real_sensors(tmp_path: Path)
         ("lazy-jinja2", "Hello 49", "lateImport", None),
         ("lazy-httpx", "/Franklin", "lateImport", None),
         ("own-prefix", "planted", None, None),
+        ("hook-refused", "planted", "sinksOff", None),
     ],
 )
 def test_a_value_that_was_not_compared_is_in_the_ledger(

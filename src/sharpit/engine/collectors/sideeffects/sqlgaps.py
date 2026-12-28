@@ -21,7 +21,8 @@ def sources_not_recorded(ctx: SharpitContext) -> list[str]:
     found: list[str] = []
     if sqla.SQLALCHEMY in sys.modules and (sqla.SQLALCHEMY in suspended or not sqla.following_statements(ctx)):
         found.append(sqla.SQLALCHEMY)
-    if sqlite.AVAILABLE and (sqla.SQLITE3 in suspended or not sqla.sqlite3_traced(ctx) or sqlite.limitations()):
+    untraced = not sqla.sqlite3_traced(ctx) or sqlite.is_replaced() or sqlite.limitations()
+    if sqlite.AVAILABLE and (sqla.SQLITE3 in suspended or untraced):
         found.append(sqla.SQLITE3)
     # only a new connection can be seen, or not even that: without an engine that uses it, nothing vouches for it
     imported = {name for name in drivers.CONNECT_ONLY if name in sys.modules}

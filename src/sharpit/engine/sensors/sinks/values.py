@@ -551,10 +551,11 @@ class RequestValues:
         entry.seen.clear()
 
     def holds(self, info: RequestInfo) -> bool:
-        """Whether the request holds a value to compare, or routing has set path values that no check has read yet."""
+        """Whether the request holds a value, a credential's included, or routing has set path values that no check has
+        read yet."""
         entry = self._entries.get(info.id) or self._insert(info)
         return isinstance(entry, _Entry) and (
-            entry.matchable or _scope_value(info.scope, "path_params") is not entry.path
+            bool(entry.values) or _scope_value(info.scope, "path_params") is not entry.path
         )
 
     def mark_seen(self, request_id: str, match: Match) -> None:
