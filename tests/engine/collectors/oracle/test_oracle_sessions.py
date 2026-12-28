@@ -645,7 +645,8 @@ def test_the_modes_and_states_of_a_lock_have_names() -> None:
 )
 def test_more_rows_than_the_limit_are_truncated(limits: RowLimits, kept: tuple[int, int]) -> None:
     current = _collect({}, {"sid": 98}, answers={sql.CONTENDING_LOCKS: (LOCK_COLUMNS, [LOCK, LOCK])}, limits=limits)
-    assert (len(current.sessions), len(current.lock_waits)) == kept
+    counts = (len(current.sessions), len(current.lock_waits))
+    assert counts == kept
     assert _section(current)["truncated"] is True
 
 
