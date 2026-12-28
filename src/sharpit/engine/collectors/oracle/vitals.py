@@ -15,8 +15,7 @@ from sharpit.engine.masking import MASK
 _LEVELS = ("BASIC", "TYPICAL", "ALL")
 _PARAMETERS = "SYS.V_$PARAMETER"
 _NLS = "SYS.NLS_SESSION_PARAMETERS"
-# With these values, or without the parameter, SYSDATE tells the time of the views' own dates. SYSDATE_AT_DBTIMEZONE is
-# a parameter of Autonomous Database: documented, not measured.
+# With these values, or without the parameter, SYSDATE tells the time of the views' own dates.
 _CLOCK = {
     "time_at_dbtimezone": {"OFF"},
     "fixed_date": {"", "NONE"},

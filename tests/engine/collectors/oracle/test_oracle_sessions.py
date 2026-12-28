@@ -117,7 +117,7 @@ def _parameters(*known: tuple[str, str | None]) -> Answer:
         (_parameters(("fixed_date", None)), 4),
         (_parameters(("fixed_date", "NONE")), 4),
         (_parameters(("fixed_date", "2026-01-01-00:00:00")), None),
-        (_parameters(("sysdate_at_dbtimezone", "FALSE")), 4),  # of Autonomous Database: documented, not measured
+        (_parameters(("sysdate_at_dbtimezone", "FALSE")), 4),
         (_parameters(("sysdate_at_dbtimezone", "TRUE")), None),
         (_parameters(("sysdate_at_dbtimezone", None)), None),
         (oracle_error("ORA-00942"), None),
