@@ -26,6 +26,7 @@ HANDLES: dict[str, AbstractSet[str]] = {
     "get_metrics": frozenset({"name", "values"}),
     "get_data_repositories": frozenset({"beanName", "repositoryInterface"}),
     "get_database_connection_pools": frozenset({"beanName", "poolName"}),
+    "get_alembic_migrations": frozenset({"name"}),
     "get_security_logs": frozenset({"principal"}),
     "get_vulnerabilities_report": frozenset({"packageName"}),
     "vulnerabilities_scan": frozenset({"packageName"}),

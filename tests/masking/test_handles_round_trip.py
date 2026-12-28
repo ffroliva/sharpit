@@ -57,7 +57,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
 
     base: Any = orm.declarative_base()
     mapped = type(f"Row_{KEY}", (base,), {"__tablename__": "row", "id": sa.Column(sa.Integer, primary_key=True)})
-    ini = tmp_path / "alembic.ini"
+    ini = tmp_path / f"alembic-{GLUED}.ini"
     ini.write_text("[alembic]\nscript_location = m\n", "utf-8")
     counter = prometheus.Counter(f"jobs_{KEY}", "help", ["queue"])
     counter.labels(queue=GLUED).inc()
@@ -80,6 +80,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
             app, base_url="http://localhost", client=("127.0.0.1", 50000), headers={"origin": "http://localhost"}
         ) as found:
             found.get(f"/files/{GLUED}/7")
+            found.post(f"{API}/alembic/refresh")
             yield found
             assert mapped  # the registry holds a class weakly
     finally:
@@ -147,6 +148,18 @@ def _migration(client: TestClient) -> bool:
     name = _get(client, "/database-connection-pools/pools")["pools"][0]["beanName"]
     # 400 asks for the confirmation of a database that was found; an unknown one is a 404
     return client.post(f"{API}/alembic/migrate", json={"beanName": name}).status_code == 400
+
+
+def _alembic_database(client: TestClient) -> bool:
+    refreshed = client.post(f"{API}/alembic/refresh").json()["databases"][0]["name"]
+    listed = _get(client, "/alembic/migrations")["databases"][0]["name"]
+    mcp_listed = _mcp(client, "get_alembic_migrations")["databases"][0]["name"]
+    cli_listed = _cli(client, "get_alembic_migrations")["databases"][0]["name"]
+    return (
+        len({refreshed, listed, mcp_listed, cli_listed}) == 1
+        and client.post(f"{API}/alembic/migrate", json={"beanName": refreshed}).status_code == 400
+        and client.post(f"{API}/alembic/clean", json={"beanName": listed}).status_code == 403
+    )
 
 
 def _repository(field: str, client: TestClient) -> bool:
@@ -228,6 +241,7 @@ def _rule(client: TestClient) -> bool:
 ROUND_TRIPS: dict[str, Any] = {
     "pool name": _pool,
     "database to migrate": _migration,
+    "alembic database": _alembic_database,
     "repository, name": functools.partial(_repository, "beanName"),
     "repository, class": functools.partial(_repository, "repositoryInterface"),
     "setting": _setting,
@@ -261,6 +275,7 @@ def test_no_other_field_is_kept() -> None:
         "get_metrics": ["name", "values"],
         "get_data_repositories": ["beanName", "repositoryInterface"],
         "get_database_connection_pools": ["beanName", "poolName"],
+        "get_alembic_migrations": ["name"],
         "get_security_logs": ["principal"],
         "get_vulnerabilities_report": ["packageName"],
         "vulnerabilities_scan": ["packageName"],
@@ -282,14 +297,16 @@ def _keys_that_show_it(value: Any, key: str = "") -> set[str]:
 
 
 @pytest.mark.parametrize("path", [
-    "/database-connection-pools/pools", "/database-connection-pools/sizing", "/data/repositories", "/config?limit=500",
-    "/metrics?limit=500", "/mappings/flat", "/http-exchanges", "/http-exchanges/routes", "/activity", "/security-logs",
-    "/fastapi-security/endpoints", "/health", "/rest-api", "/database-advisor", "/dismissed-findings",
+    "/database-connection-pools/pools", "/database-connection-pools/sizing", "/alembic/migrations",
+    "/data/repositories", "/config?limit=500", "/metrics?limit=500", "/mappings/flat", "/http-exchanges",
+    "/http-exchanges/routes", "/activity", "/security-logs", "/fastapi-security/endpoints", "/health", "/rest-api",
+    "/database-advisor", "/dismissed-findings",
 ])  # fmt: skip
 def test_the_real_answers_show_the_key_in_the_handles_alone(client: TestClient, path: str) -> None:
     _dismiss(client)
     kept = {
         "/database-connection-pools/pools": "get_database_connection_pools",
+        "/alembic/migrations": "get_alembic_migrations",
         "/data/repositories": "get_data_repositories",
         "/config?limit=500": "get_config",
         "/metrics?limit=500": "get_metrics",

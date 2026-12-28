@@ -477,11 +477,11 @@ def _database_routes(ctx: SharpitContext) -> list[BaseRoute]:
     api = settings.api_path[len(settings.path) :]
 
     def alembic_migrations(_request: Request) -> Response:
-        return json_response(alembic.alembic_report(ctx))
+        return json_response(alembic.alembic_report(ctx), keep=HANDLES["get_alembic_migrations"])
 
     async def alembic_refresh(_request: Request) -> Response:
         try:
-            return json_response(await alembic.refresh_alembic(ctx))
+            return json_response(await alembic.refresh_alembic(ctx), keep=HANDLES["get_alembic_migrations"])
         except ActionBusy as exc:
             return json_response(exc.body(), 409)
 
