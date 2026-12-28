@@ -268,8 +268,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
   press, and without an answer it does not scan. A restart in the moment between that read and the scan is not noticed.
   After a failed scan the previous result stays with its scanner and its time. A running scan shows the elapsed time;
   when another page or client started it, its result appears without a reload.
-- The Dependencies page says "No open vulnerabilities" when every finding is triaged, no longer "No known
-  vulnerabilities". Its score is green only when the evidence of the scan is complete.
+- After a complete scan whose findings are all dismissed, or triaged as not affected, false positive or accepted risk, the
+  Dependencies page says "No open vulnerabilities", no longer "No known vulnerabilities". Its score is green only when
+  the evidence of the scan is complete.
 - The Scan button of every advisor page gets the keyboard focus back when the scan ends.
 - When an upload to Dependency-Track is refused or the server cannot be reached, the message also names the server and the
   project and says that an upload replaces the component list.
