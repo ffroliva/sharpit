@@ -87,6 +87,14 @@ A signal is added where a sink could be passed by without one:
   unless SQLAlchemy, coverage, pytest or aiosqlite holds it. A closed one is not counted, because it runs no statement,
   but one of a class of the application is, since a question to it could run code of the application.
 - `sqlite3.connect` is replaced before these connections are counted, so one that it opens during the count is traced.
+- The count needs a walk of the memory, and a later capture takes it over for 60 seconds while the number of references
+  to the connection classes and to `connect` stays the same. That number does not tell of a closed connection that is
+  opened again, nor of one that comes while one of SQLAlchemy, coverage, pytest or aiosqlite goes. With request-value
+  matching on, a capture therefore never takes over a count whose walk left such a connection out: it makes a new one.
+  A connection that comes while another reference to its class goes, such as a name bound to the class, is not noticed.
+- With request-value matching off the gate cannot pass, and a capture takes over that count too. Otherwise a suite that
+  installs an application for each test would walk the memory each time. When a capture with request-value matching
+  joins such a one, a new count is made; a count taken over in this way is a `sqlite3` gap for as long as it is in force.
 - CPython drops a new audit hook without a word when an earlier hook raises an error. sharpit raises one event of its own
   after it added its hook, and counts every sensor when the hook does not hear it.
 - A text that was cut is counted also when a credential, held for redaction only, is the only value of the request.
