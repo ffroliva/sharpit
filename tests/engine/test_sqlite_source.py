@@ -821,10 +821,18 @@ def test_a_scan_raises_no_audit_event_for_each_object_or_global():
 
 def test_a_scan_raises_no_audit_event_for_each_referrer_of_the_class_or_of_connect():
     """The scan looked into each referrer with a ``gc.get_referents`` of its own: how many events it raised depended on
-    what the process had imported. The hook of this test cannot be removed again, so it lives in its own process."""
+    what the process had imported. The hook of this test cannot be removed again, so it lives in its own process.
+
+    Coverage with ``sys.monitoring`` raises an event of its own for each line that runs for the first time, so a scan
+    that takes every branch comes before the count."""
     code = (
         "import sqlite3, sys\n"
         "from sharpit.engine.sources import sqlite\n"
+        "warm = [sqlite3.connect]\n"
+        "sqlite._scan()\n"
+        "assert sqlite._kept\n"
+        "del warm\n"
+        "sqlite._kept = False\n"
         "events = []\n"
         "sys.addaudithook(lambda event, _args: events.append(event))\n"
         "def raised():\n"
