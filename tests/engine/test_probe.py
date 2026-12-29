@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import gc
 import warnings
@@ -153,6 +154,27 @@ def test_a_caller_cancelled_in_the_turn_the_budget_expires_stays_cancelled(calle
         return budgets[0].expired(), task.cancelled(), task.cancelling()
 
     assert asyncio.run(run()) == (True, True, 1)
+
+
+def test_a_cancellation_that_the_caller_swallowed_before_does_not_count_at_the_time_limit():
+    # characterization; mutant: caller.cancelling() > 1, without the requests from before the call
+    async def host() -> str:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            return "late answer"
+        return "in time"
+
+    async def caller() -> str:
+        task = asyncio.current_task()
+        assert task is not None
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.sleep(0)
+        async with asyncio.timeout(0.01) as budget:
+            return await await_host(host(), budget)
+
+    assert asyncio.run(caller()) == "late answer"
 
 
 def test_a_host_call_that_the_end_of_the_loop_cancels_before_its_first_step_is_not_reported():
