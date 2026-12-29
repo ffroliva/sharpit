@@ -343,6 +343,7 @@ class SessionFacts:
     exceptions_source_ok: bool = True
     sqlite_seen: bool = False
     http_unassociated: HttpFacts = field(default_factory=HttpFacts)
+    runtime_gate: dict[str, Any] | None = None  # ``RuntimeGate.facts``: only in a session that asked for the gate
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -362,6 +363,7 @@ class SessionFacts:
             "exceptionsSourceOk": self.exceptions_source_ok,
             "sqliteSeen": self.sqlite_seen,
             "httpUnassociated": self.http_unassociated.to_json(),
+            **({} if self.runtime_gate is None else {"runtimeGate": self.runtime_gate}),
         }
 
     @classmethod
@@ -383,4 +385,5 @@ class SessionFacts:
             data["exceptionsSourceOk"],
             data.get("sqliteSeen", False),
             HttpFacts.from_json(data["httpUnassociated"]) if "httpUnassociated" in data else HttpFacts(),
+            data.get("runtimeGate"),
         )

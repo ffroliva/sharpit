@@ -326,6 +326,8 @@ def install(
         models=_models(models),
     )
     introspector.shown = ctx.masker.mask_request_path
+    if (gate := dispatch.runtime_gate()) is not None:
+        gate.installed(ctx)
     handle = sharpit_handle_type(sharpit_settings, activation, ctx, original)
     idle_tracker: IdleTracker | None = None
 

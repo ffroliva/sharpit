@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from sharpit.engine.context import SharpitContext
     from sharpit.engine.sensors.sinks.matcher import SinkMatcher
     from sharpit.engine.sqltext import Effect
+    from sharpit.engine.testsession.gate_apps import RuntimeGate
 
 
 class SqlEvent(NamedTuple):
@@ -434,6 +435,11 @@ def session_sink() -> SessionSink | None:
     return _sink
 
 
+def runtime_gate() -> RuntimeGate | None:
+    """The collector of a test session that asked for the runtime gate; asked at an install, a start and a stop."""
+    return getattr(_sink, "runtime_gate", None)
+
+
 def _refresh() -> None:
     # swapped whole under the lock, read lock-free
     global _refs  # noqa: PLW0603
@@ -450,6 +456,11 @@ def remove_context(ctx: SharpitContext) -> None:
     with _lock:
         _contexts.pop(ctx.context_id, None)
         _refresh()
+
+
+def contexts() -> list[SharpitContext]:
+    """Every context that receives statements now."""
+    return [ctx for ref in _refs if (ctx := ref()) is not None]
 
 
 def routes_context(ctx: SharpitContext) -> bool:

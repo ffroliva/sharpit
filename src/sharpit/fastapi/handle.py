@@ -9,6 +9,7 @@ from typing import Any
 
 from sharpit.engine.activation import ActivationStatus
 from sharpit.engine.context import SharpitContext
+from sharpit.engine.sources import dispatch
 from sharpit.fastapi.capture import wiring_of
 from sharpit.settings import SharpitSettings
 
@@ -28,3 +29,5 @@ class SharpitHandle:
             wiring.detach(self.context)
             if (journal := self.context.capture.journal) is not None:
                 journal.mark_http_suspended()  # later requests go unrecorded: the Insights window is incomplete
+            if (gate := dispatch.runtime_gate()) is not None:
+                gate.uninstalled(self.context)

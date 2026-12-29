@@ -1,0 +1,374 @@
+"""What the runtime gate reads of the applications of a session: real installs, one judgment.
+
+Only the process audit hook is a recorder: a hook that is added to the test process cannot be removed.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+import sqlalchemy as sa
+from fastapi.testclient import TestClient
+
+from fastapi import FastAPI
+from sharpit import install
+from sharpit.engine.capture.activity import clear_recording
+from sharpit.engine.sensors import audit
+from sharpit.engine.sources import dispatch
+from sharpit.engine.testsession.gate_apps import NOTES, judge_session
+from sharpit.engine.testsession.runtime_gate import SINK_KIND, GateResult
+from sharpit.engine.testsession.sink import TestSessionSink
+from sharpit.fastapi.handle import SharpitHandle
+
+pytestmark = [pytest.mark.needs_sqlalchemy, pytest.mark.usefixtures("no_early_sqlite")]
+
+SENSORS = {
+    "agent_sensors": ("processes", "files", "security-sinks"),
+    "agent_security_sinks_request_values": True,
+}
+OFF = {"enabled": False}
+CLEAN, INJECTED = "/bound/Davis", "/injected/Davis"
+
+
+class Session:
+    """A test session that asked for the gate, and the applications it runs."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.tmp_path = tmp_path
+        self.handles: list[SharpitHandle] = []
+        self.engines: list[sa.Engine] = []
+        self.sink = TestSessionSink("master")
+
+    def begin(self) -> None:
+        self.sink = TestSessionSink("master", runtime_gate=True)
+        dispatch.set_session_sink(self.sink)
+
+    def app(self, **options: Any) -> FastAPI:
+        app = FastAPI()
+        engine = sa.create_engine(f"sqlite:///{self.tmp_path / 'clinic.db'}")
+        settings = {"enabled": "ON", "show_banner": False, "config_scan": False, "state_dir": str(self.tmp_path / "s")}
+        self.handles.append(install(app, **{**settings, **SENSORS, **options}))
+        self.engines.append(engine)
+
+        @app.get("/bound/{name}")
+        def bound(name: str) -> list[Any]:
+            with engine.connect() as connection:
+                return [list(row) for row in connection.execute(sa.text("SELECT :name"), {"name": name})]
+
+        @app.get("/injected/{name}")
+        def injected(name: str) -> list[Any]:
+            with engine.connect() as connection:
+                return [list(row) for row in connection.execute(sa.text(f"SELECT '{name}'"))]
+
+        return app
+
+    def client(self, app: FastAPI) -> TestClient:
+        return TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000))
+
+    def run(self, app: FastAPI, *paths: str) -> None:
+        with self.client(app) as client:
+            for path in paths:
+                assert client.get(path).status_code == 200
+
+    def sent(self) -> dict[str, Any]:
+        """What a worker sends, after the JSON of xdist's channel."""
+        assert self.sink.runtime_gate is not None
+        return json.loads(json.dumps(self.sink.runtime_gate.facts()))
+
+    def result(self, *others: object, missing: int = 0) -> GateResult:
+        return judge_session([SINK_KIND], [self.sent(), *others], missing)[0]
+
+
+@pytest.fixture
+def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Session]:
+    monkeypatch.setattr(audit.hub, "_add_hook", lambda hook: None)
+    monkeypatch.setattr(audit.hub, "_installed", False)
+    dispatch.clear_contexts()
+    session = Session(tmp_path)
+    yield session
+    dispatch.set_session_sink(None)
+    for handle in session.handles:
+        handle.uninstall_capture()
+    for engine in session.engines:
+        engine.dispose()
+    audit.hub.release()
+
+
+@pytest.fixture
+def running(session: Session) -> Session:
+    session.begin()
+    return session
+
+
+def test_the_reports_are_read_before_the_lifespan_ends(running: Session) -> None:
+    running.run(running.app(), CLEAN)
+
+    assert running.result().status == "PASS"
+
+
+def test_an_application_started_twice_is_counted_once(running: Session) -> None:
+    app = running.app()
+    running.run(app, CLEAN)
+    running.run(app, CLEAN)
+
+    assert running.sent()["evidence"]["counts"]["requests"] == 2
+    assert running.result().status == "PASS"
+
+
+def test_the_applications_of_a_session_are_added(running: Session) -> None:
+    running.run(running.app(), CLEAN)
+    running.run(running.app(), CLEAN, CLEAN)
+
+    assert running.sent()["evidence"]["counts"]["requests"] == 3
+
+
+def test_an_application_without_a_lifespan_is_read_at_the_end(running: Session) -> None:
+    assert running.client(running.app()).get(CLEAN).status_code == 200
+
+    assert running.result().status == "PASS"
+
+
+def test_an_application_that_runs_again_at_the_end_is_read_then(running: Session) -> None:
+    app = running.app()
+    running.run(app, CLEAN)
+    with running.client(app) as client:
+        client.get(INJECTED)
+
+        assert running.result().status == "VIOLATION"
+
+
+def test_a_session_without_an_application_is_not_assessed(running: Session) -> None:
+    result = running.result()
+
+    assert (result.status, result.reason) == ("NOT_ASSESSED", "NO_REQUESTS")
+    assert NOTES["noApplication"] in result.details
+
+
+@pytest.mark.parametrize(
+    ("options", "reason", "setting"),
+    [
+        ({"enabled": "OFF"}, "UNAVAILABLE", "SHARPIT_ENABLED=ON"),
+        ({"agent_sensors": ("processes", "files")}, "SENSOR_NOT_RECORDING", "SHARPIT_AGENT_SENSORS="),
+        ({"agent_sensors": ()}, "UNAVAILABLE", "SHARPIT_AGENT_SENSORS="),
+        ({"agent_security_sinks_request_values": False}, "REQUEST_VALUES_OFF", "_SINKS_REQUEST_VALUES=true"),
+        ({"runtime_journal_enabled": False}, "UNAVAILABLE", "SHARPIT_RUNTIME_JOURNAL_ENABLED"),
+        ({"panels": {"side-effects": OFF}}, "UNAVAILABLE", "SHARPIT_PANELS_SIDE_EFFECTS_ENABLED"),
+        ({"panels": {"runtime-insights": OFF}}, "UNAVAILABLE", "SHARPIT_PANELS_RUNTIME_INSIGHTS_ENABLED"),
+    ],
+    ids=["sharpit", "sinks", "every sensor", "request values", "journal", "side effects", "insights"],
+)
+def test_what_is_switched_off_is_not_assessed_and_names_the_setting(
+    running: Session, options: dict[str, Any], reason: str, setting: str
+) -> None:
+    running.run(running.app(), CLEAN)  # an application that passes does not hide it
+    running.run(running.app(**options), CLEAN)
+
+    result = running.result()
+
+    assert (result.status, result.reason) == ("NOT_ASSESSED", reason)
+    assert setting in "\n".join(result.details)
+
+
+def test_an_application_uninstalled_before_the_end_is_not_assessed(running: Session) -> None:
+    app = running.app()
+    running.run(app, CLEAN)
+    running.handles[0].uninstall_capture()
+
+    result = running.result()
+
+    assert (result.status, result.reason) == ("NOT_ASSESSED", "PARTIAL_CAPTURE")
+    assert NOTES["uninstalled"] in result.details
+
+
+def test_a_violation_in_one_application_is_enough(running: Session) -> None:
+    running.run(running.app(), CLEAN)
+    running.run(running.app(), INJECTED)
+    running.run(running.app(enabled="OFF"), CLEAN)
+
+    result = running.result()
+
+    assert (result.status, result.affected) == ("VIOLATION", 1)
+    assert [site.rpartition(".")[2] for site in result.call_sites] == ["injected"]
+
+
+def test_a_violation_outlives_a_clear(running: Session) -> None:
+    app = running.app()
+    running.run(app, INJECTED)
+    clear_recording(running.handles[0].context, True)
+    running.run(app, CLEAN)
+
+    assert running.result().status == "VIOLATION"
+
+
+def test_a_clear_during_the_session_is_not_assessed(running: Session) -> None:
+    app = running.app()
+    with running.client(app) as client:
+        client.get(CLEAN)
+        clear_recording(running.handles[0].context, True)
+        client.get(CLEAN)
+
+    result = running.result()
+
+    assert (result.status, result.reason) == ("NOT_ASSESSED", "PARTIAL_CAPTURE")
+
+
+def test_evidence_of_before_the_session_is_not_assessed(session: Session) -> None:
+    app = session.app()
+    with session.client(app) as client:
+        client.get(CLEAN)
+        session.begin()
+        client.get(CLEAN)
+
+    result = session.result()
+
+    assert (result.status, result.reason) == ("NOT_ASSESSED", "PREEXISTING_EVIDENCE")
+
+
+def test_an_application_installed_before_the_session_without_a_request_passes(session: Session) -> None:
+    app = session.app()
+    with session.client(app) as client:
+        session.begin()
+        client.get(CLEAN)
+
+    assert session.result().status == "PASS"
+
+
+def test_an_application_that_starts_after_its_requests_of_before_is_not_assessed(session: Session) -> None:
+    app = session.app()
+    session.run(app, CLEAN)
+    session.begin()
+    session.run(app, CLEAN)
+
+    assert session.result().reason == "PREEXISTING_EVIDENCE"
+
+
+def test_a_request_after_the_lifespan_is_not_assessed(running: Session) -> None:
+    app = running.app()
+    running.run(app, CLEAN)
+    running.client(app).get(INJECTED)
+
+    result = running.result()
+
+    assert (result.status, result.reason) == ("NOT_ASSESSED", "PARTIAL_CAPTURE")
+
+
+def test_another_session_in_the_same_process_is_not_assessed(running: Session) -> None:
+    running.run(running.app(), CLEAN)
+    dispatch.set_session_sink(TestSessionSink("nested"))
+
+    result = running.result()
+
+    assert result.status == "NOT_ASSESSED"
+    assert NOTES["captureStopped"] in result.details
+
+
+def test_a_report_that_cannot_be_read_is_an_error_and_not_one_of_the_host(
+    running: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = running.app()
+
+    def broken(*_args: object) -> object:
+        raise RuntimeError("Davis")
+
+    monkeypatch.setattr(running.handles[0].context.capture.side_effects, "agent_report", broken)
+    running.run(app, CLEAN)  # the shutdown of the application is not disturbed
+
+    result = running.result()
+
+    assert (result.status, result.reason) == ("NOT_ASSESSED", "ERROR")
+    assert "Davis" not in json.dumps(running.sent())
+
+
+def test_a_worker_without_an_application_does_not_block(running: Session) -> None:
+    running.run(running.app(), CLEAN)
+
+    assert running.result({"evidence": None, "notes": []}).status == "PASS"
+
+
+def test_a_missing_worker_is_an_error(running: Session) -> None:
+    running.run(running.app(), CLEAN)
+
+    result = running.result(missing=1)
+
+    assert (result.status, result.reason) == ("NOT_ASSESSED", "ERROR")
+    assert NOTES["workerMissing"] in result.details
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [
+        None,
+        [],
+        {},
+        {"evidence": {}},
+        {"evidence": {"callSites": [], "gaps": [], "counts": {}}},
+        {"evidence": {"callSites": [], "gaps": [], "counts": None}},
+        {"evidence": {"callSites": [], "gaps": ["other"], "counts": {}}},
+    ],
+)
+def test_a_worker_that_sends_no_evidence_blocks(running: Session, sent: object) -> None:
+    running.run(running.app(), CLEAN)
+
+    assert running.result(sent).reason == "ERROR"
+
+
+def test_the_counts_of_the_workers_are_added_before_the_judgment(running: Session) -> None:
+    running.run(running.app(), CLEAN)
+    clean = running.sent()
+    without_sql = {
+        **clean,
+        "evidence": {**clean["evidence"], "counts": {**clean["evidence"]["counts"], "sqlChecks": 0}},
+    }
+
+    assert judge_session([SINK_KIND], [without_sql], 0)[0].reason == "NO_SINK_CHECKS"
+    assert judge_session([SINK_KIND], [without_sql, clean], 0)[0].status == "PASS"
+
+
+def test_a_sink_beside_the_swallowed_exception_gate_names_that_gate(running: Session) -> None:
+    running.run(running.app(), CLEAN)
+    clean = running.sent()
+    counts = {**clean["evidence"]["counts"], "sinksOff": 1}
+
+    result = judge_session([SINK_KIND], [{**clean, "evidence": {**clean["evidence"], "counts": counts}}], 0)[0]
+
+    assert (result.status, result.reason) == ("NOT_ASSESSED", "PARTIAL_CAPTURE")
+    assert NOTES["sinksOff"] in result.details
+
+
+def test_no_value_and_no_statement_is_sent(running: Session) -> None:
+    running.run(running.app(), INJECTED)
+
+    sent = json.dumps(running.sent())
+
+    assert "Davis" not in sent
+    assert "SELECT" not in sent
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_the_gate_costs_a_request_nothing(
+    session: Session, monkeypatch: pytest.MonkeyPatch, asked: bool, *, requests: int = 5
+) -> None:
+    session.sink = TestSessionSink("master", runtime_gate=asked)
+    dispatch.set_session_sink(session.sink)
+    looked: list[object] = []
+    look: Callable[[], object] = dispatch.runtime_gate
+    monkeypatch.setattr(dispatch, "runtime_gate", lambda: looked.append(1) or look())
+    with session.client(session.app()) as client:
+        client.get(CLEAN)
+        before = len(looked)
+        for _ in range(requests):
+            client.get(CLEAN)
+
+        assert len(looked) == before
+
+
+def test_a_session_without_the_gate_keeps_and_sends_nothing(session: Session) -> None:
+    dispatch.set_session_sink(session.sink)
+    session.run(session.app(), CLEAN)
+
+    assert session.sink.runtime_gate is None
+    assert "runtimeGate" not in session.sink.facts.to_json()
