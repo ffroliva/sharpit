@@ -3,7 +3,7 @@
 ## Status
 
 Implemented in the pytest SARIF writer (`--sharpit-sarif PATH`). BootUI 2.8.0 has a SARIF writer (`CiSarif`) whose
-notification ids start with `BOOTUI-`. sharpit keeps its own names and its level `note`: a code host tracks an alert by
+notification ids start with `BOOTUI-`. sharpit keeps its own names, and the level `note` for a gap of a completed run: a code host tracks an alert by
 its id, so a renamed id closes every open alert and opens it again.
 
 The runtime counts (`SHARPIT-RUNTIME-COVERAGE` below) are part of the format. A pytest session does not measure them
@@ -83,7 +83,7 @@ A session that measured no runtime coverage raises no note for it, as the standi
 
 ## Consequences
 
-The names are sharpit-namespaced and stay as they are. The JSON report (`sharpit-report/1`) is unchanged: SARIF derives everything from it. How a code
+The names are sharpit-namespaced and stay as they are. SARIF derives everything from it. How a code
 host shows `toolExecutionNotifications` and run properties is not verified.
 
 ## Enforced by

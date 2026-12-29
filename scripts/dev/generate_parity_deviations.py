@@ -145,6 +145,7 @@ FRAGMENTS_0_13_0 = [
     ("work-after-response", "0.13.0-work-after-response.tsv"),
     ("secret-output", "0.13.0-secret-output.tsv"),
     ("runtime-gate", "0.13.0-runtime-gate.tsv"),
+    ("runtime-gate-session", "0.13.0-runtime-gate-session.tsv"),
     ("event-loop-blocking", "0.13.0-event-loop-blocking.tsv"),
     ("gc-inflated-latency", "0.13.0-gc-inflated-latency.tsv"),
     ("thread-names", "0.13.0-thread-names.tsv"),
