@@ -62,6 +62,7 @@ _lock = threading.Lock()
 _contexts: weakref.WeakValueDictionary[str, SharpitContext] = weakref.WeakValueDictionary()
 # every installation, also one that is switched off or routes no SQL; the application alone keeps it alive
 _installations: weakref.WeakValueDictionary[str, SharpitContext] = weakref.WeakValueDictionary()
+_installs = 0
 # what emit reads per statement: a plain tuple, refreshed on every change (iterating the dict is slow)
 _refs: tuple[weakref.ref[SharpitContext], ...] = ()
 _sink: SessionSink | None = None
@@ -467,8 +468,10 @@ def contexts() -> list[SharpitContext]:
 
 def installed(ctx: SharpitContext) -> None:
     """Called once by each ``install()``, whatever is switched on in it."""
+    global _installs  # noqa: PLW0603
     with _lock:
         _installations[ctx.context_id] = ctx
+        _installs += 1
     if (gate := runtime_gate()) is not None:
         gate.installed(ctx)
 
@@ -477,6 +480,11 @@ def installations() -> list[SharpitContext]:
     """The context of every application in memory that sharpit was installed in."""
     with _lock:
         return list(_installations.values())
+
+
+def installs() -> int:
+    """How often sharpit was installed in this process, also in an application that is gone by now."""
+    return _installs
 
 
 def routes_context(ctx: SharpitContext) -> bool:

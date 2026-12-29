@@ -12,7 +12,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
   template unchanged. It also fails when the session cannot tell, which `--sharpit-allow-unknown` does not cover. The
   applications and xdist workers of the session are judged together. The terminal, the JSON report, the JUnit file and
   the SARIF log name the call sites, or what was watched and every limit, and never a value of a request. A session that
-  imports aiohttp finds violations but cannot pass.
+  imports aiohttp finds violations but cannot pass. Neither can one whose plugin module calls `gc.freeze()` after
+  `sqlite3` is imported and before sharpit looks for open connections: Side Effects names that as a gap too.
 - Beside a tool that listens to handled exceptions, as the plugin's swallowed-exception gate, the `security-sinks`
   sensor compares the URLs of `AsyncClient` of httpx and httpx2 through a plain function that `send` calls. It did not
   compare them there.

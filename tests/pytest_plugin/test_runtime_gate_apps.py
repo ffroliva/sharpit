@@ -281,6 +281,7 @@ def test_an_application_of_before_that_routes_no_sql_is_seen(
 
     assert (result.status, result.reason) == ("NOT_ASSESSED", reason)
     assert note is None or NOTES[note] in result.details
+    assert NOTES["installedAtStart"] not in result.details
 
 
 @pytest.mark.parametrize(
@@ -304,6 +305,27 @@ def test_an_application_installed_while_the_gate_starts_is_not_passed_over(
     assert result.status == status
     assert NOTES["installedAtStart"] in result.details
     assert again == result
+
+
+def test_an_application_installed_while_the_gate_starts_and_gone_at_the_end_is_not_passed_over(
+    session: Session,
+) -> None:
+    """Only one with sharpit off can be gone: the capture of another holds its context."""
+    sink = TestSessionSink("master", runtime_gate=True)
+    between = FastAPI()
+    install(between, enabled="OFF", show_banner=False)
+    dispatch.set_session_sink(sink)
+    session.sink = sink
+    session.client(between).get("/")
+    gone = weakref.ref(between)
+    del between
+    gc.collect()
+    session.run(session.app(), CLEAN)  # an application that passes does not hide it
+
+    result = session.result()
+
+    assert gone() is None
+    assert result.status == "NOT_ASSESSED"
 
 
 def test_an_application_whose_capture_ended_before_the_session_is_not_assessed(session: Session) -> None:

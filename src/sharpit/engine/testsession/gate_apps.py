@@ -124,6 +124,8 @@ class RuntimeGate:
     def __init__(self) -> None:
         self._apps: dict[str, _App] = {}
         self._lock = threading.RLock()
+        self._installs = 0
+        known = dispatch.installs()  # before the look, so that none is missed
         for ctx in dispatch.installations():
             if not ctx.activation.enabled:
                 self.installed(ctx)
@@ -132,6 +134,7 @@ class RuntimeGate:
                 app.lost("PARTIAL_CAPTURE", "ended")
             else:
                 self._guarded(ctx, lambda _app: None)
+        self._installs = known  # and each one it is told of from now on
 
     def _guarded(self, ctx: SharpitContext, action: Callable[[_App], None], *, new: bool = False) -> None:
         """Run ``action`` on the entry of ``ctx``. One that is not known had a life before the session."""
@@ -151,7 +154,9 @@ class RuntimeGate:
                 app.context = None
                 app.lost("UNAVAILABLE", "disabled")
 
-        self._guarded(ctx, action, new=True)
+        with self._lock:
+            self._installs += 1
+            self._guarded(ctx, action, new=True)
 
     def started(self, ctx: SharpitContext) -> None:
         def action(app: _App) -> None:
@@ -177,16 +182,18 @@ class RuntimeGate:
     def facts(self) -> dict[str, Any]:
         """What this process sends or judges: the sum over its applications, None without one."""
         with self._lock:
-            # installed by another thread after __init__ asked for them and before an install tells this gate
-            for ctx in dispatch.installations() if dispatch.runtime_gate() is self else ():
-                if ctx.context_id not in self._apps:
-                    self._apps[ctx.context_id] = app = _App(ctx)
-                    app.lost("PARTIAL_CAPTURE", "installedAtStart")
+            # by another thread, after __init__ asked for them and before an install tells this gate
+            passed_over = dispatch.runtime_gate() is self and dispatch.installs() != self._installs
+            for ctx in dispatch.installations() if passed_over else ():
+                self._apps.setdefault(ctx.context_id, _App(ctx))  # a violation in one that is not gone still stands
             for app in self._apps.values():
                 if (ctx := app.context) is not None:
                     self._guarded(ctx, lambda app, ctx=ctx: app.read(ctx))
             parts = [app.result() for app in self._apps.values()]
             notes = {note for app in self._apps.values() for note in app.notes}
+        if passed_over:
+            parts.append(Evidence(gaps=("PARTIAL_CAPTURE",)))
+            notes.add("installedAtStart")
         if dispatch.runtime_gate() is not self:
             parts.append(Evidence(gaps=("PARTIAL_CAPTURE",)))
             notes.add("captureStopped")
