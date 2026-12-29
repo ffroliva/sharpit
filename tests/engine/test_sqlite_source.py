@@ -819,6 +819,30 @@ def test_a_scan_raises_no_audit_event_for_each_object_or_global():
     assert int(raised) < 100
 
 
+def test_a_scan_raises_no_audit_event_for_each_referrer_of_the_class_or_of_connect():
+    """The scan looked into each referrer with a ``gc.get_referents`` of its own: how many events it raised depended on
+    what the process had imported. The hook of this test cannot be removed again, so it lives in its own process."""
+    code = (
+        "import sqlite3, sys\n"
+        "from sharpit.engine.sources import sqlite\n"
+        "events = []\n"
+        "sys.addaudithook(lambda event, _args: events.append(event))\n"
+        "def raised():\n"
+        "    events.clear()\n"
+        "    sqlite._scan()\n"
+        "    return len(events)\n"
+        "before = raised()\n"
+        "classes = [[sqlite3.Connection] for _ in range(500)]\n"
+        "with_classes = raised()\n"
+        "print(with_classes - before, sqlite._kept)\n"
+        "both = [[sqlite3.Connection, sqlite3.connect] for _ in range(500)]\n"
+        "print(raised() - with_classes, sqlite._kept)\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=False)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split() == ["0", "False", "0", "True"]
+
+
 def test_the_count_takes_every_untraced_class_and_no_traced_one():
     """A subclass of a caller's class counts too, one with two such parents once; the source's own classes never do."""
 
