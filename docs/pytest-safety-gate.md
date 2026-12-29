@@ -183,13 +183,46 @@ The `reason=` keyword argument records the justification with the accepted findi
 
 To enforce in CI that every accepted finding carries a non-empty explanation, use `--sharpit-require-reason` (or the ini option `sharpit_require_reason = true`). When enabled, any accept marker without a reason fails the session with a message naming the test and the marker. When disabled (the default), existing markers without reasons continue to behave as before.
 
+## Runtime gate
+
+`--sharpit-runtime-gate request-input-in-sink` fails the session when a path or query value of a request reached a sink
+unchanged: SQL text, a command, a file path, an outbound URL, an expression or a template. It is off by default. The ini
+option `sharpit_runtime_gate` takes one kind per line. An unknown kind, and one that sharpit cannot judge, is a usage
+error before the first test. The application needs these settings, which the gate does not change:
+
+```bash
+export SHARPIT_AGENT_SENSORS=processes,files,security-sinks
+export SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true
+pytest --sharpit --sharpit-runtime-gate request-input-in-sink
+```
+
+| Result | Meaning | Exit code |
+|---|---|---|
+| `PASS` | None of the texts that were compared held a value of its request as it was sent. The result names what was watched and every limit. | unchanged |
+| `VIOLATION` | At least one did. The result names up to five call sites. | 1, or unchanged with `--sharpit-report-only` |
+| `NOT_ASSESSED` | The session cannot tell. The result names the reason and the setting to change. | 1, also with `--sharpit-allow-unknown` and `--sharpit-report-only` |
+
+The applications and the xdist workers of a session are judged together: one violation is enough, and one application or
+worker that cannot be assessed blocks a pass. An application without a database is not assessed. A baseline does not
+accept a violation.
+
+**A session that imports httpx cannot pass yet**, and Starlette's `TestClient` imports it. A violation is found there all
+the same. sharpit does not watch `httpx.AsyncClient.send` beside its own swallowed-exception gate, because CPython can
+stall when both watch, and reports the kind as not assessed. A session passes when it calls the application over ASGI
+without httpx.
+
+The terminal, the JSON report (`runtimeGate`), the JUnit file (one test case for each kind) and the SARIF log carry the
+result. None of them holds a value of a request. The rules and the limits are in the
+[runtime gate decision](decisions/runtime-gate.md).
+
 ## SARIF output
 
 `--sharpit-sarif PATH` writes one SARIF 2.1.0 log with one result per finding. The run also carries what it did not
 check, without adding a result or changing the gate. `runs[0].properties` holds `advisorsNotChecked` (the advisors the
 terminal lists after "sharpit did not check", each with the `status` and `reason` of its report entry, or `null` when
 it has none), `advisorsAssessedInPart`, and the report's `warnings`. `runs[0].invocations` holds one invocation with
-`executionSuccessful: true` and a `note` for each advisor that was expected to run and did not (report status
+`executionSuccessful` (`false` when the runtime gate was not assessed or the baseline could not be read, else `true`)
+and a `note` for each advisor that was expected to run and did not (report status
 `UNKNOWN` or `SKIPPED`, descriptor `SHARPIT-ADVISOR-NOT-CHECKED`) or that assessed an application in part
 (`SHARPIT-ADVISOR-PARTIAL`). A fully assessed run has no notification, whatever its warnings. The properties
 `routesNotExercised`, `checksNotRun`, `eventsDropped` and `requestsNotSampled` are `null`: a pytest session does not

@@ -7,6 +7,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `--sharpit-runtime-gate request-input-in-sink` (ini `sharpit_runtime_gate`), ported from BootUI: a pytest session fails
+  when a path or query value of a request reached a SQL text, a command, a file path, an outbound URL, an expression or a
+  template unchanged. It also fails when the session cannot tell, which `--sharpit-allow-unknown` does not cover. The
+  applications and xdist workers of the session are judged together. The terminal, the JSON report, the JUnit file and
+  the SARIF log name the call sites, or what was watched and every limit, and never a value of a request. A session that
+  imports httpx, as Starlette's `TestClient` does, finds violations but cannot pass yet.
 - Runtime Insights displays `unlistedReason` when an unlisted observation is opened, formats machine and call-site
   evidence columns in monospace, states the omitted row count when an evidence table is truncated, links exemplar
   request ids to `#/activity?request=<id>`, matches check titles and limitations in search, and recognizes `EVALUATED`
@@ -367,6 +373,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The SARIF log of a run whose baseline could not be read says `executionSuccessful: false` and names the reason in a
+  notification `SHARPIT-BASELINE-UNUSABLE`. It said `true` and did not mention the baseline.
 - The Dependencies page named OSV.dev whatever `SHARPIT_VULNERABILITIES_PROVIDER` was set to. It now names the scanner of
   the report, shows the server's message and the limitations of every result, and says that a package has no findings only
   when the evidence of the scan is complete. Before a scan that uploads to Dependency-Track it names the server, the

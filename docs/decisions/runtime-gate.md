@@ -2,7 +2,7 @@
 
 ## Status
 
-The evaluator is implemented for 0.13.0 as a function over the reports. No pytest option runs it yet.
+Implemented in 0.13.0. `--sharpit-runtime-gate request-input-in-sink` runs it in a pytest session.
 
 ## Decision
 
@@ -41,6 +41,23 @@ one report and in the sum over several applications or worker processes. What el
 it. An application without a database therefore cannot pass.
 
 **What no session watches is a limit, not a gap.** What the ledger counts is no limit.
+
+**One judgment for a session.** The pytest plugin reads the two reports of every application the session installs,
+directly and with up to 500 rows, just before the application's lifespan detaches the capture. An application without a
+lifespan is read when the session ends. What the ledger counts after a reading is added at the end. The readings of one
+application are cumulative and never added to each other; the higher count stands, so a violation outlives a clear of
+the recording. The counts of all applications and all xdist workers are added first and judged once. One violation is
+enough, and one application that cannot be assessed blocks the pass. A worker that sent nothing is an `ERROR`.
+
+**What is not assessed fails.** A kind that was not assessed fails the exit code and the JUnit report, also in a
+report-only run. `--sharpit-allow-unknown` does not cover it, neither as an option nor as an ini setting. No application,
+an application in which sharpit is off, a sensor or request-value matching that is off, a capture that was uninstalled
+before the end, and a recording that was cleared or that began before the session are all not assessed. The result names
+the setting to change; the gate changes none itself. A session records every request, whatever the application's request
+sampling says.
+
+**No baseline accepts a violation.** A result names up to five call sites and does not tell how many rows had none, so an
+accepted entry could hide a new violation behind a known one.
 
 ### Limits
 
@@ -90,6 +107,12 @@ A signal is added where a sink could be passed by without one:
   module. Python in a container image is installed in `/usr/local`, where an application may keep data.
   A credential that is an ordinary word stands in many paths of the libraries: it adds to the ledger and gives no row.
 
+**A session that imports httpx cannot pass.** The sensor does not watch a coroutine beside a tool that listens to handled
+exceptions, because CPython 3.12 to 3.14 can stall there. The `sharpit.swallowed-exception` gate of the pytest plugin is
+such a tool, and `httpx.AsyncClient.send` is such a coroutine. Starlette's `TestClient` imports httpx. The kind is then
+not assessed, with `sinksOff` in the details, and a violation is still found. Leaving out either the sink or the other
+gate without a word would weaken one of them, so the session says what it could not watch.
+
 ## Consequences
 
 An ordinary application passes when its session does all of this:
@@ -109,6 +132,9 @@ threads that count one reason at the same moment can lose one count and never th
 - `src/sharpit/engine/sensors/gaps.py` holds the ledger and its reasons.
 - `src/sharpit/engine/testsession/runtime_gate.py` judges the reports; `tests/engine/testsession/test_runtime_gate.py`
   breaks every value it reads and covers the merge.
+- `src/sharpit/engine/testsession/gate_apps.py` reads the applications of a session and judges the sum;
+  `tests/pytest_plugin/test_runtime_gate_apps.py` covers each state, and `tests/pytest_plugin/test_plugin_runtime_gate.py`
+  the option, the exit code and every report, serially, with workers and with a worker that crashes.
 - `tests/fastapi/test_runtime_gate_pass_gaps.py` and `tests/fastapi/test_runtime_gate_not_compared.py` run one
   application for each reason, and an ordinary application that passes through the real sensors.
 - `tests/fastapi/test_runtime_gate_labels.py` plants a value in each call a pass names, and finds the violation.
