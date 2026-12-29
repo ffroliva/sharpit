@@ -13,9 +13,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
   and `NOT_APPLICABLE` check statuses in styling and empty-list coverage notices.
 - Live Activity fetches `GET /sharpit/api/activity/request/{id}/journal` in the request profile drawer and renders
   route standing, a null-safe SQLAlchemy ORM session summary, the ordered request timeline (outbound HTTP calls, ORM
-  flushes, SQL, connections, transactions, logs, and GC pauses worded as completed during the request), touched
-  resources, and deduplicated notes, with incomplete-timeline wording when adaptive sampling did not select the
-  request's children.
+  flushes, SQL, connections, transactions, logs, and GC pauses worded as completed during the request, shown 200 rows
+  at a time with a count and a button to reveal more), touched resources, and deduplicated notes, with empty-timeline
+  wording that stays true when adaptive sampling did not select the request's children or a source panel is switched
+  off.
 - The `transaction-across-remote-call` Runtime Insights check, ported from BootUI, reports a transaction that was still
   open when an outbound HTTP or AI call of 20 ms or more started: the line that opened it, the call, how long the
   connection was held and, when the pool size is known, the request rate at which the route alone would use every

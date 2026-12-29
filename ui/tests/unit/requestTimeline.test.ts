@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  TIMELINE_PAGE_SIZE,
   emptyTimelineMessage,
   extraJournalNotes,
   formatMicros,
@@ -8,7 +9,9 @@ import {
   isJournalProfile,
   ormSummary,
   routeStanding,
+  sliceTimeline,
   timelineBar,
+  timelineCountText,
   timelineTiming,
   touchedGroups,
 } from '../../src/lib/requestTimeline';
@@ -206,9 +209,53 @@ describe('requestTimeline helpers', () => {
     ]);
 
     expect(extraJournalNotes(['shared note'], ['shared note', 'journal only'])).toEqual(['journal only']);
-    expect(emptyTimelineMessage('sampled')).toBe('No work of this request was recorded.');
-    expect(emptyTimelineMessage('not-selected')).toBe("No failed or slow work was recorded in this request's timeline.");
-    expect(emptyTimelineMessage('unknown')).toBe("No failed or slow work was recorded in this request's timeline.");
+    expect(emptyTimelineMessage('sampled')).toBe(
+      'No work of this request is available here. Work of a switched-off panel is not shown.',
+    );
+    expect(emptyTimelineMessage('not-selected')).toBe(
+      'No failed or slow work of this request is available here. Work of a switched-off panel is not shown.',
+    );
+    expect(emptyTimelineMessage('unknown')).toBe(
+      'No work of this request is available here. Work of a switched-off panel is not shown.',
+    );
+  });
+
+  it('slices long timelines to 200 rows at a time and accounts for trailing GC pauses', () => {
+    const items = Array.from({ length: 1_000 }, (_, i) => ({
+      source: i % 2 === 0 ? 'rest-client' : 'log',
+      label: i % 2 === 0 ? 'GET api.example.test/v1/items/{…} → 200' : 'token=******',
+      detail: null,
+      offsetMillis: i,
+      durationMicros: i % 2 === 0 ? 2_000 : null,
+      severity: 'OK',
+      thread: null,
+      threadKind: null,
+    }));
+    const pauses = [
+      { collector: 'Generation 2', gcId: 1, retained: true, offsetMillis: 10, pauseMillis: 2, cause: null },
+      { collector: 'Generation 2', gcId: 2, retained: false, offsetMillis: null, pauseMillis: null, cause: null },
+    ];
+
+    expect(TIMELINE_PAGE_SIZE).toBe(200);
+    const first = sliceTimeline(items, [], TIMELINE_PAGE_SIZE);
+    expect(first.shown).toBe(200);
+    expect(first.total).toBe(1_000);
+    expect(first.remaining).toBe(800);
+    expect(first.nextBatch).toBe(200);
+    expect(timelineCountText(first.shown, first.total)).toBe('200 of 1,000 shown');
+
+    const withGc = sliceTimeline(items.slice(0, 205), pauses, 200);
+    expect(withGc.timeline).toHaveLength(200);
+    expect(withGc.gcPauses).toHaveLength(0);
+    expect(withGc.total).toBe(207);
+    expect(withGc.remaining).toBe(7);
+    expect(withGc.nextBatch).toBe(7);
+
+    const expanded = sliceTimeline(items.slice(0, 205), pauses, 400);
+    expect(expanded.timeline).toHaveLength(205);
+    expect(expanded.gcPauses).toHaveLength(2);
+    expect(expanded.remaining).toBe(0);
+    expect(expanded.nextBatch).toBe(0);
   });
 });
 

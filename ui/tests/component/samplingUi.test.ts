@@ -400,7 +400,7 @@ describe('Request detail uses childrenSampled without parsing sentences and enco
     h.mount(Activity, { request: id });
     await until(() =>
       expect(h.target.querySelector('dialog[open]')?.textContent).toContain(
-        "No failed or slow work was recorded in this request's timeline.",
+        'No failed or slow work of this request is available here. Work of a switched-off panel is not shown.',
       ),
     );
     const text = h.target.querySelector('dialog[open]')?.textContent ?? '';

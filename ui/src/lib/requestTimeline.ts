@@ -1,3 +1,4 @@
+import { PAGE_SIZE } from './paging';
 import type { RequestSamplingState } from './sampling';
 import type {
   RequestGcPause,
@@ -7,6 +8,18 @@ import type {
   RequestTimelineItem,
   RequestTouchedResources,
 } from './types';
+
+/** Rows shown per progressive reveal in the request timeline; matches the console's paged list size. */
+export const TIMELINE_PAGE_SIZE = PAGE_SIZE;
+
+export interface TimelineWindow {
+  timeline: readonly RequestTimelineItem[];
+  gcPauses: readonly RequestGcPause[];
+  shown: number;
+  total: number;
+  remaining: number;
+  nextBatch: number;
+}
 
 const STANDINGS: Record<string, string> = {
   AT_OR_BELOW_P50: 'At or below the route median',
@@ -165,9 +178,36 @@ export function extraJournalNotes(profileNotes: readonly string[], journalNotes:
   return journalNotes.filter((note) => !seen.has(note));
 }
 
-/** Empty-timeline text that stays honest when adaptive sampling did not select the request's children. */
+/** Slices timeline items followed by GC pauses to `limit` rows, preserving order and reporting exact counts. */
+export function sliceTimeline(
+  timeline: readonly RequestTimelineItem[],
+  gcPauses: readonly RequestGcPause[],
+  limit: number,
+): TimelineWindow {
+  const cap = Math.max(0, limit);
+  const shownTimeline = timeline.slice(0, cap);
+  const shownGc = gcPauses.slice(0, Math.max(0, cap - shownTimeline.length));
+  const total = timeline.length + gcPauses.length;
+  const shown = shownTimeline.length + shownGc.length;
+  const remaining = total - shown;
+  return {
+    timeline: shownTimeline,
+    gcPauses: shownGc,
+    shown,
+    total,
+    remaining,
+    nextBatch: Math.min(TIMELINE_PAGE_SIZE, remaining),
+  };
+}
+
+/** Count summary for a partially revealed timeline (e.g. "200 of 1,000 shown"). */
+export function timelineCountText(shown: number, total: number): string {
+  return `${shown.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} shown`;
+}
+
+/** Empty-timeline text that stays honest when sampling left the request out or a source panel is switched off. */
 export function emptyTimelineMessage(sampleState: RequestSamplingState): string {
-  return sampleState === 'sampled'
-    ? 'No work of this request was recorded.'
-    : "No failed or slow work was recorded in this request's timeline.";
+  return sampleState === 'not-selected'
+    ? 'No failed or slow work of this request is available here. Work of a switched-off panel is not shown.'
+    : 'No work of this request is available here. Work of a switched-off panel is not shown.';
 }

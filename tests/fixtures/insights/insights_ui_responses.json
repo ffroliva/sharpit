@@ -4439,6 +4439,84 @@
       "lateHandoffs": null,
       "authorizations": [],
       "baselineComparison": null
+    },
+    "emptyNoWorkJournal": {
+      "available": true,
+      "unavailableReason": null,
+      "requestId": "0000000000000005",
+      "route": "GET /api/empty",
+      "startedAt": 1700000000000,
+      "durationMicros": 5000,
+      "status": 200,
+      "resources": null,
+      "timeline": [],
+      "gcPauses": [],
+      "routeComparison": {
+        "route": "GET /api/empty",
+        "requests": 1,
+        "p50Micros": 5000,
+        "p95Micros": 5000,
+        "durationMicros": 5000,
+        "standing": null,
+        "minimumRequests": 5
+      },
+      "touched": {
+        "tables": [],
+        "dataSources": [],
+        "transactions": [],
+        "caches": [],
+        "messages": [],
+        "restCalls": [],
+        "logTemplates": [],
+        "models": []
+      },
+      "notes": [
+        "CPU time, memory, and GC pauses are not measured: the runtime journal does not record the resources source (SHARPIT_RUNTIME_JOURNAL_SOURCES)."
+      ],
+      "orm": null,
+      "handoffs": [],
+      "lateHandoffs": null,
+      "authorizations": [],
+      "baselineComparison": null
+    },
+    "emptyPanelsDisabledJournal": {
+      "available": true,
+      "unavailableReason": null,
+      "requestId": "0000000000000004",
+      "route": "GET /api/repeated",
+      "startedAt": 1700000000000,
+      "durationMicros": 20000,
+      "status": 200,
+      "resources": null,
+      "timeline": [],
+      "gcPauses": [],
+      "routeComparison": {
+        "route": "GET /api/repeated",
+        "requests": 1,
+        "p50Micros": 20000,
+        "p95Micros": 20000,
+        "durationMicros": 20000,
+        "standing": null,
+        "minimumRequests": 5
+      },
+      "touched": {
+        "tables": [],
+        "dataSources": [],
+        "transactions": [],
+        "caches": [],
+        "messages": [],
+        "restCalls": [],
+        "logTemplates": [],
+        "models": []
+      },
+      "notes": [
+        "CPU time, memory, and GC pauses are not measured: the runtime journal does not record the resources source (SHARPIT_RUNTIME_JOURNAL_SOURCES)."
+      ],
+      "orm": null,
+      "handoffs": [],
+      "lateHandoffs": null,
+      "authorizations": [],
+      "baselineComparison": null
     }
   }
 }

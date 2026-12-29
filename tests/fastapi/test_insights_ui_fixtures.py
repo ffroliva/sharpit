@@ -835,12 +835,30 @@ def _capture_timelines(tmp_path: Path) -> dict[str, Any]:
     )
     repeated_masked = RequestJournalProfiles(j_rep).profile("0000000000000004")
 
+    # 5. Empty timeline when no child work happened vs when child source panels are disabled
+    j_empty = RuntimeJournal(sources=JOURNAL_SOURCES)
+    _http_req(
+        j_empty,
+        "0000000000000005",
+        "GET",
+        "/api/empty",
+        start_ns=1_000 * MS,
+        duration_ns=5 * MS,
+        epoch_ms=1_700_000_000_000,
+    )
+    empty_no_work = RequestJournalProfiles(j_empty).profile("0000000000000005")
+    empty_panels_disabled = RequestJournalProfiles(
+        j_rep, panel_enabled=lambda panel: panel == "http-exchanges"
+    ).profile("0000000000000004")
+
     return {
         "outboundAndOrmProfile": live_profile,
         "outboundAndOrmJournal": live_journal,
         "ormIncompleteJournal": orm_incomplete,
         "gcPausesJournal": gc_pauses_profile,
         "repeatedMaskedJournal": repeated_masked,
+        "emptyNoWorkJournal": empty_no_work,
+        "emptyPanelsDisabledJournal": empty_panels_disabled,
     }
 
 
