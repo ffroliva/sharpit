@@ -261,13 +261,90 @@ export interface SqlGroup { sql: string; category: string; executions: number; t
 export interface RequestProfile {
   available: boolean;
   unavailableReason: string | null;
-  request: (Partial<ActivityEntry> & { method?: string | null; path?: string | null; summary?: string | null }) | null;
+  request: (Partial<ActivityEntry> & { method?: string | null; path?: string | null; summary?: string | null; requestId?: string | null }) | null;
   sqlGroups: SqlGroup[];
   sqlCorrelationApproximate: boolean;
   exceptions: { exceptionClassName?: string; message?: string | null }[];
   timing: { totalMs: number | null; sqlMs: number | null; sqlCount: number | null; sqlPercent: number | null } | null;
   notes: string[];
   childrenSampled?: boolean | null;
+}
+
+export interface RequestTimelineItem {
+  source: string;
+  label: string;
+  detail: string | null;
+  offsetMillis: number;
+  durationMicros: number | null;
+  severity: string;
+  thread: string | null;
+  threadKind: string | null;
+}
+
+export interface RequestGcPause {
+  collector: string;
+  gcId: number;
+  retained: boolean;
+  offsetMillis: number | null;
+  pauseMillis: number | null;
+  cause: string | null;
+}
+
+export interface RequestOrmSummary {
+  sessions: number;
+  statementsIncomplete: boolean;
+  statements: number | null;
+  statementMicros: number | null;
+  connectionAcquisitions: number | null;
+  flushes: number | null;
+  autoFlushes: number | null;
+  unknownFlushes: number | null;
+  flushMicros: number | null;
+  autoFlushMicros: number | null;
+  unknownFlushMicros: number | null;
+  dirtyEntities: number | null;
+  entitiesInContext: number | null;
+  entitiesLowerBound: boolean;
+  l2Hits: number | null;
+  l2Misses: number | null;
+  l2Puts: number | null;
+}
+
+export interface RequestRouteComparison {
+  route: string;
+  requests: number;
+  p50Micros: number | null;
+  p95Micros: number | null;
+  durationMicros: number;
+  standing: string | null;
+  minimumRequests: number;
+}
+
+export interface RequestTouchedResources {
+  tables: string[];
+  dataSources: string[];
+  transactions: string[];
+  caches: string[];
+  messages: string[];
+  restCalls: string[];
+  logTemplates: string[];
+  models: string[];
+}
+
+export interface RequestJournalProfile {
+  available: boolean;
+  unavailableReason: string | null;
+  requestId: string | null;
+  route: string | null;
+  startedAt: number | null;
+  durationMicros: number | null;
+  status: number | null;
+  timeline: RequestTimelineItem[];
+  gcPauses: RequestGcPause[];
+  routeComparison: RequestRouteComparison | null;
+  touched: RequestTouchedResources;
+  notes: string[];
+  orm: RequestOrmSummary | null;
 }
 
 export interface LogLine { timestamp: number; level: string; logger: string; message: string; thread: string | null }
@@ -304,7 +381,7 @@ export interface RuntimeInsightWindow {
   unsampledRequests?: number | null;
 }
 export interface RuntimeInsightsReport { available: boolean; unavailableReason: string | null; window: RuntimeInsightWindow | null; coverage: RuntimeInsightCoverage[]; checks: RuntimeInsightCheck[]; observations: RuntimeInsightObservation[]; limitations: string[]; notExercised: string[]; notExercisedOmitted: number }
-export interface RuntimeInsightEvidence { available: boolean; unavailableReason: string | null; observation: RuntimeInsightObservation | null; columns: string[]; rows: { cells: string[] }[]; truncated: boolean }
+export interface RuntimeInsightEvidence { available: boolean; unavailableReason: string | null; observation: RuntimeInsightObservation | null; columns: string[]; rows: { cells: string[] }[]; truncated: number | boolean }
 
 export interface PentestingFinding { id: string; title: string; owaspCategory: string; severity: string; confidence: string; target: string; evidence: string; recommendation: string; learnMoreUrl: string | null; heuristic: boolean; dismissed: boolean }
 export interface PentestingReport { localOnly: boolean; disclaimer: string; checksRun: number; findingsFound: number; severityCounts: { severity: string; count: number }[]; scan: { scanner: string; status: string; message: string; scannedAt: number | null; checksRun: number; findingsFound: number }; coverage: { category: string; status: string; description: string }[]; findings: PentestingFinding[]; evidence: { usable: boolean; coverageComplete: boolean; limitations: string[] } }

@@ -295,6 +295,82 @@
       "approximate": false,
       "childrenSampled": true
     },
+    "profileSampledJournal": {
+      "available": true,
+      "unavailableReason": null,
+      "requestId": "0000000000000002",
+      "route": "GET /owners/{owner_id}",
+      "startedAt": 1700000000000,
+      "durationMicros": 10000,
+      "status": 200,
+      "resources": null,
+      "timeline": [
+        {
+          "source": "connection",
+          "label": "Connection held from sqlite+pysqlite:///owners.db",
+          "detail": "wait not measured, 1 statement",
+          "offsetMillis": 1,
+          "durationMicros": 2000,
+          "severity": "OK",
+          "thread": "MainThread",
+          "threadKind": null
+        },
+        {
+          "source": "transaction",
+          "label": "test_sampling_ui_fixtures:owner:1",
+          "detail": "committed",
+          "offsetMillis": 2,
+          "durationMicros": 2000,
+          "severity": "OK",
+          "thread": "MainThread",
+          "threadKind": null
+        },
+        {
+          "source": "sql",
+          "label": "SELECT name FROM owners WHERE id = ?",
+          "detail": null,
+          "offsetMillis": 3,
+          "durationMicros": 2000,
+          "severity": "OK",
+          "thread": "MainThread",
+          "threadKind": null
+        }
+      ],
+      "gcPauses": [],
+      "routeComparison": {
+        "route": "GET /owners/{owner_id}",
+        "requests": 2,
+        "p50Micros": 10000,
+        "p95Micros": 10000,
+        "durationMicros": 10000,
+        "standing": null,
+        "minimumRequests": 5
+      },
+      "touched": {
+        "tables": [
+          "owners"
+        ],
+        "dataSources": [
+          "sqlite+pysqlite:///owners.db"
+        ],
+        "transactions": [
+          "test_sampling_ui_fixtures:owner:1 (committed)"
+        ],
+        "caches": [],
+        "messages": [],
+        "restCalls": [],
+        "logTemplates": [],
+        "models": []
+      },
+      "notes": [
+        "CPU time, memory, and GC pauses are not measured: the runtime journal does not record the resources source (SHARPIT_RUNTIME_JOURNAL_SOURCES)."
+      ],
+      "orm": null,
+      "handoffs": [],
+      "lateHandoffs": null,
+      "authorizations": [],
+      "baselineComparison": null
+    },
     "profileEvicted": {
       "available": false,
       "unavailableReason": "Request is no longer in the buffer",
@@ -313,6 +389,35 @@
       "correlationTiers": [],
       "approximate": false,
       "childrenSampled": null
+    },
+    "profileEvictedJournal": {
+      "available": false,
+      "unavailableReason": "The runtime journal does not retain a visible completed request or execution 0000000000000003 (it may have been evicted or its source panel is disabled).",
+      "requestId": "0000000000000003",
+      "route": null,
+      "startedAt": null,
+      "durationMicros": null,
+      "status": null,
+      "resources": null,
+      "timeline": [],
+      "gcPauses": [],
+      "routeComparison": null,
+      "touched": {
+        "tables": [],
+        "dataSources": [],
+        "transactions": [],
+        "caches": [],
+        "messages": [],
+        "restCalls": [],
+        "logTemplates": [],
+        "models": []
+      },
+      "notes": [],
+      "orm": null,
+      "handoffs": [],
+      "lateHandoffs": null,
+      "authorizations": [],
+      "baselineComparison": null
     },
     "runtimeInsights": {
       "available": true,
@@ -1225,6 +1330,82 @@
       "correlationTiers": [],
       "approximate": false,
       "childrenSampled": true
+    },
+    "profileSampledJournal": {
+      "available": true,
+      "unavailableReason": null,
+      "requestId": "0000000000000002",
+      "route": "GET /owners/{owner_id}",
+      "startedAt": 1700000000000,
+      "durationMicros": 10000,
+      "status": 200,
+      "resources": null,
+      "timeline": [
+        {
+          "source": "connection",
+          "label": "Connection held from sqlite+pysqlite:///owners.db",
+          "detail": "wait not measured, 1 statement",
+          "offsetMillis": 1,
+          "durationMicros": 2000,
+          "severity": "OK",
+          "thread": "MainThread",
+          "threadKind": null
+        },
+        {
+          "source": "transaction",
+          "label": "test_sampling_ui_fixtures:owner:1",
+          "detail": "committed",
+          "offsetMillis": 2,
+          "durationMicros": 2000,
+          "severity": "OK",
+          "thread": "MainThread",
+          "threadKind": null
+        },
+        {
+          "source": "sql",
+          "label": "SELECT name FROM owners WHERE id = ?",
+          "detail": null,
+          "offsetMillis": 3,
+          "durationMicros": 2000,
+          "severity": "OK",
+          "thread": "MainThread",
+          "threadKind": null
+        }
+      ],
+      "gcPauses": [],
+      "routeComparison": {
+        "route": "GET /owners/{owner_id}",
+        "requests": 2,
+        "p50Micros": 10000,
+        "p95Micros": 10000,
+        "durationMicros": 10000,
+        "standing": null,
+        "minimumRequests": 5
+      },
+      "touched": {
+        "tables": [
+          "owners"
+        ],
+        "dataSources": [
+          "sqlite+pysqlite:///owners.db"
+        ],
+        "transactions": [
+          "test_sampling_ui_fixtures:owner:1 (committed)"
+        ],
+        "caches": [],
+        "messages": [],
+        "restCalls": [],
+        "logTemplates": [],
+        "models": []
+      },
+      "notes": [
+        "CPU time, memory, and GC pauses are not measured: the runtime journal does not record the resources source (SHARPIT_RUNTIME_JOURNAL_SOURCES)."
+      ],
+      "orm": null,
+      "handoffs": [],
+      "lateHandoffs": null,
+      "authorizations": [],
+      "baselineComparison": null
     },
     "runtimeInsights": {
       "available": true,
@@ -2289,6 +2470,38 @@
       "approximate": false,
       "childrenSampled": false
     },
+    "profileRescuedNoSqlJournal": {
+      "available": true,
+      "unavailableReason": null,
+      "requestId": "0000000000000003",
+      "route": "GET /fail",
+      "startedAt": 1700000000000,
+      "durationMicros": 60000,
+      "status": 503,
+      "resources": null,
+      "timeline": [],
+      "gcPauses": [],
+      "routeComparison": null,
+      "touched": {
+        "tables": [],
+        "dataSources": [],
+        "transactions": [],
+        "caches": [],
+        "messages": [],
+        "restCalls": [],
+        "logTemplates": [],
+        "models": []
+      },
+      "notes": [
+        "Request sampling did not select this request: only its failed and slow work and its evidence were recorded, so the timeline and the touched resources are incomplete.",
+        "CPU time, memory, and GC pauses are not measured: the runtime journal does not record the resources source (SHARPIT_RUNTIME_JOURNAL_SOURCES)."
+      ],
+      "orm": null,
+      "handoffs": [],
+      "lateHandoffs": null,
+      "authorizations": [],
+      "baselineComparison": null
+    },
     "profileRescuedWithSql": {
       "available": true,
       "unavailableReason": null,
@@ -2429,6 +2642,63 @@
       "approximate": false,
       "childrenSampled": false
     },
+    "profileRescuedWithSqlJournal": {
+      "available": true,
+      "unavailableReason": null,
+      "requestId": "0000000000000002",
+      "route": "GET /handled",
+      "startedAt": 1700000000000,
+      "durationMicros": 10000,
+      "status": 200,
+      "resources": null,
+      "timeline": [
+        {
+          "source": "transaction",
+          "label": "test_sampling_ui_fixtures:handled:1",
+          "detail": "rolled back \u00b7 OperationalError",
+          "offsetMillis": 1,
+          "durationMicros": 2000,
+          "severity": "WARN",
+          "thread": "MainThread",
+          "threadKind": null
+        },
+        {
+          "source": "sql",
+          "label": "SELECT name FROM nowhere",
+          "detail": null,
+          "offsetMillis": 2,
+          "durationMicros": 2000,
+          "severity": "ERROR",
+          "thread": "MainThread",
+          "threadKind": null
+        }
+      ],
+      "gcPauses": [],
+      "routeComparison": null,
+      "touched": {
+        "tables": [
+          "nowhere"
+        ],
+        "dataSources": [],
+        "transactions": [
+          "test_sampling_ui_fixtures:handled:1 (rolled back)"
+        ],
+        "caches": [],
+        "messages": [],
+        "restCalls": [],
+        "logTemplates": [],
+        "models": []
+      },
+      "notes": [
+        "Request sampling did not select this request: only its failed and slow work and its evidence were recorded, so the timeline and the touched resources are incomplete.",
+        "CPU time, memory, and GC pauses are not measured: the runtime journal does not record the resources source (SHARPIT_RUNTIME_JOURNAL_SOURCES)."
+      ],
+      "orm": null,
+      "handoffs": [],
+      "lateHandoffs": null,
+      "authorizations": [],
+      "baselineComparison": null
+    },
     "profileLeftOut": {
       "available": false,
       "unavailableReason": "Request was not recorded because adaptive sampling left it out",
@@ -2448,6 +2718,35 @@
       "approximate": false,
       "childrenSampled": false
     },
+    "profileLeftOutJournal": {
+      "available": false,
+      "unavailableReason": "The runtime journal did not record request 0000000000000001 because adaptive sampling left it out.",
+      "requestId": "0000000000000001",
+      "route": null,
+      "startedAt": null,
+      "durationMicros": null,
+      "status": null,
+      "resources": null,
+      "timeline": [],
+      "gcPauses": [],
+      "routeComparison": null,
+      "touched": {
+        "tables": [],
+        "dataSources": [],
+        "transactions": [],
+        "caches": [],
+        "messages": [],
+        "restCalls": [],
+        "logTemplates": [],
+        "models": []
+      },
+      "notes": [],
+      "orm": null,
+      "handoffs": [],
+      "lateHandoffs": null,
+      "authorizations": [],
+      "baselineComparison": null
+    },
     "profileEvicted": {
       "available": false,
       "unavailableReason": "Request is no longer in the buffer",
@@ -2466,6 +2765,35 @@
       "correlationTiers": [],
       "approximate": false,
       "childrenSampled": null
+    },
+    "profileEvictedJournal": {
+      "available": false,
+      "unavailableReason": "The runtime journal does not retain a visible completed request or execution 0000000000000009 (it may have been evicted or its source panel is disabled).",
+      "requestId": "0000000000000009",
+      "route": null,
+      "startedAt": null,
+      "durationMicros": null,
+      "status": null,
+      "resources": null,
+      "timeline": [],
+      "gcPauses": [],
+      "routeComparison": null,
+      "touched": {
+        "tables": [],
+        "dataSources": [],
+        "transactions": [],
+        "caches": [],
+        "messages": [],
+        "restCalls": [],
+        "logTemplates": [],
+        "models": []
+      },
+      "notes": [],
+      "orm": null,
+      "handoffs": [],
+      "lateHandoffs": null,
+      "authorizations": [],
+      "baselineComparison": null
     },
     "runtimeInsights": {
       "available": true,
@@ -3399,14 +3727,14 @@
           "status": null,
           "thread": "MainThread",
           "profileable": false,
-          "parentId": "0000000000000009",
+          "parentId": "000000000000000a",
           "securedPrincipal": null,
           "sqlNPlusOneSuspected": false,
           "badges": [],
           "exceptionGroupId": null
         },
         {
-          "id": "0000000000000009",
+          "id": "000000000000000a",
           "type": "REQUEST",
           "timestamp": 1700000000000,
           "severity": "OK",

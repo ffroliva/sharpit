@@ -1,5 +1,25 @@
 import type { RuntimeInsightObservation, RuntimeInsightWindow } from './types';
 
+const MACHINE_COLUMNS = new Set([
+  'Request',
+  'Call site',
+  'Call sites after the first transaction',
+  'Statement',
+  'HTTP call',
+  'Route',
+  'Thread',
+  'Logger',
+  'Exception group',
+  'Call',
+  'Models',
+  'Collection',
+]);
+
+/** Whether an evidence column holds machine output, shown in monospace (BootUI `isMachineColumn`). */
+export function isMachineColumn(column: string): boolean {
+  return MACHINE_COLUMNS.has(column);
+}
+
 /**
  * Whether an observation is in the default list (BootUI `isDefaultObservation`). The same rule as `_matches` in
  * engine/collectors/insights/agent_view.py, so the panel, MCP and CLI show one list.

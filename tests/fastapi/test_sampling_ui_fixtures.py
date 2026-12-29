@@ -219,6 +219,51 @@ class _Normalizer:
             out["timing"] = self._profile_timing(out["timing"], req)
         return out
 
+    def journal_profile(self, data: dict[str, Any]) -> dict[str, Any]:
+        out = dict(data)
+        if isinstance(out.get("requestId"), str):
+            out["requestId"] = self._id_str(out["requestId"])
+        if isinstance(out.get("unavailableReason"), str):
+            out["unavailableReason"] = re.sub(
+                r"\b[0-9a-f]{16}\b", lambda m: self._id_str(m.group(0)), out["unavailableReason"]
+            )
+        if isinstance(out.get("startedAt"), int):
+            out["startedAt"] = 1_700_000_000_000
+        is_fail = out.get("route") == "GET /fail"
+        if isinstance(out.get("durationMicros"), int):
+            out["durationMicros"] = 60_000 if is_fail else 10_000
+        out["timeline"] = [self._timeline_item(item, index) for index, item in enumerate(out.get("timeline", []))]
+        if isinstance(out.get("routeComparison"), dict):
+            cmp = dict(out["routeComparison"])
+            for key in ("p50Micros", "p95Micros", "durationMicros"):
+                if isinstance(cmp.get(key), int):
+                    cmp[key] = 60_000 if is_fail else 10_000
+            out["routeComparison"] = cmp
+        if isinstance(out.get("touched"), dict):
+            touched = dict(out["touched"])
+            touched["dataSources"] = [
+                re.sub(r"sqlite\+pysqlite:///.*owners\.db", "sqlite+pysqlite:///owners.db", ds)
+                for ds in touched.get("dataSources", [])
+            ]
+            touched["transactions"] = [re.sub(r":\d+\b", ":1", t) for t in touched.get("transactions", [])]
+            out["touched"] = touched
+        return out
+
+    @staticmethod
+    def _timeline_item(raw: dict[str, Any], index: int) -> dict[str, Any]:
+        item = dict(raw)
+        if isinstance(item.get("offsetMillis"), int):
+            item["offsetMillis"] = index + 1
+        if isinstance(item.get("durationMicros"), int):
+            item["durationMicros"] = 2_000
+        if item.get("thread") is not None:
+            item["thread"] = "MainThread"
+        if item.get("source") == "connection" and isinstance(item.get("label"), str):
+            item["label"] = re.sub(r"sqlite\+pysqlite:///.*owners\.db", "sqlite+pysqlite:///owners.db", item["label"])
+        if item.get("source") == "transaction" and isinstance(item.get("label"), str):
+            item["label"] = re.sub(r":\d+\b", ":1", item["label"])
+        return item
+
     def runtime_insights(self, report: dict[str, Any]) -> dict[str, Any]:
         out = dict(report)
         if isinstance(out.get("window"), dict):
@@ -349,7 +394,13 @@ def _capture_off(root: Path) -> dict[str, Any]:
             "activity": norm.activity(client.get(f"{API}/activity").json()),
             "activityEmpty": norm.activity(client.get(f"{API}/activity", params={"q": "nomatch"}).json()),
             "profileSampled": norm.profile(client.get(f"{API}/activity/request/{owner1_id}").json()),
+            "profileSampledJournal": norm.journal_profile(
+                client.get(f"{API}/activity/request/{owner1_id}/journal").json()
+            ),
             "profileEvicted": norm.profile(client.get(f"{API}/activity/request/ffffffffffffffff").json()),
+            "profileEvictedJournal": norm.journal_profile(
+                client.get(f"{API}/activity/request/ffffffffffffffff/journal").json()
+            ),
             **_insights(client, norm),
             **_side_effects(client),
         }
@@ -367,6 +418,9 @@ def _capture_quiet(root: Path) -> dict[str, Any]:
             "activity": norm.activity(client.get(f"{API}/activity").json()),
             "activityEmpty": norm.activity(client.get(f"{API}/activity", params={"q": "nomatch"}).json()),
             "profileSampled": norm.profile(client.get(f"{API}/activity/request/{owner1_id}").json()),
+            "profileSampledJournal": norm.journal_profile(
+                client.get(f"{API}/activity/request/{owner1_id}/journal").json()
+            ),
             **_insights(client, norm),
             **_side_effects(client),
         }
@@ -396,9 +450,21 @@ def _capture_load_and_fall(root: Path) -> tuple[dict[str, Any], dict[str, Any]]:
             "activity": norm.activity(client.get(f"{API}/activity").json()),
             "activityEmpty": norm.activity(client.get(f"{API}/activity", params={"q": "nomatch"}).json()),
             "profileRescuedNoSql": norm.profile(client.get(f"{API}/activity/request/{fail_id}").json()),
+            "profileRescuedNoSqlJournal": norm.journal_profile(
+                client.get(f"{API}/activity/request/{fail_id}/journal").json()
+            ),
             "profileRescuedWithSql": norm.profile(client.get(f"{API}/activity/request/{handled_id}").json()),
+            "profileRescuedWithSqlJournal": norm.journal_profile(
+                client.get(f"{API}/activity/request/{handled_id}/journal").json()
+            ),
             "profileLeftOut": norm.profile(client.get(f"{API}/activity/request/{left_out_id}").json()),
+            "profileLeftOutJournal": norm.journal_profile(
+                client.get(f"{API}/activity/request/{left_out_id}/journal").json()
+            ),
             "profileEvicted": norm.profile(client.get(f"{API}/activity/request/ffffffffffffffff").json()),
+            "profileEvictedJournal": norm.journal_profile(
+                client.get(f"{API}/activity/request/ffffffffffffffff/journal").json()
+            ),
             **_insights(client, norm),
             **_side_effects(client),
         }

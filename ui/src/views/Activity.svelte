@@ -1,10 +1,12 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import PanelShell from '../components/PanelShell.svelte';
+  import RequestJournalProfileView from '../components/RequestJournalProfile.svelte';
   import { errorText, get } from '../lib/api';
   import { hideDialog, showDialog } from '../lib/dialog';
   import { trapTab } from '../lib/focusTrap';
   import { loader } from '../lib/load.svelte';
+  import { extraJournalNotes, isJournalProfile } from '../lib/requestTimeline';
   import {
     NOT_SELECTED_PROFILE_WARNING,
     UNKNOWN_SAMPLED_PROFILE_WARNING,
@@ -17,7 +19,7 @@
   import { scrollable } from '../lib/scrollable';
   import { openStream } from '../lib/sse';
   import { clock } from '../lib/status';
-  import type { ActivityEntry, ActivityReport, RequestProfile } from '../lib/types';
+  import type { ActivityEntry, ActivityReport, RequestJournalProfile, RequestProfile } from '../lib/types';
 
   let { q = '', request = '' }: { q?: string; request?: string } = $props();
 
@@ -29,6 +31,8 @@
   let profileError = $state<string | null>(null);
   let profileId = $state<string | null>(null);
   let profileLoading = $state(false);
+  let journal = $state<RequestJournalProfile | null>(null);
+  let journalLoading = $state(false);
   let drawer = $state<HTMLDialogElement>();
   let opener: HTMLElement | null = null;
   let pointerStartedOnBackdrop = false;
@@ -69,6 +73,8 @@
     profileLoading = true;
     profile = null;
     profileError = null;
+    journal = null;
+    journalLoading = false;
     if (!wasOpen && drawer) {
       showDialog(drawer);
       drawer.focus();
@@ -77,6 +83,7 @@
       const next = await get<RequestProfile>(`activity/request/${encodeRequestIdPath(id)}`);
       if (seq !== profileSeq || profileId === null) return;
       profile = next;
+      if (next.available) void loadJournal(next.request?.requestId ?? id, seq);
     } catch (e) {
       if (seq !== profileSeq || profileId === null) return;
       profileError = errorText(e);
@@ -85,6 +92,19 @@
         profileLoading = false;
         drawer?.focus(); // BootUI's focusDrawer(): focus moves to the drawer after every load, stepping included
       }
+    }
+  }
+
+  async function loadJournal(id: string, seq: number) {
+    journalLoading = true;
+    try {
+      const loaded = await get<unknown>(`activity/request/${encodeRequestIdPath(id)}/journal`);
+      if (seq !== profileSeq || profileId === null) return;
+      if (isJournalProfile(loaded)) journal = loaded;
+    } catch {
+      // Older or journal-disabled servers degrade cleanly: the base request profile remains visible.
+    } finally {
+      if (seq === profileSeq && profileId !== null) journalLoading = false;
     }
   }
 
@@ -103,6 +123,8 @@
     profileLoading = false;
     profile = null;
     profileError = null;
+    journal = null;
+    journalLoading = false;
     if (drawer) hideDialog(drawer);
     const target = opener;
     opener = null;
@@ -130,6 +152,7 @@
   const notSelected = $derived(report.data !== null && hasNotSelectedRequests(report.data.sampling));
   const lookupId = $derived(isRequestIdCandidate(query) ? query.trim() : null);
   const sampleState = $derived(requestSamplingState(profile));
+  const extraNotes = $derived(extraJournalNotes(profile?.notes ?? [], journal?.notes ?? []));
 </script>
 
 <svelte:window onkeydown={profileId !== null ? onWindowKeydown : undefined} />
@@ -289,7 +312,9 @@
         </div>
       {/if}
       {#each profile.exceptions as x}<p class="danger sm">{x.exceptionClassName}: {x.message}</p>{/each}
+      <RequestJournalProfileView {journal} loading={journalLoading} {sampleState} />
       {#each profile.notes as n}<p class="sm muted">{n}</p>{/each}
+      {#each extraNotes as n}<p class="sm muted">{n}</p>{/each}
     {/if}
     </div>
   {/if}
