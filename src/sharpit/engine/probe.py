@@ -266,13 +266,17 @@ async def await_host[T](
     async def run() -> T:
         return await call
 
-    task = asyncio.create_task(run())
+    caller = cast("asyncio.Task[Any]", asyncio.current_task())
+    requests = caller.cancelling()
+    # a coroutine is the task itself: cancelled before its first step inside run(), it would never be awaited
+    task = asyncio.create_task(call if asyncio.iscoroutine(call) else run())
     _hold(task, on_complete)
     try:
         await asyncio.wait({task})
     except asyncio.CancelledError:
         task.cancel()
-        if not budget.expired():  # the caller itself was cancelled
+        # the caller itself was cancelled, perhaps in the same turn as the one request of budget
+        if not budget.expired() or caller.cancelling() - requests > 1:
             raise
         for _ in range(_CANCELLATION_TURNS):
             if task.done():
