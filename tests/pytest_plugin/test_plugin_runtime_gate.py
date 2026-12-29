@@ -258,12 +258,6 @@ def test_off(tmp_path):
 
 
 def test_a_violation_in_a_worker_fails_a_session_gated_by_the_ini(pytester: pytest.Pytester) -> None:
-    """A declared secret holds the name of a count and of a reason, and masks nothing the verdict is made of."""
-    secrets = ("one=q-requestsWithValues-q", "two=q-PARTIAL_CAPTURE-q")
-    ini = "".join(
-        f"{name} =\n" + "".join(f"    {line}\n" for line in lines)
-        for name, lines in (("sharpit_runtime_gate", (SINK_KIND,)), ("sharpit_canaries", secrets))
-    )
     run = session(
         pytester,
         CLIENT
@@ -277,7 +271,7 @@ def test_bound(tmp_path):
         assert http.get(f"/bound/{VALUE}").json() == [[VALUE]]
 """,
         "-n2",
-        ini=ini,
+        ini=f"sharpit_runtime_gate =\n    {SINK_KIND}\n",
     )
 
     assert "2 passed" in run.terminal
@@ -321,7 +315,9 @@ def test_off(tmp_path):
 def test_bound(tmp_path):
     drive(build(tmp_path), f"/bound/{VALUE}")
 """
-    run = session(pytester, tests, "-n2", "--sharpit-allow-unknown")
+    # a declared secret holds the name of a count: what a worker sends is masked, and the reason is read all the same
+    ini = "sharpit_canaries =\n    token=q-requestsWithValues-q\n"
+    run = session(pytester, tests, "-n2", "--sharpit-allow-unknown", *GATE[1:], ini=ini)
 
     assert "2 passed" in run.terminal
     assert run.code == 1
