@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import xml.etree.ElementTree as ET
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -291,6 +292,29 @@ def test_bound(tmp_path):
     assert "Zebulon77" not in run.everything
 
 
+def test_workers_whose_texts_held_no_request_value_pass(pytester: pytest.Pytester) -> None:
+    run = session(
+        pytester,
+        CLIENT
+        + """
+def test_client(tmp_path):
+    with client(build(tmp_path)) as http:
+        assert http.get(f"/bound/{VALUE}").json() == [[VALUE]]
+
+def test_bound(tmp_path):
+    drive(build(tmp_path), f"/bound/{VALUE}")
+""",
+        "-n2",
+    )
+
+    assert run.code == 0, run.terminal
+    assert run.data["status"] == "pass"
+    assert run.gate["status"] == "PASS"
+    assert run.gate["details"][0].startswith("2 held values (4 to 256 characters) of 2 requests were compared with")
+    assert (pytester.path / "sent.txt").read_text(encoding="utf-8").count('"runtimeGate"') == 2
+    assert run.invocation["executionSuccessful"] is True
+
+
 def test_a_declared_secret_in_a_call_site_reaches_no_output(pytester: pytest.Pytester) -> None:
     """The secret is the name of the function that runs the statement, which a worker reads, and of a file, which the
     controller reads. The other one holds the words that tell a baseline that cannot be read."""
@@ -385,6 +409,23 @@ def test_bound(tmp_path):
     assert run.code == 1
     assert_not_assessed(run, "UNAVAILABLE")
     assert "SHARPIT_ENABLED=ON" in run.terminal
+
+
+@pytest.mark.skipif(find_spec("aiohttp") is None, reason="needs aiohttp, which no extra of sharpit installs")
+def test_a_session_that_imports_aiohttp_is_not_assessed(pytester: pytest.Pytester) -> None:
+    tests = """
+import aiohttp
+
+def test_bound(tmp_path):
+    drive(build(tmp_path), f"/bound/{VALUE}")
+"""
+    run = session(pytester, tests, own_process=True)  # an import in this process would stay for the other sessions
+
+    assert "1 passed" in run.terminal
+    assert run.code == 1
+    assert_not_assessed(run, "PARTIAL_CAPTURE")
+    assert "sinksOff: 1 sinks could not be watched" in run.terminal
+    assert "A session that imports aiohttp cannot pass." in run.terminal
 
 
 def test_a_gate_that_cannot_start_fails_the_session(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
