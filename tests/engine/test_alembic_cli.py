@@ -13,6 +13,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from sharpit.engine.collectors import alembic_cli
 
 
@@ -33,18 +35,35 @@ def test_runner_runs_in_the_given_directory(tmp_path: Path):
     assert Path(result.output.strip()).resolve() == tmp_path.resolve()
 
 
-def _timed_out(code: str, tmp_path: Path, timeout: float) -> tuple[alembic_cli.RunResult, socket.socket, float]:
+def _timed_out(
+    code: str, tmp_path: Path, timeout: float, monkeypatch: pytest.MonkeyPatch | None = None
+) -> tuple[alembic_cli.RunResult, socket.socket, float]:
     """The run of ``code`` past its timeout, the connection ``{port}`` got from it, and the seconds the run took.
 
     The system closes the connection of a process that dies, so its end shows the kill without a wait for an effect that
-    must not come. A busy machine may not start the program in time: then the run has a longer timeout.
+    must not come. A busy machine may not start the program in time: then the run has a longer timeout. When
+    ``monkeypatch`` is given, the wall time of ``_kill_tree`` (Windows ``taskkill.exe``) is excluded from ``took`` so
+    only the runner's own wait and reaping are measured.
     """
+    kill_span = [0.0]
+    if monkeypatch is not None:
+        real_kill = alembic_cli._kill_tree  # noqa: SLF001
+
+        def timed_kill(proc: Any) -> None:
+            kill_started = time.monotonic()
+            try:
+                real_kill(proc)
+            finally:
+                kill_span[0] += time.monotonic() - kill_started
+
+        monkeypatch.setattr(alembic_cli, "_kill_tree", timed_kill)
     with socket.create_server(("127.0.0.1", 0)) as server:
         server.settimeout(0.2)
         while True:
+            kill_span[0] = 0.0
             started = time.monotonic()
             result = _run(code.format(port=server.getsockname()[1]), tmp_path, timeout)
-            took = time.monotonic() - started - timeout
+            took = time.monotonic() - started - timeout - kill_span[0]
             try:
                 return result, server.accept()[0], took
             except TimeoutError:
@@ -62,8 +81,8 @@ def _assert_killed(connection: socket.socket) -> None:
 HOLD = "import socket, time; held = socket.create_connection(('127.0.0.1', {port})); time.sleep(30)"
 
 
-def test_runner_timeout_kills_the_child_and_reports_it(tmp_path: Path):
-    result, connection, took = _timed_out(HOLD, tmp_path, timeout=0.5)
+def test_runner_timeout_kills_the_child_and_reports_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    result, connection, took = _timed_out(HOLD, tmp_path, timeout=0.5, monkeypatch=monkeypatch)
     assert result.failure == "timeout"
     assert result.returncode is None
     assert took < 2

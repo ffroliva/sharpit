@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import secrets
 import threading
-import time
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler
 from importlib.metadata import distributions
 from pathlib import Path
@@ -757,21 +757,25 @@ def test_an_answer_above_two_mebibytes_is_an_error_that_says_so(serve: Serve, sc
 
 
 def test_a_long_answer_is_read_in_linear_time() -> None:
+    from tests.scaling import assert_linear
+
     from sharpit.engine.collectors.vulns.snyk_wire import next_query, read_page
 
-    def seconds(count: int) -> float:
+    path = issues_path(root="")
+
+    def entry_at(count: int) -> Callable[[str], object]:
         problems = [{"id": f"A-{n}"} for n in range(count)]
         listed = issue(problems=problems, coordinates=coordinates("2.0," * count, package()))
-        path = issues_path(root="")
-        best = 60.0
-        for _ in range(5):
-            started = time.perf_counter()
-            read_page(answer(listed), LIB)
-            next_query(f"{path}?{'a=b&' * count}", "https://api.snyk.io/rest", path)
-            best = min(best, time.perf_counter() - started)
-        return best
+        doc = answer(listed)
+        link = f"{path}?{'a=b&' * count}"
 
-    assert seconds(16_000) < 10 * seconds(4_000)  # four times the size; quadratic is sixteen
+        def run(_text: str) -> None:
+            read_page(doc, LIB)
+            next_query(link, "https://api.snyk.io/rest", path)
+
+        return run
+
+    assert_linear(entry_at, lambda _size: "", (8_000, 16_000))
 
 
 # --- the token -------------------------------------------------------------------------------------------------------

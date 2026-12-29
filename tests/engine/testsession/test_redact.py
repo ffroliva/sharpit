@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
-import timeit
+from collections.abc import Callable
 from urllib.parse import quote, quote_plus
 
 import pytest
+from tests.scaling import assert_linear
 
 from sharpit.engine.masking import MASK
 from sharpit.engine.testsession.redact import Redactor
@@ -61,7 +62,10 @@ def test_text_sharpit_writes_itself_stays_and_the_whole_value_still_goes() -> No
     ids=["text", "near", "value", "percent", "backslash", "escapes", "open-escape", "encoded"],
 )
 def test_the_search_is_linear_on_512_kilobytes(piece: str) -> None:
-    """Four times the text costs about four times the time; a quadratic search costs sixteen."""
-    texts = [(piece * (size // len(piece) + 1))[:size] for size in (128 * 1024, 512 * 1024)]
-    small, large = (min(timeit.repeat(lambda text=text: redact(text), number=1, repeat=3)) for text in texts)
-    assert large < 10 * max(small, 0.005)
+    """Each doubling up to 512 KiB costs less than three times the last, measured in CPU time."""
+
+    def entry_at(size: int) -> Callable[[str], object]:
+        text = (piece * (size // len(piece) + 1))[:size]
+        return lambda _text: redact(text)
+
+    assert_linear(entry_at, lambda _size: "", (256 * 1024, 512 * 1024))

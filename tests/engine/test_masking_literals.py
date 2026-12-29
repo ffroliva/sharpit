@@ -213,7 +213,7 @@ def test_found_at_scan_matches_the_lazy_pattern_on_random_text() -> None:
 @pytest.mark.parametrize("unit", ["found `", "found `x` at", "found `\n"])
 def test_found_at_scan_is_linear_on_a_64_kb_message(unit: str) -> None:
     text = unit * (64_000 // len(unit))
-    started = time.perf_counter()
+    started = time.process_time()
     scrub_binding_literals(text)
 
-    assert time.perf_counter() - started < 0.1
+    assert time.process_time() - started < 0.1

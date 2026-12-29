@@ -559,7 +559,7 @@ def test_references_are_twenty_distinct_web_addresses(serve: Serve, scan: Scan) 
 
 
 def test_a_long_answer_is_read_in_linear_time() -> None:
-    from tests.masking.test_masking_scales_linearly import _assert_linear
+    from tests.scaling import assert_linear
 
     from sharpit.engine.collectors.vulns.nexus_iq_wire import read_components, read_detail
 
@@ -575,7 +575,7 @@ def test_a_long_answer_is_read_in_linear_time() -> None:
 
         return run
 
-    _assert_linear(entry_at, lambda _size: "", (8_000, 16_000))
+    assert_linear(entry_at, lambda _size: "", (8_000, 16_000))
 
 
 # BootUI VulnerabilityProvider.publicNetworkDefault: a private server is no consent to send identifiers to FIRST

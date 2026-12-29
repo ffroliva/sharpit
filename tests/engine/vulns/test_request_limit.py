@@ -16,11 +16,14 @@ from collections.abc import Callable
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from sharpit.engine.advisors.dismissals import DismissalStore
+from sharpit.engine.collectors.vulns import deadline as deadline_module
+from sharpit.engine.collectors.vulns import provider_transport
 from sharpit.engine.collectors.vulns.epss import EpssClient
 from sharpit.engine.collectors.vulns.inventory import Package
 from sharpit.engine.collectors.vulns.osv import ADVISORY_MAX_BYTES, OsvClient, OsvError
@@ -28,14 +31,14 @@ from sharpit.engine.collectors.vulns.osv_provider import OsvVulnerabilityProvide
 from sharpit.engine.collectors.vulns.service import VulnerabilityService
 from sharpit.engine.singleflight import SingleFlight
 from sharpit.settings import SharpitSettings
-from vulns.loopback import CHUNKED, Answer, Serve, drip, flood, peak, reply
+from vulns.loopback import CHUNKED, Answer, Serve, flood, peak, reply
 from vulns.tlscert import dns_name, write_certificate
 
 WIDGET = Package("widget", "1.0.0", None)
 CVE = "CVE-2024-1001"
-LIMIT = 0.3  # seconds for one request
-SLOW = 1.4  # seconds an answer takes, each byte well inside LIMIT
-ENDED = 1.0  # a request bounded by LIMIT has ended by then, also on a loaded machine
+LIMIT = 0.3  # seconds for one stalled-socket test
+BUDGET = 5.0  # generous real budget; an injected clock expires it deterministically during the slow phase
+ENDED = 1.0  # a request bounded by the limit has ended by then, also on a loaded machine
 ADVISORY = {
     "id": "V-1",
     "aliases": [CVE],
@@ -60,16 +63,66 @@ def raw(document: object, status: str = "200 OK", *headers: str) -> bytes:
     return "\r\n".join(lines).encode() + b"\r\n\r\n" + body
 
 
-def slowly(document: object) -> Answer:
-    """A valid answer whose status line and headers take ``SLOW`` seconds."""
-    head, separator, body = raw(document).partition(b"\r\n\r\n")
-    slow = drip(b"", head, SLOW)
+class _Clock:
+    """Real monotonic time plus test-controlled jumps for ``provider_transport`` and ``ScanDeadline``."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._real = time.monotonic
+        self._offset = 0.0
+        monkeypatch.setattr(provider_transport, "time", SimpleNamespace(monotonic=self))
+        monkeypatch.setattr(deadline_module, "time", SimpleNamespace(monotonic=self))
+
+    def __call__(self) -> float:
+        return self._real() + self._offset
+
+    def advance(self, seconds: float) -> None:
+        self._offset += seconds
+
+
+def trickled(
+    before: bytes,
+    after_expiry: bytes,
+    rest: bytes,
+    clock: _Clock,
+    done: threading.Event,
+    *,
+    advance: float = BUDGET + 1.0,
+    hold: float = 0.25,
+) -> Answer:
+    """Send ``before``, advance ``clock`` by ``advance``, send ``after_expiry`` (still incomplete), then finish.
+
+    ``after_expiry`` wakes any read already blocked on the socket while keeping the message incomplete, so the next read
+    is guaranteed to observe the expired clock. Without the time limit, ``rest`` arrives well inside ``BUDGET``.
+    """
 
     def answer(handler: BaseHTTPRequestHandler) -> None:
-        slow(handler)
-        handler.wfile.write(separator + body)
+        handler.wfile.write(before)
+        handler.wfile.flush()
+        clock.advance(advance)
+        handler.wfile.write(after_expiry)
+        handler.wfile.flush()
+        if not done.wait(hold):
+            handler.wfile.write(rest)
+            handler.wfile.flush()
 
     return answer
+
+
+def slowly(
+    document: object, clock: _Clock, done: threading.Event, *, advance: float = BUDGET + 1.0, hold: float = 0.25
+) -> Answer:
+    """A valid answer whose headers outlive ``BUDGET`` on ``clock`` while staying well inside it in real time."""
+    head, separator, body = raw(document).partition(b"\r\n\r\n")
+    first_line, _, rest_headers = head.partition(b"\r\n")
+    return trickled(
+        first_line + b"\r\n",
+        b"X-Slow: 1\r\n",
+        rest_headers + separator + body,
+        clock,
+        done,
+        advance=advance,
+        hold=hold,
+    )
 
 
 def outcome(call: Callable[[], object]) -> str:
@@ -93,45 +146,63 @@ def advisory(base_uri: str, timeout: float = 5.0) -> str:
 
 
 # derived: BootUI ScanDeadline.sendBounded (the whole exchange has one limit)
-def test_osv_headers_that_keep_coming_end_with_the_request_limit(serve: Serve) -> None:
-    server = serve(slowly(ADVISORY))
-    result, elapsed = timed(lambda: OsvClient(server.base_uri, LIMIT).vuln("V-1"))
+def test_osv_headers_that_keep_coming_end_with_the_request_limit(serve: Serve, monkeypatch: pytest.MonkeyPatch) -> None:
+    clock, done = _Clock(monkeypatch), threading.Event()
+    server = serve(slowly(ADVISORY, clock, done))
+    try:
+        result, elapsed = timed(lambda: OsvClient(server.base_uri, BUDGET).vuln("V-1"))
+    finally:
+        done.set()
     assert result == "OSV advisory V-1 failed (TimeoutError)"
     assert elapsed < ENDED
 
 
-def test_an_osv_body_slower_than_the_request_limit_fails(serve: Serve) -> None:
-    head, body = raw(ADVISORY).split(b"\r\n\r\n")
-    server = serve(drip(head + b"\r\n\r\n", body, SLOW))
-    result, elapsed = timed(lambda: OsvClient(server.base_uri, LIMIT).vuln("V-1"))
+def test_an_osv_body_slower_than_the_request_limit_fails(serve: Serve, monkeypatch: pytest.MonkeyPatch) -> None:
+    clock, done = _Clock(monkeypatch), threading.Event()
+    head, separator, body = raw(ADVISORY).partition(b"\r\n\r\n")
+    server = serve(trickled(head + separator + body[:1], body[1:2], body[2:], clock, done))
+    try:
+        result, elapsed = timed(lambda: OsvClient(server.base_uri, BUDGET).vuln("V-1"))
+    finally:
+        done.set()
     assert result == "OSV advisory V-1 failed (TimeoutError)"
     assert elapsed < ENDED
 
 
-def test_epss_headers_that_keep_coming_end_with_the_request_limit(serve: Serve) -> None:
-    server = serve(slowly(SCORES))
-    result, elapsed = timed(lambda: EpssClient(server.base_uri, LIMIT).scores([CVE]).failed)
+def test_epss_headers_that_keep_coming_end_with_the_request_limit(
+    serve: Serve, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock, done = _Clock(monkeypatch), threading.Event()
+    server = serve(slowly(SCORES, clock, done))
+    try:
+        result, elapsed = timed(lambda: EpssClient(server.base_uri, BUDGET).scores([CVE]).failed)
+    finally:
+        done.set()
     assert result == "True"
     assert elapsed < ENDED
 
 
-def hops(delay: float, count: int) -> Answer:
-    """``count`` redirects, each answered after ``delay`` seconds, then the advisory."""
+def hops(clock: _Clock, done: threading.Event) -> Answer:
+    """Two hops that each use ``0.6 * BUDGET`` on ``clock``: together past ``BUDGET``, each alone well inside it."""
+    second_hop = slowly(ADVISORY, clock, done, advance=BUDGET * 0.6)
 
     def answer(handler: BaseHTTPRequestHandler) -> None:
-        time.sleep(delay)
-        done = int(handler.path.rpartition("=")[2]) if "hop=" in handler.path else 0
-        if done == count:
-            handler.wfile.write(raw(ADVISORY))
+        if "hop=1" in handler.path:
+            second_hop(handler)
         else:
-            handler.wfile.write(raw("", "302 Found", f"Location: /v1/vulns/V-1?hop={done + 1}"))
+            clock.advance(BUDGET * 0.6)
+            handler.wfile.write(raw("", "302 Found", "Location: /v1/vulns/V-1?hop=1"))
 
     return answer
 
 
-def test_a_redirect_does_not_restart_the_limit(serve: Serve) -> None:
-    server = serve(hops(LIMIT * 0.6, 7))
-    result, elapsed = timed(lambda: OsvClient(server.base_uri, LIMIT).vuln("V-1"))
+def test_a_redirect_does_not_restart_the_limit(serve: Serve, monkeypatch: pytest.MonkeyPatch) -> None:
+    clock, done = _Clock(monkeypatch), threading.Event()
+    server = serve(hops(clock, done))
+    try:
+        result, elapsed = timed(lambda: OsvClient(server.base_uri, BUDGET).vuln("V-1"))
+    finally:
+        done.set()
     assert result == "OSV advisory V-1 failed (TimeoutError)"
     assert elapsed < ENDED
 
@@ -139,9 +210,15 @@ def test_a_redirect_does_not_restart_the_limit(serve: Serve) -> None:
 def test_a_proxy_that_answers_connect_slowly_ends_with_the_request_limit(
     serve: Serve, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    proxy = serve(drip(b"", b"HTTP/1.1 200 Connection established\r\n\r\n", SLOW))
+    clock, done = _Clock(monkeypatch), threading.Event()
+    proxy = serve(
+        trickled(b"HTTP/1.1 200 Connection established\r\n", b"X-Slow: 1\r\n", b"\r\n", clock, done, hold=1.5)
+    )
     monkeypatch.setenv("HTTPS_PROXY", proxy.base_uri)
-    result, elapsed = timed(lambda: OsvClient("https://osv.test", LIMIT).vuln("V-1"))
+    try:
+        result, elapsed = timed(lambda: OsvClient("https://osv.test", BUDGET).vuln("V-1"))
+    finally:
+        done.set()
     assert result == "OSV advisory V-1 failed (URLError)"
     assert elapsed < ENDED
 
@@ -149,8 +226,8 @@ def test_a_proxy_that_answers_connect_slowly_ends_with_the_request_limit(
 # --- a scan ends with its deadline -----------------------------------------------------------------------------------
 
 
-def osv_and_epss(slow: str) -> Answer:
-    """OSV and EPSS on one server; the ``slow`` phase takes ``SLOW`` seconds for its headers."""
+def osv_and_epss(slow: str, clock: _Clock, done: threading.Event) -> Answer:
+    """OSV and EPSS on one server; only the ``slow`` phase expires ``clock``."""
     documents = {
         "query": {"results": [{"vulns": [{"id": "V-1"}]}]},
         "advisory": ADVISORY,
@@ -160,7 +237,7 @@ def osv_and_epss(slow: str) -> Answer:
     def answer(handler: BaseHTTPRequestHandler) -> None:
         phase = "query" if "querybatch" in handler.path else "epss" if "epss" in handler.path else "advisory"
         if phase == slow:
-            slowly(documents[phase])(handler)
+            slowly(documents[phase], clock, done, hold=1.5)(handler)
         else:
             handler.wfile.write(raw(documents[phase]))
 
@@ -179,20 +256,26 @@ def osv_and_epss(slow: str) -> Answer:
     ],
     ids=["query", "advisory", "epss"],
 )
-def test_a_scan_ends_with_its_deadline(slow: str, message: str, serve: Serve, tmp_state_dir: Path) -> None:
-    server = serve(osv_and_epss(slow))
+def test_a_scan_ends_with_its_deadline(
+    slow: str, message: str, serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock, done = _Clock(monkeypatch), threading.Event()
+    server = serve(osv_and_epss(slow, clock, done))
     flight = SingleFlight()
     service = VulnerabilityService(
-        SharpitSettings(vulnerabilities_scan_timeout=LIMIT, vulnerabilities_epss_enabled=True),
-        OsvVulnerabilityProvider(OsvClient(server.base_uri, 5.0)),
-        EpssClient(server.base_uri, 5.0),
+        SharpitSettings(vulnerabilities_scan_timeout=BUDGET, vulnerabilities_epss_enabled=True),
+        OsvVulnerabilityProvider(OsvClient(server.base_uri, BUDGET * 2)),
+        EpssClient(server.base_uri, BUDGET * 2),
         lambda: [WIDGET],
         DismissalStore(tmp_state_dir),
         flight,
     )
-    started = time.monotonic()
-    scan = service.scan()["scan"]
-    elapsed = time.monotonic() - started
+    try:
+        started = time.monotonic()
+        scan = service.scan()["scan"]
+        elapsed = time.monotonic() - started
+    finally:
+        done.set()
     assert elapsed < LIMIT + 1.0
     assert [thread for thread in threading.enumerate() if thread.name.startswith("sharpit-vulns")] == []
     assert flight.active == ""

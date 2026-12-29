@@ -195,6 +195,7 @@ class _TimedConnection(http.client.HTTPConnection):
     def __init__(self, *args: Any, **options: Any) -> None:
         super().__init__(*args, **options)
         self._left = left = _LEFT.get()
+        self._sent = False
         response_class: Any = self.response_class
 
         def respond(sock: Any, *args: Any, **options: Any) -> http.client.HTTPResponse:
@@ -210,11 +211,14 @@ class _TimedConnection(http.client.HTTPConnection):
     def send(self, data: Any) -> None:
         if self.sock is None:
             self.connect()
-        cast("Any", self.sock).settimeout(self._left())  # for all of ``data``: ``sendall`` does not start it again
         try:
+            cast("Any", self.sock).settimeout(self._left())  # for all of ``data``: ``sendall`` does not start it again
+            self._sent = True
             super().send(data)
         except OSError as error:
-            raise _SendingBroke(error) from None
+            if self._sent:
+                raise _SendingBroke(error) from None
+            raise
 
 
 # in this order ``HTTPSConnection.connect`` runs ``_TimedConnection.connect`` before its handshake

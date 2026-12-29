@@ -13,16 +13,20 @@ import pickle
 import secrets
 import socket
 import ssl
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import quote
 
 import pytest
+from tests.scaling import assert_linear
 
 from conftest import SideEffectGuard
 from sharpit.engine.capture.correlation import INTERNAL
+from sharpit.engine.collectors.vulns import provider_transport
 from sharpit.engine.collectors.vulns.deadline import ScanDeadline
 from sharpit.engine.collectors.vulns.provider_transport import (
     CREDENTIALED_BASE_URI_RULE,
@@ -382,15 +386,15 @@ def test_unicode_whitespace_around_a_base_uri_is_removed() -> None:
 def test_refusing_a_long_address_takes_time_in_proportion_to_its_length(
     refused: Callable[[str], bool], unit: str
 ) -> None:
-    def fastest(length: int) -> float:
-        text, times = unit * (length // len(unit)) + " x", list[float]()
-        for _ in range(5):
-            start = time.perf_counter()
-            assert refused(text)
-            times.append(time.perf_counter() - start)
-        return min(times)
+    def entry_at(length: int) -> Callable[[str], object]:
+        text = unit * (length // len(unit)) + " x"
 
-    assert fastest(16_000) < 10 * fastest(4_000)  # 4 times when linear, 16 times when quadratic
+        def run(_text: str) -> None:
+            assert refused(text)
+
+        return run
+
+    assert_linear(entry_at, lambda _size: "", (8_000, 16_000, 32_000))
 
 
 def test_the_transport_refuses_an_unsafe_base_uri_with_the_rule(token: str) -> None:
@@ -699,42 +703,72 @@ def test_a_chunked_answer_is_read_whole(serve: Serve) -> None:
 # --- one limit for the whole request ---------------------------------------------------------------------------------
 
 BUDGET = 0.6
+STEP_BUDGET = 4.0  # generous for the earlier step; an injected clock leaves only STEP_LEFT for the step under test
+STEP_LEFT = 0.3
 NOT_SENT = ("connect", None, f"{WHAT} failed: the server could not be reached.")
 
 
-def connect_slowly(monkeypatch: pytest.MonkeyPatch, seconds: float) -> list[float]:
-    """Connecting takes ``seconds``; the timeouts it was given."""
+class _Clock:
+    """Real monotonic time plus test-controlled jumps, injected only into ``provider_transport``."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._real = time.monotonic
+        self._offset = 0.0
+        self.started: float | None = None
+        monkeypatch.setattr(provider_transport, "time", SimpleNamespace(monotonic=self))
+
+    def __call__(self) -> float:
+        now = self._real() + self._offset
+        if self.started is None:
+            self.started = now
+        return now
+
+    def leave(self, budget: float, remaining: float) -> None:
+        """Advance the clock so ``time_limit(budget)`` has ``remaining`` seconds left from now."""
+        assert self.started is not None
+        target = self.started + budget - remaining
+        now = self._real() + self._offset
+        if target > now:
+            self._offset += target - now
+
+
+def connect_slowly(monkeypatch: pytest.MonkeyPatch, after: Callable[[], None] | None = None) -> list[float]:
+    """Record the timeouts passed to ``socket.create_connection`` and run ``after`` once connected."""
     given: list[float] = []
     connect = socket.create_connection
 
-    def slow(address: Any, timeout: float, *args: Any, **kwargs: Any) -> socket.socket:
+    def spy(address: Any, timeout: float, *args: Any, **kwargs: Any) -> socket.socket:
         given.append(timeout)
-        time.sleep(seconds)
-        return connect(address, timeout, *args, **kwargs)
+        sock = connect(address, timeout, *args, **kwargs)
+        if after is not None:
+            after()
+        return sock
 
-    monkeypatch.setattr(socket, "create_connection", slow)
+    monkeypatch.setattr(socket, "create_connection", spy)
     return given
 
 
-def elapsed_and(call: Callable[[], Any]) -> tuple[float, Any]:
-    started = time.monotonic()
-    result = call()
-    return time.monotonic() - started, result
-
-
 def test_connecting_waits_no_longer_than_the_budget(serve: Serve, monkeypatch: pytest.MonkeyPatch) -> None:
-    given = connect_slowly(monkeypatch, 0.0)
+    given = connect_slowly(monkeypatch)
     client = ProviderTransport(serve(reply(b"{}")).base_uri, {}, ScanDeadline(30.0), timeout=BUDGET)
     assert get(client)[0] == "ok"
     assert [0 < timeout <= BUDGET for timeout in given] == [True]
 
 
 def test_the_tls_handshake_has_what_connecting_left(monkeypatch: pytest.MonkeyPatch) -> None:
-    connect_slowly(monkeypatch, BUDGET * 0.8)
+    clock = _Clock(monkeypatch)
+    handshake_started: list[float] = []
+
+    def after_connect() -> None:
+        clock.leave(STEP_BUDGET, STEP_LEFT)
+        handshake_started.append(time.monotonic())
+
+    connect_slowly(monkeypatch, after=after_connect)
     with listening(lambda _connection: None) as port:
-        client = ProviderTransport(f"https://127.0.0.1:{port}", {}, ScanDeadline(30.0), timeout=BUDGET)
-        elapsed, result = elapsed_and(lambda: get(client))
-    assert elapsed < BUDGET * 1.5
+        client = ProviderTransport(f"https://127.0.0.1:{port}", {}, ScanDeadline(30.0), timeout=STEP_BUDGET)
+        result = get(client)
+        elapsed = time.monotonic() - handshake_started[0]
+    assert elapsed < STEP_BUDGET * 0.5
     assert result == NOT_SENT
 
 
@@ -742,20 +776,61 @@ BIG = "x" * (16 * 1024 * 1024)  # more than the socket buffers of both ends hold
 
 
 def test_sending_has_what_the_handshake_left(certificate: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
-    def read_slowly(connection: socket.socket) -> None:
-        time.sleep(BUDGET * 0.7)  # the client waits in its handshake
+    clock = _Clock(monkeypatch)
+    send_started: list[float] = []
+    wrap = ssl.SSLContext.wrap_socket
+
+    def wrap_and_advance(self: ssl.SSLContext, sock: socket.socket, *args: Any, **kwargs: Any) -> ssl.SSLSocket:
+        tls = wrap(self, sock, *args, **kwargs)
+        if not kwargs.get("server_side", False):
+            clock.leave(STEP_BUDGET, STEP_LEFT)
+            send_started.append(time.monotonic())
+        return tls
+
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", wrap_and_advance)
+    done = threading.Event()
+    received = bytearray()
+
+    def hold_after_headers(connection: socket.socket) -> None:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(*certificate)
         with context.wrap_socket(connection, server_side=True) as tls:
-            while tls.recv(16384):
-                time.sleep(0.02)
+            received.extend(tls.recv(16384))
+            done.wait(30)
 
     monkeypatch.setenv("SSL_CERT_FILE", str(certificate[0]))
-    with listening(read_slowly) as port:
-        client = ProviderTransport(f"https://127.0.0.1:{port}", {}, ScanDeadline(30.0), timeout=BUDGET)
-        elapsed, result = elapsed_and(lambda: outcome(lambda: client.send_json("PUT", "/x", BIG, LIMIT, WHAT)))
-    assert elapsed < BUDGET * 1.5
-    assert result == ("timeout", None, f"{WHAT} failed: no complete answer in time.")  # the server has a part of it
+    with listening(hold_after_headers) as port:
+        try:
+            client = ProviderTransport(f"https://127.0.0.1:{port}", {}, ScanDeadline(30.0), timeout=STEP_BUDGET)
+            result = outcome(lambda: client.send_json("PUT", "/x", BIG, LIMIT, WHAT))
+            elapsed = time.monotonic() - send_started[0]
+        finally:
+            done.set()
+    assert received  # the server already holds a part of the request
+    assert elapsed < STEP_BUDGET * 0.5
+    assert result == ("timeout", None, f"{WHAT} failed: no complete answer in time.")
+
+
+def test_a_timeout_between_sending_headers_and_body_is_reported_as_timeout(
+    serve: Serve, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = _Clock(monkeypatch)
+    original_send = provider_transport._TimedConnection.send  # noqa: SLF001
+    calls = 0
+
+    def expire_after_headers(self: Any, data: Any) -> None:
+        nonlocal calls
+        calls += 1
+        original_send(self, data)
+        if calls == 1:
+            clock.leave(STEP_BUDGET, -0.1)
+
+    monkeypatch.setattr(provider_transport._TimedConnection, "send", expire_after_headers)  # noqa: SLF001
+    server = serve(reply(b"{}"))
+    client = ProviderTransport(server.base_uri, {}, ScanDeadline(30.0), timeout=STEP_BUDGET)
+    result = outcome(lambda: client.send_json("PUT", "/x", {"k": "v"}, LIMIT, WHAT))
+    assert calls == 2
+    assert result == ("timeout", None, f"{WHAT} failed: no complete answer in time.")
 
 
 # --- the credential stays inside the transport -----------------------------------------------------------------------
