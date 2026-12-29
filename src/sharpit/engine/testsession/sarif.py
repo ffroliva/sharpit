@@ -10,7 +10,7 @@ its target as a logical location.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import quote
@@ -18,10 +18,9 @@ from urllib.parse import quote
 from sharpit.engine.advisors.findings import assessed_in_part
 from sharpit.engine.masking import Masker
 from sharpit.engine.outgoing import outgoing
-from sharpit.engine.testsession.baseline import UNUSABLE as BASELINE_UNUSABLE_REASON
 from sharpit.engine.testsession.files import write_text
 from sharpit.engine.testsession.outcome import unchecked_advisors
-from sharpit.engine.testsession.report import json_text
+from sharpit.engine.testsession.report import gate_verdict, json_text
 from sharpit.engine.testsession.sarif_rules import LEVELS, rules_of
 
 SCHEMA_URI = "https://json.schemastore.org/sarif-2.1.0.json"
@@ -179,16 +178,15 @@ def _baseline(data: Mapping[str, Any]) -> tuple[dict[str, Any], list[dict[str, A
 
 def _runtime_gate(data: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The violations of the runtime gate as results, and a warning for each kind that was not assessed. Its texts are
-    fixed words, counts, and call sites, which name code. The name of a status can be masked: only PASS, which is
-    shorter than what is masked, and the count are read."""
+    fixed words, counts, and call sites, which name code."""
     results: list[dict[str, Any]] = []
     notes: list[dict[str, Any]] = []
     for gate in data.get("runtimeGate", ()):
-        kind = gate["kind"]
-        if gate["status"] != "PASS" and not gate["affected"]:
+        kind, verdict = gate["kind"], gate_verdict(gate)
+        if verdict == "NOT_ASSESSED":
             text = f"The runtime gate on {kind} was not assessed ({gate['reason']}); it did not pass."
             notes.append(_note(RUNTIME_GATE_NOT_ASSESSED, text, "warning"))
-        elif gate["affected"]:
+        elif verdict == "VIOLATION":
             text = (
                 f"{kind}: recorded request input reached a sink unchanged in the assessed run (affected: "
                 f"{gate['affected']}); the runtime gate fails on it. This observation is not proof of an exploitable "
@@ -230,10 +228,12 @@ def _coverage(data: Mapping[str, Any], masker: Masker) -> tuple[dict[str, Any], 
     return properties, notes
 
 
-def to_sarif(data: Mapping[str, Any], masker: Masker) -> dict[str, Any]:
+def to_sarif(data: Mapping[str, Any], masker: Masker, unusable_baselines: Sequence[str] = ()) -> dict[str, Any]:
     """One run: ``tool.driver`` names sharpit and each rule once; one result per finding, in report order.
 
     The run's properties and its one invocation carry what the run did not check; they add no result.
+    ``unusable_baselines`` are the reasons why a baseline could not be read. The caller names them, because a declared
+    secret can hold the words of such a reason, and ``data`` is masked.
     """
     findings: list[Mapping[str, Any]] = data["findings"]
     gated, gate_notes = _runtime_gate(data)
@@ -249,8 +249,7 @@ def to_sarif(data: Mapping[str, Any], masker: Masker) -> dict[str, Any]:
     properties, notes = _coverage(data, masker)
     unusable = [
         _note(BASELINE_UNUSABLE, f"{_text(masker, reason)}; no finding was compared with it.", "error")
-        for reason in data.get("unknownReasons", ())
-        if reason.startswith(BASELINE_UNUSABLE_REASON)
+        for reason in dict.fromkeys(unusable_baselines)
     ]
     if "runtimeGate" in data:
         properties["runtimeGate"] = data["runtimeGate"]
@@ -272,6 +271,6 @@ def to_sarif(data: Mapping[str, Any], masker: Masker) -> dict[str, Any]:
     return {"$schema": SCHEMA_URI, "version": "2.1.0", "runs": [run]}
 
 
-def write_sarif(path: Path, data: Mapping[str, Any], masker: Masker) -> None:
+def write_sarif(path: Path, data: Mapping[str, Any], masker: Masker, unusable_baselines: Sequence[str] = ()) -> None:
     """One whole file, never through a symbolic link (the xdist controller alone calls it, from ``write_report``)."""
-    write_text(path, json_text(outgoing(to_sarif(data, masker), masker)))
+    write_text(path, json_text(outgoing(to_sarif(data, masker, unusable_baselines), masker)))

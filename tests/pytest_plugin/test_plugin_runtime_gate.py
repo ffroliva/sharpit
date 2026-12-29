@@ -291,6 +291,35 @@ def test_bound(tmp_path):
     assert "Zebulon77" not in run.everything
 
 
+def test_a_declared_secret_in_a_call_site_reaches_no_output(pytester: pytest.Pytester) -> None:
+    """The secret is the name of the function that runs the statement, which a worker reads, and of a file, which the
+    controller reads. The other one holds the words that tell a baseline that cannot be read."""
+    secret = "_".join(("acme", "ledger", "key"))
+    run = session(
+        pytester,
+        """
+def test_injected(tmp_path):
+    drive(build(tmp_path), f"/injected/{VALUE}")
+
+def test_bound(tmp_path):
+    drive(build(tmp_path), f"/bound/{VALUE}")
+""",
+        "-n2",
+        f"--sharpit-baseline={secret}.json",
+        *GATE[1:],
+        ini=f"sharpit_canaries =\n    name={secret}\n    words=zz-unusable-zz\n",
+        app=APP.replace("rows", secret),
+    )
+
+    assert run.code == 1
+    assert (run.gate["status"], run.gate["affected"], run.gate["callSites"]) == ("VIOLATION", 1, [])
+    assert (pytester.path / "sent.txt").read_text(encoding="utf-8").count('"runtimeGate"') == 2
+    assert secret not in run.everything
+    assert run.invocation["executionSuccessful"] is False
+    (note,) = run.notes(sarif.BASELINE_UNUSABLE)
+    assert note["level"] == "error"
+
+
 NO_REQUEST = "def test_nothing():\n    pass\n"
 
 

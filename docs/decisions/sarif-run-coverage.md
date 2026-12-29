@@ -31,8 +31,9 @@ A SARIF log carries what the run did not check, without adding a result or chang
   `runtimeGate`, with the whole text of a pass.
 - `runs[0].invocations`: one invocation with `executionSuccessful` and a `toolExecutionNotifications` list.
   `executionSuccessful` is `false` when the run could not do what it was told to: a kind of the runtime gate was not
-  assessed, or the baseline could not be read. It is `true` otherwise. The notifications are of level `note`, except the
-  last two:
+  assessed, or the baseline could not be read. It is `true` otherwise. Both are decided from what masking leaves alone,
+  so a declared secret that holds the words of a reason or a status does not change them. The notifications are of level
+  `note`, except the last two:
   - `SHARPIT-ADVISOR-NOT-CHECKED` for each advisor not checked whose report entry is `UNKNOWN` or `SKIPPED`;
   - `SHARPIT-ADVISOR-PARTIAL` for each advisor assessed in part;
   - `SHARPIT-RUNTIME-COVERAGE`, once, when the report has a `runtimeCoverage` and one of its counts is above zero or
