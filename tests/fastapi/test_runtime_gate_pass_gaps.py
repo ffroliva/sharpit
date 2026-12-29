@@ -1,8 +1,10 @@
 """Ways past the runtime gate: each is a reason in the ledger of the session, a violation, or a limit that is stated.
 
 Every test runs twice: ``gap`` has the special condition, ``control`` is the same application without it. What needs a
-first import or real audit events runs in an interpreter of its own (this file as a script), with nothing replaced; the
-others use the planted application of ``test_runtime_gate_planted.py``. An ordinary application passes the same way.
+first import or real audit events runs in another interpreter (this file as a script), with nothing replaced; the others
+use the planted application of ``test_runtime_gate_planted.py``. An ordinary application passes the same way. One
+interpreter runs most of those applications one after the other, each in a folder of its own and uninstalled before the
+next; the ledger of each is compared whole, so what one leaves behind is a gap in the next.
 """
 # ruff: noqa: E402, F811
 
@@ -73,7 +75,7 @@ class AsgiClient:
 
 
 class Child:
-    """One application in a fresh interpreter: ``/owners`` binds its value, ``/raw`` is the scenario's."""
+    """One application in another interpreter: ``/owners`` binds its value, ``/raw`` is the scenario's."""
 
     def __init__(self, folder: Path, scenario: str, gap: bool) -> None:
         self.folder, self.scenario, self.gap = folder, scenario, gap
@@ -111,6 +113,7 @@ class Child:
             import sqlalchemy  # noqa: F401
         if early and not self.gap:
             __import__(early)
+        prefix = sys.prefix
         self._prepare()
 
         from fastapi import FastAPI
@@ -118,7 +121,7 @@ class Child:
         from sharpit.engine.testsession.runtime_gate import SINK_KIND, evaluate
 
         app = FastAPI()
-        install(
+        handle = install(
             app,
             enabled="ON",
             show_banner=False,
@@ -151,6 +154,9 @@ class Child:
                 for path, value in session:
                     told[path] = await client.send("GET", path, {"name" if path == "/owners" else "q": value})
                 answers = await self.answers(client, SINK_KIND)
+        handle.uninstall_capture()
+        self.connect().dispose()
+        sys.prefix = prefix
         assert told["/owners"] == [[7]]
         result = evaluate([SINK_KIND], *answers)[0]
         return {
@@ -321,8 +327,19 @@ def _gaps(side_effects: Any) -> dict[str, int]:
     return {reason: count for reason, count in (side_effects["requestValueGaps"] or {}).items() if count}
 
 
+def _run(folder: Path, runs: list[str]) -> dict[str, Any]:
+    """What each of ``runs``, a scenario and its variant, told; one after the other in this process."""
+    out: dict[str, Any] = {}
+    for run in runs:
+        scenario, variant = run.split()
+        own = folder / f"{scenario}-{variant}"
+        own.mkdir()
+        out[run] = asyncio.run(Child(own, scenario, variant == "gap").run())
+    return out
+
+
 if __name__ == "__main__":
-    print(json.dumps(asyncio.run(Child(Path(sys.argv[1]), sys.argv[2], sys.argv[3] == "gap").run())))
+    print(json.dumps(_run(Path(sys.argv[1]), sys.argv[2:])))
     sys.exit()
 
 import dataclasses
@@ -343,11 +360,33 @@ gap_and_control = pytest.mark.parametrize("gap", [True, False], ids=["gap", "con
 BOTH = [[7], [12]]
 
 
-def _fresh(tmp_path: Path, scenario: str, gap: bool) -> dict[str, Any]:
-    command = [sys.executable, __file__, str(tmp_path), scenario, "gap" if gap else "control"]
-    done = subprocess.run(command, capture_output=True, text=True, timeout=50, check=False)
-    assert done.returncode == 0, done.stderr[-3000:]
-    return json.loads(done.stdout.splitlines()[-1])
+LAZY = ("lazy-sqlalchemy", "lazy-jinja2", "lazy-httpx")
+IN_ONE_PROCESS = (
+    *(f"{scenario} gap" for scenario in LAZY),  # first: a library is imported for the first time only once
+    *(f"{scenario} control" for scenario in (*LAZY, "hook-refused")),
+    *(
+        f"{scenario} {variant}"
+        for scenario in ("untraced-factory", "raw-connection", "late-argument", "own-prefix", "listing", "rmtree")
+        for variant in ("gap", "control")
+    ),
+)
+
+
+@pytest.fixture(scope="module")
+def child(tmp_path_factory: pytest.TempPathFactory) -> Callable[..., dict[str, Any]]:
+    told: dict[str, Any] = {}
+
+    def ask(scenario: str, gap: bool) -> dict[str, Any]:
+        run = f"{scenario} {'gap' if gap else 'control'}"
+        if run not in told:  # alone: the hook that no call removes, and the ordinary application, which imports first
+            runs = IN_ONE_PROCESS if run in IN_ONE_PROCESS else (run,)
+            command = [sys.executable, __file__, str(tmp_path_factory.mktemp("child")), *runs]
+            done = subprocess.run(command, capture_output=True, text=True, timeout=100, check=False)
+            assert done.returncode == 0, done.stderr[-3000:]
+            told.update(json.loads(done.stdout.splitlines()[-1]))
+        return told[run]
+
+    return ask
 
 
 def _in_ledger(status: str, reason: str, gaps: dict[str, int], *expected: str) -> None:
@@ -369,8 +408,8 @@ def _stated(side_effects_limitations: Any, *words: str) -> None:
 # --- an ordinary application passes -----------------------------------------------------------------------------------
 
 
-def test_an_ordinary_application_passes_through_the_real_sensors(tmp_path: Path) -> None:
-    out = _fresh(tmp_path, "ordinary", gap=False)
+def test_an_ordinary_application_passes_through_the_real_sensors(child: Callable[..., dict[str, Any]]) -> None:
+    out = child("ordinary", gap=False)
     assert out["told"] == {"/owners": [[7]], "/raw": ["Hello Franklin", "/stock", True], "/shop/owners/Black": [[12]]}
     assert out["gaps"] == {}
     assert (out["status"], out["reason"]) == ("PASS", "-"), out["details"]
@@ -394,10 +433,15 @@ def test_an_ordinary_application_passes_through_the_real_sensors(tmp_path: Path)
     ],
 )
 def test_a_value_that_was_not_compared_is_in_the_ledger(
-    tmp_path: Path, scenario: str, reached: Any, gap_reason: str | None, control_reason: str | None, gap: bool
+    child: Callable[..., dict[str, Any]],
+    scenario: str,
+    reached: Any,
+    gap_reason: str | None,
+    control_reason: str | None,
+    gap: bool,
 ) -> None:
     """Without a reason the value was compared: a violation, or a template that waits for a second value."""
-    out = _fresh(tmp_path, scenario, gap)
+    out = child(scenario, gap)
     assert out["raw"] == reached  # the value did reach the sink
     if scenario.startswith("lazy"):
         assert out["loaded"] is not gap
@@ -573,9 +617,9 @@ def test_a_url_that_is_cut_is_in_the_ledger(planted: Callable[..., Planted], cli
     [("listing", ["app.conf"], "listing a directory"), ("rmtree", False, "removing a tree")],
 )
 def test_a_directory_that_is_listed_or_removed_is_a_stated_limit(
-    tmp_path: Path, scenario: str, reached: Any, word: str, gap: bool
+    child: Callable[..., dict[str, Any]], scenario: str, reached: Any, word: str, gap: bool
 ) -> None:
-    out = _fresh(tmp_path, scenario, gap)
+    out = child(scenario, gap)
     assert out["raw"] == reached
     # on POSIX rmtree opens the directory first, and the path of an open is compared
     opened = scenario == "rmtree" and shutil.rmtree.avoids_symlink_attacks
