@@ -77,7 +77,8 @@ lists it in `baseline.inconclusiveFindings` with the first reason that applies:
 2. `the run's evidence is incomplete`: the run has an unknown reason or a failed session hook; or, for a max-queries,
    N+1 or unbounded-read entry, the `sqlite3` source lists evidence of untraced SQL in this run (`connections opened
    before capture started are not traced`, `connections opened before capture started could not be counted`, or
-   `a connection factory or cursor class that does not subclass sqlite3.Connection / sqlite3.Cursor is not traced`);
+   `a connection factory or cursor class that does not subclass sqlite3.Connection / sqlite3.Cursor, or that runs code
+   of its own when it is subclassed, is not traced`);
    or, for an unbounded-read entry, the unbounded-read source lists a limitation; or, for a `sharpit.secret-output`
    entry, its declared label was not present in `sharpit_canaries` for this run (other declared labels stay
    unaffected).

@@ -489,6 +489,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
   for the JVM. The rules ARCH-CODE-006, ARCH-CODE-007, SEC-CONFIG-001 and SEC-CONFIG-009 have new names and keep their
   ids. The category of ARCH-SPRING-015 (immutable settings classes) is "Coding practices" instead of "Spring
   stereotypes". The request timeline shows a savepoint or a separate transaction in words.
+- An application's own `sqlite3` connection or cursor class works with SQL Trace as without it. Since 0.3.0 its `execute`,
+  `executemany` and `executescript` were skipped on a connection, so one that refused a `DELETE` let it run, and a method
+  that took fewer parameters than the one of `sqlite3` raised `TypeError`. Statements that the class sends through
+  `super()` are now recorded, as they are sent. A class that runs code when it is subclassed is not traced, and SQL Trace
+  says so; it also says when an object such as a `functools.partial` kept `sqlite3.connect` from before sharpit.
 
 ## [0.12.0] - 2026-12-14
 

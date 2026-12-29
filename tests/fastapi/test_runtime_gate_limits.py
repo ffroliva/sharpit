@@ -285,13 +285,37 @@ def test_limit_other_arguments(planted: Callable[..., Planted], event: str, args
     _passes(result, "other-arguments")
 
 
-@pytest.mark.parametrize("connect", [sqlite3.dbapi2.connect, sqlite3.Connection], ids=["dbapi2", "Connection"])
-def test_limit_sqlite3_connections(planted: Callable[..., Planted], connect: Callable[..., Any]) -> None:
+class _OwnCursor(sqlite3.Connection):
+    def cursor(self) -> Any:  # type: ignore[override]
+        return sqlite3.Cursor(self)
+
+
+# functions: a list that holds ``connect`` itself is a gap for the session this file runs as a script
+UNRECORDED: dict[str, Callable[[Any, str], Any]] = {
+    "dbapi2": lambda file, sql: sqlite3.dbapi2.connect(file).execute(sql),
+    "Connection": lambda file, sql: sqlite3.Connection(file).execute(sql),
+    "Cursor": lambda file, sql: sqlite3.Cursor(sqlite3.connect(file)).execute(sql),
+    "Cursor in cursor()": lambda file, sql: sqlite3.connect(file, factory=_OwnCursor).cursor().execute(sql),
+    "Connection.execute": lambda file, sql: sqlite3.Connection.execute(sqlite3.connect(file), sql),
+    "Connection.cursor": lambda file, sql: sqlite3.Connection.cursor(sqlite3.connect(file)).execute(sql),
+    "Cursor.execute": lambda file, sql: sqlite3.Cursor.execute(sqlite3.connect(file).cursor(), sql),
+}
+
+
+@pytest.mark.parametrize("name", list(UNRECORDED))
+def test_limit_sqlite3_connections(planted: Callable[..., Planted], name: str) -> None:
     clinic = planted()
-    _raw(clinic, lambda q: _rows(connect(clinic.file), QUERY.format(q)))
+
+    def raw(q: str) -> Any:
+        cursor = UNRECORDED[name](clinic.file, QUERY.format(q))
+        with contextlib.closing(cursor.connection):
+            return [list(row) for row in cursor.fetchall()]
+
+    _raw(clinic, raw)
     told, result = _told(clinic, _get(INJECTED))
     assert told == BOTH
     _passes(result, "sqlite3-connections")
+    assert any("sqlite3.Connection.execute(connection, sql)" in line for line in result.details)
 
 
 def test_limit_drivers_inside_sqlalchemy(planted: Callable[..., Planted]) -> None:

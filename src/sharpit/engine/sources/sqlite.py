@@ -5,19 +5,22 @@ stays on its own source and is never counted twice. The tracing runs in the call
 ``perf_counter_ns`` pair and one ``SqlEvent`` to each statement; ``set_trace_callback`` is never used (it expands the
 bound values, which the masker cannot see).
 
+A connection or cursor class of the application keeps its methods: the traced class stands behind it and before the
+stdlib's (``_traced``). So its methods run as written, and what they send through ``super()`` is recorded once, as sent.
+
 Limitation: a connection that app code opens from inside a SQLAlchemy pool or engine callback is left untraced here;
 the SQLAlchemy source owns it.
 """
 
 from __future__ import annotations
 
-import contextlib
 import gc
 import logging
 import sys
 import threading
 import time
 import types
+from abc import ABCMeta
 from collections.abc import Callable, Container, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
@@ -56,10 +59,12 @@ class SQLiteDialectSource:
 
 UNTRACED_CALLERS = ("coverage", "_pytest", "aiosqlite")
 UNAVAILABLE = "sqlite3 is not available in this Python build"
+EARLY_HOLDER = "an object that keeps sqlite3.connect"  # which one is not said: its name is of the application
 EARLY_CONNECTIONS = "connections opened before capture started are not traced"
 COUNT_FAILED = "connections opened before capture started could not be counted"
 FACTORY_PASSED_THROUGH = (
-    "a connection factory or cursor class that does not subclass sqlite3.Connection / sqlite3.Cursor is not traced"
+    "a connection factory or cursor class that does not subclass sqlite3.Connection / sqlite3.Cursor, or that runs code"
+    " of its own when it is subclassed, is not traced"
 )
 _OWNERS_NOT_EARLY = (*UNTRACED_CALLERS, "sqlalchemy")  # their connections are untraced by design or traced elsewhere
 _POOL_MODULES = ("sqlalchemy.pool", "sqlalchemy.engine")  # a connection they open is SQLAlchemy's source
@@ -80,33 +85,24 @@ _scanned_references: tuple[int, ...] = ()  # what ``_references`` answered then
 _left_out = False  # whether that scan found a connection it did not count: no exact holder uses it again then
 _used_again = False  # whether the count in force is of such a scan, made for an earlier attach
 _out_of_sight = False  # whether a gc.freeze() hid from that scan what was opened before it
+_WALK = object()  # among the arguments of a walk, so that it does not take the tuple they come in for a find
+_kept = False  # whether that scan found the function from before the patch in an object that is no module
 _passed_through = False
 # shortcut: one derived class per caller factory class, unbounded; factories are few per process
-_derived: dict[tuple[type, type], type] = {}
-
-
-def _connection_id(connection: sqlite3.Connection) -> str:
-    """``hex(id(connection))``, built once per traced connection and kept on it."""
-    try:
-        return connection.__dict__["_sharpit_id"]
-    except (KeyError, AttributeError):
-        pass
-    cid = hex(id(connection))
-    with contextlib.suppress(AttributeError):  # a caller's factory with __slots__: computed per statement
-        connection.__dict__["_sharpit_id"] = cid
-    return cid
+_derived: dict[type, type | None] = {}
 
 
 def _event(
-    cursor: sqlite3.Cursor,
+    cursor: TracedCursor,
     sql: str,
     parameters: object,
     many: bool,
     batch: int | None,
     started: int,
-    rowcount: int,
     error: BaseException | None,
 ) -> None:
+    duration = time.perf_counter_ns() - started
+    stdlib = super(TracedCursor, cursor)  # a class of the application may define ``connection`` or ``rowcount``
     dispatch.emit(
         dispatch.SqlEvent(
             "sqlite3",
@@ -115,99 +111,118 @@ def _event(
             many,
             batch,
             started,
-            time.perf_counter_ns() - started,
-            rowcount,
+            duration,
+            stdlib.rowcount if error is None else -1,
             error,
-            _connection_id(cursor.connection),
+            hex(id(stdlib.connection)),
             None,
             Dialect.SQLITE,
         )  # fmt: skip
     )
 
 
-def _cursor(obj: object) -> sqlite3.Cursor:
-    """``obj`` seen as the stdlib cursor it is mixed into (``super()`` and ``self`` of the mixin)."""
-    return cast("sqlite3.Cursor", obj)
+class TracedCursor(sqlite3.Cursor):
+    """The three statement methods of a cursor. No ``__dict__``, as the stdlib's: a class of the application decides."""
 
-
-class _TracedCursorMixin:
-    """The three statement methods of a cursor; ``super()`` is the stdlib (or the caller's) cursor class."""
+    __slots__ = ()
 
     def execute(self, sql: str, parameters: Any = (), /) -> Any:
         started = time.perf_counter_ns()
         try:
-            result = _cursor(super()).execute(sql, parameters)
+            result = super().execute(sql, parameters)
         except BaseException as exc:
-            _event(_cursor(self), sql, parameters, False, None, started, -1, exc)
+            _event(self, sql, parameters, False, None, started, exc)
             raise
-        _event(_cursor(self), sql, parameters, False, None, started, result.rowcount, None)
+        _event(self, sql, parameters, False, None, started, None)
         return result
 
     def executemany(self, sql: str, parameters: Any, /) -> Any:
         # a one-shot generator is consumed by the query: no size, and nothing worth passing to the masker
         sized = cast("Sequence[object] | None", parameters if isinstance(parameters, Sequence) else None)
         batch = len(sized) if sized is not None else None
-        shown: object = sized
         started = time.perf_counter_ns()
         try:
-            result = _cursor(super()).executemany(sql, cast("Any", parameters))
+            result = super().executemany(sql, cast("Any", parameters))
         except BaseException as exc:
-            _event(_cursor(self), sql, shown, True, batch, started, -1, exc)
+            _event(self, sql, sized, True, batch, started, exc)
             raise
-        _event(_cursor(self), sql, shown, True, batch, started, result.rowcount, None)
+        _event(self, sql, sized, True, batch, started, None)
         return result
 
     def executescript(self, sql_script: str, /) -> Any:
         started = time.perf_counter_ns()
         try:
-            result = _cursor(super()).executescript(sql_script)
+            result = super().executescript(sql_script)
         except BaseException as exc:
-            _event(_cursor(self), sql_script, None, False, None, started, -1, exc)
+            _event(self, sql_script, None, False, None, started, exc)
             raise
-        _event(_cursor(self), sql_script, None, False, None, started, result.rowcount, None)
+        _event(self, sql_script, None, False, None, started, None)
         return result
 
 
-class TracedCursor(_TracedCursorMixin, sqlite3.Cursor):
-    pass
+class TracedConnection(sqlite3.Connection):
+    """Its statement methods make a traced cursor themselves, as the stdlib's make a plain one: neither calls the
+    ``cursor`` of a class of the application."""
 
+    __slots__ = ()
 
-def _traced(base: type, mixin: type) -> type:
-    """``base`` with ``mixin`` in front, one class per ``base`` (a caller's own subclass keeps its behaviour)."""
-    key = (base, mixin)
-    found = _derived.get(key)
-    if found is None:
-        found = _derived[key] = type("Traced" + base.__name__, (mixin, base), {})
-    return found
-
-
-class _TracedConnectionMixin:
-    """Connection-level statements run through ``self.cursor()``: the stdlib ones do not call a Python override."""
-
-    def cursor(self, factory: Any = None) -> Any:
+    def cursor(self, factory: Any = TracedCursor) -> Any:
         # a limitation flag, set once
         global _passed_through  # noqa: PLW0603
-        if factory is None or factory is sqlite3.Cursor:
-            cls: Any = TracedCursor
-        elif isinstance(factory, type) and issubclass(factory, sqlite3.Cursor):
-            cls = factory if issubclass(factory, _TracedCursorMixin) else _traced(factory, _TracedCursorMixin)
-        else:
+        if factory is not TracedCursor:
+            factory = _traced(factory, TracedCursor) or factory
+        made = cast("object", super().cursor(factory))
+        if not isinstance(made, TracedCursor):
             _passed_through = True
-            return cast("sqlite3.Connection", super()).cursor(cast("Any", factory))
-        return cast("sqlite3.Connection", super()).cursor(cls)
+        return made
 
     def execute(self, sql: str, parameters: Any = (), /) -> Any:
-        return self.cursor().execute(sql, parameters)
+        return super().cursor(TracedCursor).execute(sql, parameters)
 
     def executemany(self, sql: str, parameters: Any, /) -> Any:
-        return self.cursor().executemany(sql, parameters)
+        return super().cursor(TracedCursor).executemany(sql, parameters)
 
     def executescript(self, sql_script: str, /) -> Any:
-        return self.cursor().executescript(sql_script)
+        return super().cursor(TracedCursor).executescript(sql_script)
 
 
-class TracedConnection(_TracedConnectionMixin, sqlite3.Connection):
-    pass
+def _traced(factory: Any, traced: type) -> type | None:
+    """A class that is ``factory`` in front of ``traced``, one for each; None when ``factory`` cannot be traced.
+
+    The methods of ``factory`` come first, and their ``super()`` reaches ``traced`` just before the stdlib's class.
+    """
+    stdlib = traced.__base__
+    if not isinstance(factory, type) or stdlib is None or not issubclass(factory, stdlib):
+        return None
+    if factory is stdlib:
+        return traced
+    if issubclass(factory, traced):
+        return factory
+    if factory not in _derived:
+        _derived[factory] = _derive(factory, traced)
+    return _derived[factory]
+
+
+def _derive(factory: type, traced: type) -> type | None:
+    try:
+        if _notices_a_subclass(factory):
+            return None
+        # its own names, as errors and logs show them
+        named = {name: getattr(factory, name) for name in ("__module__", "__qualname__", "__doc__")}
+        return type(factory.__name__, (factory, traced), {**named, "__slots__": ()})
+    except Exception:  # noqa: BLE001 - never raised into the ``connect`` of the application
+        return None
+
+
+def _notices_a_subclass(factory: type) -> bool:
+    """Whether a subclass runs code of the application, as a registry of its classes: none is made then."""
+    meta = type(factory)
+    return (
+        meta.__new__ not in (type.__new__, ABCMeta.__new__)
+        or meta.__init__ != type.__init__
+        or meta.mro != type.mro
+        or any("__init_subclass__" in vars(kind) for kind in factory.__mro__[:-1] if kind.__module__ != "typing")
+    )
 
 
 def _caller_untraced(depth: int) -> bool:
@@ -228,29 +243,33 @@ def _caller_untraced(depth: int) -> bool:
     return False
 
 
-def _make_connect(real: Callable[..., sqlite3.Connection]) -> Callable[..., sqlite3.Connection]:
+class _Real:
+    """What a tracing function calls. A type of its own: the scan tells it from what the application kept."""
+
+    __slots__ = ("connect",)
+
+    def __init__(self, connect: Callable[..., sqlite3.Connection]) -> None:
+        self.connect = connect
+
+
+def _make_connect(real: _Real) -> Callable[..., sqlite3.Connection]:
     def connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
         global _passed_through  # noqa: PLW0603
         if not _holders or _caller_untraced(2):
-            return real(*args, **kwargs)
+            return real.connect(*args, **kwargs)
         positional = (
             len(args) > 5
         )  # connect(database, timeout, detect_types, isolation_level, check_same_thread, factory)
-        factory = args[5] if positional else kwargs.get("factory")
-        if factory is None or factory is sqlite3.Connection:
-            chosen: type = TracedConnection
-        elif isinstance(factory, type) and issubclass(factory, sqlite3.Connection):
-            chosen = (
-                factory if issubclass(factory, _TracedConnectionMixin) else _traced(factory, _TracedConnectionMixin)
-            )
-        else:
+        factory = args[5] if positional else kwargs.get("factory", sqlite3.Connection)
+        chosen = _traced(factory, TracedConnection)
+        if chosen is None:
             _passed_through = True
-            return real(*args, **kwargs)
+            return real.connect(*args, **kwargs)
         if positional:
             args = (*args[:5], chosen, *args[6:])
         else:
             kwargs["factory"] = chosen
-        return real(*args, **kwargs)
+        return real.connect(*args, **kwargs)
 
     return connect
 
@@ -272,12 +291,14 @@ def _is_closed(connection: Any) -> bool:
 
 def _count_preexisting() -> int:
     """Open connections that already exist, minus those owned by coverage, pytest, aiosqlite or SQLAlchemy."""
-    global _left_out, _out_of_sight  # noqa: PLW0603
-    connection, traced = sqlite3.Connection, _TracedConnectionMixin
+    global _left_out, _out_of_sight, _kept  # noqa: PLW0603
+    connection, traced = sqlite3.Connection, TracedConnection
     # A connection refers to its class: this walk in C finds what a loop over gc.get_objects() finds, in a third of the
     # time. Never isinstance: the __class__ of a proxy would run its own code
-    referrers = gc.get_referrers(*_untraced_classes())
+    referrers = gc.get_referrers(*_untraced_classes(), *_originals(), _WALK)
     found = [obj for obj in referrers if issubclass(type(obj), connection)]
+    if any(_keeps_connect(obj) for obj in referrers if not issubclass(type(obj), connection)):
+        _kept = True  # never False here, as below
     # No walk sees what existed at a gc.freeze(). This tuple is as old as the class, so it is missing whenever a
     # connection can be; gc.get_freeze_count() is not 0 in every process of Python 3.12
     ancestors = connection.__mro__
@@ -291,6 +312,36 @@ def _count_preexisting() -> int:
     if early < len(untraced):
         _left_out = True  # never False here: a scan that ends late must not speak for the next one
     return early
+
+
+def _originals() -> tuple[object, object]:
+    """``connect`` without the tracing: that of SQLAlchemy, and the one in ``sqlite3``, which a library may replace."""
+    return dbapi2.connect, sqlite3.connect if _real is None else _real
+
+
+def _keeps_connect(obj: object) -> bool:
+    """Whether ``obj`` holds a ``connect`` without the tracing for the application, as a ``functools.partial`` or a
+    class does. What a module holds is left to ``early_aliases``, which names it.
+
+    shortcut: one that only a variable of a running function holds is not found; no walk of the memory sees it.
+    """
+    originals = _originals()
+    held = gc.get_referents(obj)
+    if not any(one is original for one in held for original in originals):
+        return False
+    if type(obj) is _Real or any(one is _WALK for one in held):
+        return False
+    if type(obj) is dict:
+        namespace = cast("dict[object, object]", obj)
+        name = namespace.get("__name__")
+        if isinstance(name, str) and _namespace(sys.modules.get(name)) is namespace:
+            return False
+    # a library that replaced ``connect`` before keeps the one it calls: what that opens came through the tracing
+    return not any(obj is part for real in originals for part in _parts(real))
+
+
+def _parts(function: object) -> tuple[object, ...]:
+    return function, getattr(function, "__dict__", None), *(getattr(function, "__closure__", None) or ())
 
 
 def _owned_elsewhere(conns: list[object]) -> set[int]:
@@ -323,7 +374,7 @@ def _untraced_classes() -> list[type[object]]:
     """``sqlite3.Connection`` and every subclass of it at any depth, a caller's factory class, but the source's own."""
     kinds: list[type[object]] = [sqlite3.Connection]
     for kind in kinds:  # grows as it is read
-        kinds += [sub for sub in type.__subclasses__(kind) if not issubclass(sub, _TracedConnectionMixin)]
+        kinds += [sub for sub in type.__subclasses__(kind) if not issubclass(sub, TracedConnection)]
     return kinds
 
 
@@ -347,7 +398,7 @@ def _scan() -> tuple[int, bool, list[str]]:
     try:
         aliases = early_aliases()
     except Exception:  # noqa: BLE001
-        aliases = []
+        aliases, failed = [], True
     return count, failed, aliases
 
 
@@ -360,7 +411,7 @@ def attach(holder: str = "api", *, exact: bool = True) -> bool:
     walk the whole memory each time.
     """
     global _real, _patched, _preexisting, _count_failed, _early
-    global _scanned_at, _scanned_references, _left_out, _used_again, _out_of_sight
+    global _scanned_at, _scanned_references, _left_out, _used_again, _out_of_sight, _kept
     if not AVAILABLE:
         return False
     with _lock:
@@ -368,7 +419,7 @@ def attach(holder: str = "api", *, exact: bool = True) -> bool:
         patching = _real is None
         if patching:
             real = sqlite3.connect
-            made = _make_connect(real)
+            made = _make_connect(_Real(real))
             sqlite3.connect = made  # type: ignore[assignment]
             _real, _patched = real, made  # state only once the patch is in
         elif not (exact and _used_again):
@@ -381,7 +432,7 @@ def attach(holder: str = "api", *, exact: bool = True) -> bool:
             _used_again = _left_out
             return True
         _preexisting, _count_failed, _early = 0, True, []  # not known until the scan ends
-        _scanned_at, _left_out, _used_again, _out_of_sight = None, False, False, False
+        _scanned_at, _left_out, _used_again, _out_of_sight, _kept = None, False, False, False, False
     scanned = _scan()  # the heap walk runs outside the lock
     with _lock:
         if _patched is patched:  # else this holder already left, and another attach may be scanning
@@ -440,19 +491,28 @@ def preexisting_connections() -> int:
     return _preexisting
 
 
+def early_holders() -> list[str]:
+    """``EARLY_HOLDER`` when the last scan found an object, not a module, that keeps ``connect`` from before."""
+    return [EARLY_HOLDER] if _kept else []
+
+
+def _namespace(module: object) -> dict[str, object] | None:
+    """The names of an entry of ``sys.modules``, never through its class: that of a lazy module would load it."""
+    try:
+        return object.__getattribute__(module, "__dict__")
+    except AttributeError:  # an entry without one, as None
+        return None
+
+
 def early_aliases() -> list[str]:
     """``"<module>.<name>"`` for module globals bound to the original ``sqlite3.connect`` or ``dbapi2.connect``."""
-    original: object = dbapi2.connect
-    real: object = original if _real is None else _real  # every global of every module is read: no call for each
+    original, real = _originals()  # every global of every module is read: no call for each
     found: list[str] = []
     for name, module in tuple(sys.modules.items()):  # a snapshot: imports on other threads
         if name in _SKIPPED_MODULES or name == __name__ or name.startswith("sqlalchemy.") or name == "sqlalchemy":
             continue
-        try:
-            namespace = tuple(vars(module).items())
-            found += [f"{name}.{attr}" for attr, value in namespace if value is real or value is original]
-        except TypeError:  # an entry without a __dict__
-            continue
+        namespace = tuple((_namespace(module) or {}).items())
+        found += [f"{name}.{attr}" for attr, value in namespace if value is real or value is original]
     return found
 
 
@@ -460,7 +520,7 @@ def limitations() -> list[str]:
     if not AVAILABLE:
         return [UNAVAILABLE]
     lines: list[str] = []
-    if _real is not None and (_preexisting > 0 or _early):
+    if _real is not None and (_preexisting > 0 or _early or _kept):
         lines.append(EARLY_CONNECTIONS)
     if _real is not None and _count_failed:
         lines.append(COUNT_FAILED)

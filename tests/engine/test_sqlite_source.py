@@ -831,11 +831,11 @@ def test_the_count_takes_every_untraced_class_and_no_traced_one():
     class Both(First, Second):
         pass
 
-    class Traced(sqlite._TracedConnectionMixin, First):
-        pass
+    traced = sqlite._traced(First, sqlite.TracedConnection)
+    assert traced is not None
 
     before = sqlite._count_preexisting()
-    kinds = (sqlite3.Connection, First, Second, Both, sqlite.TracedConnection, Traced)
+    kinds = (sqlite3.Connection, First, Second, Both, sqlite.TracedConnection, traced)
     conns = [sqlite3.dbapi2.connect(":memory:", factory=kind) for kind in kinds]
     try:
         assert sqlite._count_preexisting() - before == 4

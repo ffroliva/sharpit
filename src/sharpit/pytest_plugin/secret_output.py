@@ -105,7 +105,7 @@ def redactor(canaries: tuple[tuple[str, str], ...]) -> Redactor | None:
         *(f"{gates.ADVISOR}:{gate}:" for gate in gates.GATE_IDS),
         *(spec.id for spec in ADVISORS),
         *outcome.DRIVER_DIALECTS,
-        *(sqlite.EARLY_CONNECTIONS, sqlite.COUNT_FAILED, sqlite.FACTORY_PASSED_THROUGH),
+        *(sqlite.EARLY_CONNECTIONS, sqlite.EARLY_HOLDER, sqlite.COUNT_FAILED, sqlite.FACTORY_PASSED_THROUGH),
         *(gates.DECLARED_PREFIX, gates.TEST_DOUBLE_NOTE, sink.HOOK_FAILURE_WARNING),
     )
     return Redactor((value for _, value in canaries), "\n".join(own))

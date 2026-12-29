@@ -246,7 +246,7 @@ def _source_state(sink: TestSessionSink, sql_attached: bool) -> None:
     else:
         source.update(details)
     facts.preexisting = sqlite.preexisting_connections()
-    facts.aliases = sqlite.early_aliases()
+    facts.aliases = [*sqlite.early_aliases(), *sqlite.early_holders()]
 
 
 def _record_sqlalchemy_source(state: _State) -> None:
