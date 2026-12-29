@@ -5,19 +5,22 @@ stays on its own source and is never counted twice. The tracing runs in the call
 ``perf_counter_ns`` pair and one ``SqlEvent`` to each statement; ``set_trace_callback`` is never used (it expands the
 bound values, which the masker cannot see).
 
+A connection or cursor class of the application keeps its methods: the traced class stands behind it and before the
+stdlib's (``_traced``). So its methods run as written, and what they send through ``super()`` is recorded once, as sent.
+
 Limitation: a connection that app code opens from inside a SQLAlchemy pool or engine callback is left untraced here;
 the SQLAlchemy source owns it.
 """
 
 from __future__ import annotations
 
-import contextlib
 import gc
 import logging
 import sys
 import threading
 import time
 import types
+from abc import ABCMeta
 from collections.abc import Callable, Container, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
@@ -59,7 +62,8 @@ UNAVAILABLE = "sqlite3 is not available in this Python build"
 EARLY_CONNECTIONS = "connections opened before capture started are not traced"
 COUNT_FAILED = "connections opened before capture started could not be counted"
 FACTORY_PASSED_THROUGH = (
-    "a connection factory or cursor class that does not subclass sqlite3.Connection / sqlite3.Cursor is not traced"
+    "a connection factory or cursor class that does not subclass sqlite3.Connection / sqlite3.Cursor, or that runs code"
+    " of its own when it is subclassed, is not traced"
 )
 _OWNERS_NOT_EARLY = (*UNTRACED_CALLERS, "sqlalchemy")  # their connections are untraced by design or traced elsewhere
 _POOL_MODULES = ("sqlalchemy.pool", "sqlalchemy.engine")  # a connection they open is SQLAlchemy's source
@@ -82,31 +86,20 @@ _used_again = False  # whether the count in force is of such a scan, made for an
 _out_of_sight = False  # whether a gc.freeze() hid from that scan what was opened before it
 _passed_through = False
 # shortcut: one derived class per caller factory class, unbounded; factories are few per process
-_derived: dict[tuple[type, type], type] = {}
-
-
-def _connection_id(connection: sqlite3.Connection) -> str:
-    """``hex(id(connection))``, built once per traced connection and kept on it."""
-    try:
-        return connection.__dict__["_sharpit_id"]
-    except (KeyError, AttributeError):
-        pass
-    cid = hex(id(connection))
-    with contextlib.suppress(AttributeError):  # a caller's factory with __slots__: computed per statement
-        connection.__dict__["_sharpit_id"] = cid
-    return cid
+_derived: dict[type, type | None] = {}
 
 
 def _event(
-    cursor: sqlite3.Cursor,
+    cursor: TracedCursor,
     sql: str,
     parameters: object,
     many: bool,
     batch: int | None,
     started: int,
-    rowcount: int,
     error: BaseException | None,
 ) -> None:
+    duration = time.perf_counter_ns() - started
+    stdlib = super(TracedCursor, cursor)  # a class of the application may define ``connection`` or ``rowcount``
     dispatch.emit(
         dispatch.SqlEvent(
             "sqlite3",
@@ -115,99 +108,116 @@ def _event(
             many,
             batch,
             started,
-            time.perf_counter_ns() - started,
-            rowcount,
+            duration,
+            stdlib.rowcount if error is None else -1,
             error,
-            _connection_id(cursor.connection),
+            hex(id(stdlib.connection)),
             None,
             Dialect.SQLITE,
         )  # fmt: skip
     )
 
 
-def _cursor(obj: object) -> sqlite3.Cursor:
-    """``obj`` seen as the stdlib cursor it is mixed into (``super()`` and ``self`` of the mixin)."""
-    return cast("sqlite3.Cursor", obj)
+class TracedCursor(sqlite3.Cursor):
+    """The three statement methods of a cursor. No ``__dict__``, as the stdlib's: a class of the application decides."""
 
-
-class _TracedCursorMixin:
-    """The three statement methods of a cursor; ``super()`` is the stdlib (or the caller's) cursor class."""
+    __slots__ = ()
 
     def execute(self, sql: str, parameters: Any = (), /) -> Any:
         started = time.perf_counter_ns()
         try:
-            result = _cursor(super()).execute(sql, parameters)
+            result = super().execute(sql, parameters)
         except BaseException as exc:
-            _event(_cursor(self), sql, parameters, False, None, started, -1, exc)
+            _event(self, sql, parameters, False, None, started, exc)
             raise
-        _event(_cursor(self), sql, parameters, False, None, started, result.rowcount, None)
+        _event(self, sql, parameters, False, None, started, None)
         return result
 
     def executemany(self, sql: str, parameters: Any, /) -> Any:
         # a one-shot generator is consumed by the query: no size, and nothing worth passing to the masker
         sized = cast("Sequence[object] | None", parameters if isinstance(parameters, Sequence) else None)
         batch = len(sized) if sized is not None else None
-        shown: object = sized
         started = time.perf_counter_ns()
         try:
-            result = _cursor(super()).executemany(sql, cast("Any", parameters))
+            result = super().executemany(sql, cast("Any", parameters))
         except BaseException as exc:
-            _event(_cursor(self), sql, shown, True, batch, started, -1, exc)
+            _event(self, sql, sized, True, batch, started, exc)
             raise
-        _event(_cursor(self), sql, shown, True, batch, started, result.rowcount, None)
+        _event(self, sql, sized, True, batch, started, None)
         return result
 
     def executescript(self, sql_script: str, /) -> Any:
         started = time.perf_counter_ns()
         try:
-            result = _cursor(super()).executescript(sql_script)
+            result = super().executescript(sql_script)
         except BaseException as exc:
-            _event(_cursor(self), sql_script, None, False, None, started, -1, exc)
+            _event(self, sql_script, None, False, None, started, exc)
             raise
-        _event(_cursor(self), sql_script, None, False, None, started, result.rowcount, None)
+        _event(self, sql_script, None, False, None, started, None)
         return result
 
 
-class TracedCursor(_TracedCursorMixin, sqlite3.Cursor):
-    pass
+class TracedConnection(sqlite3.Connection):
+    """Its statement methods make a traced cursor themselves, as the stdlib's make a plain one: neither calls the
+    ``cursor`` of a class of the application."""
 
+    __slots__ = ()
 
-def _traced(base: type, mixin: type) -> type:
-    """``base`` with ``mixin`` in front, one class per ``base`` (a caller's own subclass keeps its behaviour)."""
-    key = (base, mixin)
-    found = _derived.get(key)
-    if found is None:
-        found = _derived[key] = type("Traced" + base.__name__, (mixin, base), {})
-    return found
-
-
-class _TracedConnectionMixin:
-    """Connection-level statements run through ``self.cursor()``: the stdlib ones do not call a Python override."""
-
-    def cursor(self, factory: Any = None) -> Any:
+    def cursor(self, factory: Any = TracedCursor) -> Any:
         # a limitation flag, set once
         global _passed_through  # noqa: PLW0603
-        if factory is None or factory is sqlite3.Cursor:
-            cls: Any = TracedCursor
-        elif isinstance(factory, type) and issubclass(factory, sqlite3.Cursor):
-            cls = factory if issubclass(factory, _TracedCursorMixin) else _traced(factory, _TracedCursorMixin)
-        else:
+        if factory is not TracedCursor:
+            factory = _traced(factory, TracedCursor) or factory
+        made = cast("object", super().cursor(factory))
+        if not isinstance(made, TracedCursor):
             _passed_through = True
-            return cast("sqlite3.Connection", super()).cursor(cast("Any", factory))
-        return cast("sqlite3.Connection", super()).cursor(cls)
+        return made
 
     def execute(self, sql: str, parameters: Any = (), /) -> Any:
-        return self.cursor().execute(sql, parameters)
+        return super().cursor(TracedCursor).execute(sql, parameters)
 
     def executemany(self, sql: str, parameters: Any, /) -> Any:
-        return self.cursor().executemany(sql, parameters)
+        return super().cursor(TracedCursor).executemany(sql, parameters)
 
     def executescript(self, sql_script: str, /) -> Any:
-        return self.cursor().executescript(sql_script)
+        return super().cursor(TracedCursor).executescript(sql_script)
 
 
-class TracedConnection(_TracedConnectionMixin, sqlite3.Connection):
-    pass
+def _traced(factory: Any, traced: type) -> type | None:
+    """A class that is ``factory`` in front of ``traced``, one for each; None when ``factory`` cannot be traced.
+
+    The methods of ``factory`` come first, and their ``super()`` reaches ``traced`` just before the stdlib's class.
+    """
+    stdlib = traced.__base__
+    if not isinstance(factory, type) or stdlib is None or not issubclass(factory, stdlib):
+        return None
+    if factory is stdlib:
+        return traced
+    if issubclass(factory, traced):
+        return factory
+    if factory not in _derived:
+        _derived[factory] = None if _notices_a_subclass(factory) else _derive(factory, traced)
+    return _derived[factory]
+
+
+def _derive(factory: type, traced: type) -> type | None:
+    try:
+        # its own names, as errors and logs show them
+        named = {name: getattr(factory, name) for name in ("__module__", "__qualname__", "__doc__")}
+        return type(factory.__name__, (factory, traced), {**named, "__slots__": ()})
+    except Exception:  # noqa: BLE001 - never raised into the ``connect`` of the application
+        return None
+
+
+def _notices_a_subclass(factory: type) -> bool:
+    """Whether a subclass runs code of the application, as a registry of its classes: none is made then."""
+    meta = type(factory)
+    return (
+        meta.__new__ not in (type.__new__, ABCMeta.__new__)
+        or meta.__init__ != type.__init__
+        or meta.mro != type.mro
+        or any("__init_subclass__" in vars(kind) for kind in factory.__mro__[:-1] if kind.__module__ != "typing")
+    )
 
 
 def _caller_untraced(depth: int) -> bool:
@@ -236,16 +246,12 @@ def _make_connect(real: Callable[..., sqlite3.Connection]) -> Callable[..., sqli
         positional = (
             len(args) > 5
         )  # connect(database, timeout, detect_types, isolation_level, check_same_thread, factory)
-        factory = args[5] if positional else kwargs.get("factory")
-        if factory is None or factory is sqlite3.Connection:
-            chosen: type = TracedConnection
-        elif isinstance(factory, type) and issubclass(factory, sqlite3.Connection):
-            chosen = (
-                factory if issubclass(factory, _TracedConnectionMixin) else _traced(factory, _TracedConnectionMixin)
-            )
-        else:
+        factory = args[5] if positional else kwargs.get("factory", sqlite3.Connection)
+        chosen = _traced(factory, TracedConnection)
+        if chosen is None:
+            made = real(*args, **kwargs)
             _passed_through = True
-            return real(*args, **kwargs)
+            return made
         if positional:
             args = (*args[:5], chosen, *args[6:])
         else:
@@ -273,7 +279,7 @@ def _is_closed(connection: Any) -> bool:
 def _count_preexisting() -> int:
     """Open connections that already exist, minus those owned by coverage, pytest, aiosqlite or SQLAlchemy."""
     global _left_out, _out_of_sight  # noqa: PLW0603
-    connection, traced = sqlite3.Connection, _TracedConnectionMixin
+    connection, traced = sqlite3.Connection, TracedConnection
     # A connection refers to its class: this walk in C finds what a loop over gc.get_objects() finds, in a third of the
     # time. Never isinstance: the __class__ of a proxy would run its own code
     referrers = gc.get_referrers(*_untraced_classes())
@@ -323,7 +329,7 @@ def _untraced_classes() -> list[type[object]]:
     """``sqlite3.Connection`` and every subclass of it at any depth, a caller's factory class, but the source's own."""
     kinds: list[type[object]] = [sqlite3.Connection]
     for kind in kinds:  # grows as it is read
-        kinds += [sub for sub in type.__subclasses__(kind) if not issubclass(sub, _TracedConnectionMixin)]
+        kinds += [sub for sub in type.__subclasses__(kind) if not issubclass(sub, TracedConnection)]
     return kinds
 
 

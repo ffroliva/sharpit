@@ -23,7 +23,7 @@ The reasons are checked in this order; the first that applies is the entry's rea
    and `sharpit.unbounded-read`, the rules fed by SQL capture, are incomplete when the `sqlite3` source lists evidence
    of untraced SQL in this run (`connections opened before capture started are not traced`, `connections opened before
    capture started could not be counted`, or `a connection factory or cursor class that does not subclass
-   sqlite3.Connection / sqlite3.Cursor is not traced`); `sharpit.unbounded-read` alone is incomplete when the
+   sqlite3.Connection / sqlite3.Cursor, or that runs code of its own when it is subclassed, is not traced`); `sharpit.unbounded-read` alone is incomplete when the
    `unbounded-read` source lists a limitation. Only evidence that this run lost capture counts: a note listed whenever
    a module is loaded, such as the `sqlalchemy` source's `<driver> calls outside SQLAlchemy are not traced`, is a
    documented limitation, not evidence.
