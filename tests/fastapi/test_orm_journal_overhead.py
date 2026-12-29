@@ -21,7 +21,6 @@ import statistics
 import sys
 import time
 from collections.abc import Callable, Iterator
-from types import FrameType
 from typing import Any
 
 import pytest
@@ -30,7 +29,7 @@ sa = pytest.importorskip("sqlalchemy")
 
 from sqlalchemy import orm  # noqa: E402
 from tests.fastapi.test_sql_trace_overhead import BUDGET_NS as STATEMENT_BUDGET_NS  # noqa: E402
-from tests.overhead import Paired, check_budget, paired, paired_reading  # noqa: E402
+from tests.overhead import Paired, check_budget, paired, paired_reading, python_calls  # noqa: E402
 
 from fastapi import FastAPI  # noqa: E402
 from sharpit import install  # noqa: E402
@@ -46,6 +45,7 @@ SHARE = 0.17  # of the session's own time: measured 0.10 to 0.13, and 0.23 to 0.
 ROUNDS = 600
 CALLS = 115  # Python calls added to one session: 111 on Python 3.12, 3.13 and 3.14 (SQLAlchemy 2.0.38 and 2.1.6)
 STATEMENT_ROUNDS, STATEMENTS = 45, 100
+STATEMENT_CALLS = 29  # sharpit's own for one statement of a session, on Python 3.13 and 3.14
 
 
 class PairedRounds(Paired):
@@ -136,27 +136,6 @@ def test_orm_journal_event_overhead_budget(handle: SharpitHandle):
     check_budget("orm journal event per session", PairedRounds(result.off, result.on), budget, "µs", 1000)
 
 
-def _python_calls(run: Callable[[], int]) -> int:
-    """The Python functions that one ``run`` enters: the fewest of five, since a garbage collection adds its own."""
-    calls = 0
-
-    def profile(frame: FrameType, event: str, arg: object) -> None:
-        nonlocal calls
-        calls += event == "call"
-
-    counts: list[int] = []
-    before = sys.getprofile()
-    for _ in range(5):
-        calls = 0
-        sys.setprofile(profile)
-        try:
-            run()
-        finally:
-            sys.setprofile(before)
-        counts.append(calls)
-    return min(counts)
-
-
 def test_the_python_calls_that_metering_adds_to_a_session(handle: SharpitHandle, monkeypatch: pytest.MonkeyPatch):
     # with OpenTelemetry imported, by another test or by the application, the trace id takes a few calls of its own
     monkeypatch.delitem(sys.modules, "opentelemetry.trace", raising=False)
@@ -165,9 +144,9 @@ def test_the_python_calls_that_metering_adds_to_a_session(handle: SharpitHandle,
     run()  # warm the compiled statements
     try:
         session_events.sync(sa, wanted=False)
-        off = _python_calls(run)
+        off = python_calls(run)
         session_events.sync(sa, wanted=True)
-        added = _python_calls(run) - off
+        added = python_calls(run) - off
     finally:
         session_events.sync(sa, wanted=True)
     assert added > 0  # the listeners ran
@@ -212,3 +191,19 @@ def test_a_statement_of_a_session_stays_within_the_statement_budget(handle: Shar
     check_budget(
         "SQL listener per statement of a session", PairedRounds(result.off, result.on), STATEMENT_BUDGET_NS, "µs", 1000
     )
+
+
+def test_the_python_calls_of_a_statement_of_a_session(handle: SharpitHandle):
+    """The same on every machine, so it shows a slower listener where the time above depends on the runner. The journal
+    of this file takes no ``sql`` event: a statement builds none."""
+    ctx = handle.context
+    statement = sa.text("select * from (select 1 as n) where n = :n")
+    token = REQUEST.set(RequestInfo("r", ctx.context_id, "GET", "/x", None, time.perf_counter_ns(), None))
+    try:
+        with orm.Session(ctx.engines[0]) as session:  # type: ignore[attr-defined]
+            session.execute(statement, {"n": 0})  # the transaction begins, the caches are warm
+            added = python_calls(lambda: session.execute(statement, {"n": 1}), of_sharpit=True)
+    finally:
+        REQUEST.reset(token)
+    assert added > 0  # the listeners ran
+    assert added <= STATEMENT_CALLS, f"a statement of a session enters {added} functions of sharpit"

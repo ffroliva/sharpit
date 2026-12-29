@@ -15,7 +15,7 @@ import pytest
 
 sa = pytest.importorskip("sqlalchemy")
 
-from tests.overhead import check_budget, paired, paired_reading  # noqa: E402
+from tests.overhead import check_budget, paired, paired_reading, python_calls  # noqa: E402
 
 from fastapi import FastAPI  # noqa: E402
 from sharpit import install  # noqa: E402
@@ -31,6 +31,7 @@ pytestmark = pytest.mark.needs_sqlalchemy
 BUDGET_NS = 50_000
 FULL_RING = 64  # a ring that is full: every recorded statement evicts one, and the evicted event names a request
 ROUNDS, PER_ROUND = 45, 200
+CALLS, FULL_RING_CALLS = 28, 29  # sharpit's own for one statement, on Python 3.13 and 3.14
 MISS_BUDGET_NS = 300_000  # a distinct statement: the scan and the masker's passes; overhead-budgets.md has the numbers
 MISS_ROUNDS, MISS_PER_ROUND = 20, 50  # 1,000 distinct statements a side
 FAMILY_ROUNDS, FAMILY_PER_ROUND = 20, 300
@@ -136,6 +137,28 @@ def test_statement_overhead_budget_on_a_full_ring(handle: SharpitHandle):
         REQUEST.reset(token)
     assert journal.status()["evictedEvents"] > 0
     check_budget("SQL listener per statement, full ring", result, BUDGET_NS, "µs", 1000)
+
+
+@pytest.mark.parametrize("full", [False, True], ids=["plain", "full ring"])
+def test_the_python_calls_of_a_statement(handle: SharpitHandle, full: bool):
+    """The same on every machine, so it shows a slower listener where the times above depend on the runner."""
+    journal = handle.context.capture.journal
+    assert journal is not None
+    if full:
+        journal.max_events = FULL_RING
+    statement = sa.text("select * from (select 1 as n) where n = :n")
+    token = REQUEST.set(RequestInfo("r", handle.context.context_id, "GET", "/x", None, 0, None) if full else None)
+    try:
+        with handle.context.engines[0].connect() as conn:  # type: ignore[attr-defined]
+            _round(conn, statement)  # fills the rings, warms the caches
+            before = journal.status()["recorded"]["sql"]
+            added = python_calls(lambda: conn.execute(statement, {"n": 1}), of_sharpit=True)
+    finally:
+        REQUEST.reset(token)
+    assert journal.status()["recorded"]["sql"] == before + 5  # each of the counted runs recorded one statement
+    assert (journal.status()["evictedEvents"] > 0) is full
+    limit = FULL_RING_CALLS if full else CALLS
+    assert added <= limit, f"a statement enters {added} functions of sharpit, limit {limit}"
 
 
 def test_recorder_cache_miss_within_budget(handle: SharpitHandle):

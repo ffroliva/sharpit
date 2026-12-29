@@ -10,9 +10,11 @@ import sys
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from types import FrameType
 
 import pytest
 
+import sharpit
 from sharpit.engine.capture.activity_feed import render_feed
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.settings import load_settings
@@ -126,6 +128,30 @@ def paired(off: Callable[[], float], on: Callable[[], float], rounds: int) -> Pa
             off_rounds.append(off())
             on_rounds.append(on())
     return Paired(off_rounds, on_rounds)
+
+
+def python_calls(run: Callable[[], object], of_sharpit: bool = False) -> int:
+    """The Python functions that one ``run`` enters: the fewest of five, since a garbage collection adds its own.
+
+    ``of_sharpit``: only sharpit's own, a number that the versions of the other libraries do not move."""
+    calls = 0
+    package = os.path.dirname(sharpit.__file__) + os.sep
+
+    def profile(frame: FrameType, event: str, arg: object) -> None:
+        nonlocal calls
+        calls += event == "call" and (not of_sharpit or frame.f_code.co_filename.startswith(package))
+
+    counts: list[int] = []
+    before = sys.getprofile()
+    for _ in range(5):
+        calls = 0
+        sys.setprofile(profile)
+        try:
+            run()
+        finally:
+            sys.setprofile(before)
+        counts.append(calls)
+    return min(counts)
 
 
 @dataclass
