@@ -545,6 +545,28 @@ def test_sqlalchemy_records_a_statement_of_an_application_class_once(sink: Sink)
     assert [event.source for event in sink.events] == ["sqlalchemy"]
 
 
+def test_a_traced_connection_that_is_handed_to_sqlalchemy_is_recorded_by_both_sources(sink: Sink):
+    """Opened outside the pool, it belongs to the application and to SQLAlchemy: counted twice, never missed."""
+    sa = pytest.importorskip("sqlalchemy")
+    from sqlalchemy.pool import StaticPool
+
+    from sharpit.engine import sqla
+
+    sqlite.attach(HOLDER)
+    shared = sqlite3.connect(MEMORY)
+    engine = sa.create_engine("sqlite://", creator=lambda: shared, poolclass=StaticPool)
+    with engine.connect():
+        pass  # the first connection of an engine asks SQLite about itself
+    sink.events.clear()
+    with contextlib.ExitStack() as after:
+        assert sqla.attach_session() is True
+        after.callback(sqla.detach_session)
+        after.callback(engine.dispose)
+        with engine.connect() as connection:
+            connection.execute(sa.text("select 7"))
+    assert [event.source for event in sink.events if event.sql == "select 7"] == ["sqlite3", "sqlalchemy"]
+
+
 def test_aiosqlite_opens_a_class_of_the_application_as_it_is(sink: Sink):
     aiosqlite = pytest.importorskip("aiosqlite")
     import asyncio

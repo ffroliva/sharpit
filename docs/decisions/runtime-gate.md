@@ -116,8 +116,12 @@ A signal is added where a sink could be passed by without one:
   connections work, are not recorded, and are a `sqlite3` gap.
 - A `connect` that something kept from before the capture is a `sqlite3` gap: a name in a module, and an object such as a
   `functools.partial`, a class or a container. The walk of the memory that counts the connections finds the object. One
-  that only a variable of a running function holds is not found. The names of a module are read without loading a lazy
+  that only a variable of a running function holds is not found. A `functools.partial` of `connect` that
+  is the `creator` of an engine is a gap as well, although SQLAlchemy's statements are recorded: the application may call
+  it too. A function that calls `sqlite3.connect(...)` holds nothing and is no gap. The names of a module are read without loading a lazy
   one, and an error while they are read is a gap too.
+- A connection that the application opened with `sqlite3.connect` and hands to an engine, as with a `StaticPool`, is
+  recorded by both sources: its statements are compared twice and never missed.
 - `sqlite3.connect` is replaced before these connections are counted, so one that it opens during the count is traced.
 - The count needs a walk of the memory, and a later capture takes it over for 60 seconds while the number of references
   to the connection classes and to `connect` stays the same. That number does not tell of a closed connection that is

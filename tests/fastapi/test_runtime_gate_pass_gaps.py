@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import importlib
 import json
 import os
@@ -106,6 +107,8 @@ class Child:
             sys.prefix = str(self.folder / "local")  # /usr/local in a Python image
         if self.scenario == "hook-refused" and self.gap:
             sys.addaudithook(_no_more_hooks)
+        if self.scenario == "kept-connect" and self.gap:
+            self.kept = functools.partial(sqlite3.connect, self.file)
 
     async def run(self) -> dict[str, Any]:
         early = {"lazy-sqlalchemy": "sqlalchemy", "lazy-jinja2": "jinja2", "lazy-httpx": "httpx"}.get(self.scenario)
@@ -216,6 +219,27 @@ class Child:
             factory: Any = lambda *args, **kwargs: sqlite3.Connection(*args, **kwargs)  # noqa: E731 - no class
             made: sqlite3.Connection = sqlite3.connect(self.file, factory=factory)
             with contextlib.closing(made) as connection:
+                return connection.execute(f"SELECT id FROM owners WHERE name = '{q}'").fetchall()
+
+        return raw
+
+    def _kept_connect(self) -> Callable[..., Any]:
+        opened = self.kept if self.gap else functools.partial(sqlite3.connect, self.file)
+
+        def raw(q: str) -> Any:
+            with contextlib.closing(opened()) as connection:
+                return connection.execute(f"SELECT id FROM owners WHERE name = '{q}'").fetchall()
+
+        return raw
+
+    def _subclass_hook(self) -> Callable[..., Any]:
+        class Counted(sqlite3.Connection):
+            if self.gap:
+
+                def __init_subclass__(cls) -> None: ...
+
+        def raw(q: str) -> Any:
+            with contextlib.closing(sqlite3.connect(self.file, factory=Counted)) as connection:
                 return connection.execute(f"SELECT id FROM owners WHERE name = '{q}'").fetchall()
 
         return raw
@@ -424,6 +448,8 @@ def test_an_ordinary_application_passes_through_the_real_sensors(child: Callable
     [
         ("lazy-sqlalchemy", BOTH, "sqlalchemy lateImport", None),
         ("untraced-factory", BOTH, "sqlite3", "sqlite3"),
+        ("kept-connect", BOTH, "sqlite3", None),
+        ("subclass-hook", BOTH, "sqlite3", None),
         ("raw-connection", BOTH, "sqlalchemy-raw-connection", "sqlalchemy-raw-connection"),
         ("late-argument", "--upload=secrets", "argumentsCut", None),
         ("lazy-jinja2", "Hello 49", "lateImport", None),

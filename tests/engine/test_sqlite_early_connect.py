@@ -96,6 +96,14 @@ def test_the_tracing_function_that_a_module_kept_is_no_limitation():
     assert sqlite.limitations() == []
 
 
+def test_a_function_that_looks_connect_up_when_it_is_called_is_no_limitation():
+    """The usual ``creator`` of an engine."""
+    opened = [lambda: sqlite3.connect(":memory:")]
+    sqlite.attach(HOLDER)
+    assert type(opened[0]()) is sqlite.TracedConnection
+    assert sqlite.limitations() == []
+
+
 def _closing_over(real: Any) -> Any:
     @functools.wraps(real)
     def connect(*args: Any, **kwargs: Any) -> Any:
