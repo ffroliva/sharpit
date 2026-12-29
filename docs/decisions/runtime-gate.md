@@ -76,6 +76,7 @@ accepted entry could hide a new violation behind a known one.
 | `websockets` | the values of a WebSocket are not compared | The capture follows HTTP requests: values are held until the response ends, and a WebSocket has no response. |
 | `no-request-context` | work without the context of its request, or after the application was shut down, is not compared | A text is compared with the values of the request in whose context it is used, and only while the sensors are attached. |
 | `mounted-applications` | a mounted application with a sharpit of its own is judged by its own reports only | Each console holds the values of the requests it captured itself. |
+| `applications-without-sharpit` | an application without sharpit is not seen, whatever its requests do | Only `sharpit.install(app)` tells sharpit of an application. The session cannot tell that a test called another one. |
 | `other-arguments` | the environment, working directory and input of a command, and the headers and body of an outbound call, are not compared | The sensors compare the arguments of a command and the URL of a call. |
 | `file-calls` | a file call that is not listed, as one that lists, creates, links or removes a directory, and a file that C code opens, as a database file, are not compared | The files sensor listens to the events of the listed calls. C code that opens a file raises none of them. |
 | `imports` | the path of a module that is imported from the interpreter's own folders is not compared | An import opens many files, which would use up the checks of the request. |

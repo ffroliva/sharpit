@@ -57,10 +57,14 @@ class Session:
         dispatch.set_session_sink(self.sink)
 
     def app(self, **options: Any) -> FastAPI:
-        app = FastAPI()
-        engine = sa.create_engine(f"sqlite:///{self.tmp_path / 'clinic.db'}")
+        app = self.plain()
         settings = {"enabled": "ON", "show_banner": False, "config_scan": False, "state_dir": str(self.tmp_path / "s")}
         self.handles.append(install(app, **{**settings, **SENSORS, **options}))
+        return app
+
+    def plain(self) -> FastAPI:
+        app = FastAPI()
+        engine = sa.create_engine(f"sqlite:///{self.tmp_path / 'clinic.db'}")
         self.engines.append(engine)
 
         @app.get("/bound/{name}")
@@ -297,6 +301,17 @@ def test_an_application_that_ended_without_a_request_and_starts_in_the_session_p
     session.run(app, CLEAN)
 
     assert session.result().status == "PASS"
+
+
+def test_a_pass_names_that_an_application_without_sharpit_is_not_seen(running: Session) -> None:
+    plain = running.plain()
+    assert running.client(plain).get(INJECTED).json() == [["Davis"]]
+    running.run(running.app(), CLEAN)
+
+    result = running.result()
+
+    assert result.status == "PASS"
+    assert "Limit applications-without-sharpit" in [detail.partition(":")[0] for detail in result.details]
 
 
 def test_an_installation_keeps_no_application_alive() -> None:
