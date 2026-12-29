@@ -88,6 +88,7 @@ A signal is added where a sink could be passed by without one:
 - A text that was cut is counted also when a credential, held for redaction only, is the only value of the request.
 - A path under the prefixes of the interpreter is compared during a request, except where its import system opens a
   module. Python in a container image is installed in `/usr/local`, where an application may keep data.
+  A credential that is an ordinary word stands in many paths of the libraries: it adds to the ledger and gives no row.
 
 ## Consequences
 

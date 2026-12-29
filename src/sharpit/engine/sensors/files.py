@@ -6,7 +6,7 @@ a stack walk per event exceeds the sensor overhead budget). The target is a patt
 long hex run and number collapsed (``report-{n}.csv``). File content and file descriptors are never read. The origin is
 ``unknown``: sharpit does not walk the stack on a file event (BootUI's frame summary has no cheap port). A path under
 the interpreter's own prefixes or sharpit's own state is left out and counted in ``ignored``, unless it holds a value of
-its request; a module the interpreter imports is not compared.
+its request that is no credential; a module the interpreter imports is not compared.
 """
 
 from __future__ import annotations
@@ -332,8 +332,12 @@ class FilesSensor:
         rows = self._compared(kind, text, req)
         return rows if rows is not None else [self._unmatched_row(kind, found[0], found[1], req)]
 
-    def _compared(self, kind: str, text: str, req: RequestInfo | None) -> Sequence[Mapping[str, object]] | None:
-        """The rows of a path that held a value of its request, or that was not checked; None for any other path."""
+    def _compared(
+        self, kind: str, text: str, req: RequestInfo | None, skipped: bool = False
+    ) -> Sequence[Mapping[str, object]] | None:
+        """The rows of a path that held a value of its request, or that was not checked; None for any other path. One
+        that is ``skipped`` otherwise has rows for a value that can be reported only: a credential that is an ordinary
+        word stands in many paths of the libraries, and the ledger counts it, as it does what was not checked."""
         matcher = self._matcher
         if matcher is None or req is None or not matcher.enabled:
             return None
@@ -341,19 +345,19 @@ class FilesSensor:
             match = matcher.check(text, "file", req)
         except Exception:
             matcher.failed()
-            return [self._unmatched_row(kind, NOT_CHECKED, "elsewhere", req)]
-        return (
-            None
-            if match is _EMPTY or match is _REPEATED or match is None
-            else self._row_matched(kind, text, match, req)
-        )
+            return () if skipped else [self._unmatched_row(kind, NOT_CHECKED, "elsewhere", req)]
+        if match is _EMPTY or match is _REPEATED or match is None:
+            return None
+        rows = self._row_matched(kind, text, match, req)
+        return () if skipped and match.redact_only.issuperset(match.names) else rows
 
     def _row_miss(self, kind: str, text: str, found: tuple[str, str, int] | None) -> Sequence[Mapping[str, object]]:
         req, matcher = _REQUEST_GET(), self._matcher
         skipped = found is None or self._is_skipped(_slashes(text))
         held = not skipped or (matcher is not None and matcher.holds(req))
         imported = skipped and held and _is_import(text)
-        if held and not imported and (rows := self._compared(kind, text, req)) is not None:
+        if held and not imported and (rows := self._compared(kind, text, req, skipped)) is not None:
+            self.ignored += not rows
             return rows
         if skipped:
             if not imported:  # what was not compared is not remembered: it can hold a value

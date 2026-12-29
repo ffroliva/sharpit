@@ -254,7 +254,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
   `requestsNotSampled` counts the requests that adaptive sampling left out and that were not checked in full, `null`
   when that is not known.
 - During a request the files sensor also compares a path under `sys.prefix` with the request's values, for an
-  application that keeps its data in `/usr/local`. A module that Python imports is not compared.
+  application that keeps its data in `/usr/local`. A module that Python imports is not compared, and the value of a
+  parameter named exactly like a credential adds no row for such a path.
 
 ### Changed
 

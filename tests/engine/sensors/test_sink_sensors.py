@@ -31,7 +31,7 @@ from sharpit.engine.sensors.sinks import (
     RequestValues,
     SinkMatcher,
 )
-from sharpit.engine.sensors.sinks.values import MAX_CHECKS
+from sharpit.engine.sensors.sinks.values import _BUSY, MAX_CHECKS
 
 
 def info(
@@ -225,6 +225,26 @@ def test_a_path_under_the_prefix_of_the_interpreter_is_compared(name: str) -> No
     assert [row["source"] for row in rows] == ["files", "security-sinks"]
     assert rows[0]["target"].endswith("/" + name.replace("python", "{q}"))
     assert [row["source"] for row in run(sensor, "open", path, "r", 0)] == ["files"]  # nor is it remembered
+
+
+@pytest.mark.parametrize("query", ["password=admin", "password=admin&q=quarterly"])
+def test_a_credential_adds_no_row_for_a_path_under_the_prefix(query: str) -> None:
+    """A password such as ``admin`` stands in the path of many a library's file: no sign of anything."""
+    sensor = files(query)
+    path = os.path.join(sys.prefix, "Lib", "site-packages", "shop", "templates", "admin", "index.html")
+    rows = [run(sensor, "open", path, "r", 0) for _ in range(2)]
+    assert rows == [[], []]
+    assert sensor.ignored == 2
+    assert sensor_values(sensor).gaps["notReported"] == 1  # the ledger does tell, once for the same text
+    assert "admin" not in repr(vars(sensor))
+    assert [row["target"] for row in run(sensor, "open", "/work/app/admin/a.html", "r", 0)] == ["./{password}/a.html"]
+
+
+def test_a_check_that_was_not_made_adds_no_row_for_a_path_under_the_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
+    sensor = files("q=quarterly")
+    monkeypatch.setattr(SinkMatcher, "check", lambda *_: _BUSY)
+    assert run(sensor, "open", os.path.join(sys.prefix, "etc", "app.conf"), "r", 0) == []
+    assert [row["target"] for row in run(sensor, "open", "/work/app/a.conf", "r", 0)] == [NOT_CHECKED]
 
 
 def test_no_cache_keeps_a_value_after_the_request() -> None:
