@@ -100,8 +100,8 @@ LIMITS = (
     ),
     Limit(
         "sqlite3-connections",
-        "a connection of sqlite3.dbapi2.connect or sqlite3.Connection, a cursor made by sqlite3.Cursor, and a method called"
-        " by the name of these classes, as sqlite3.Connection.execute(connection, sql), are not recorded",
+        "a connection of sqlite3.dbapi2.connect or sqlite3.Connection, a cursor made by sqlite3.Cursor, and a method"
+        " called by the name of these classes, as sqlite3.Connection.execute(connection, sql), are not recorded",
     ),
     Limit(
         "drivers-inside-sqlalchemy",
