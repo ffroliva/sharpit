@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 import sqlalchemy as sa
@@ -19,7 +19,8 @@ from sharpit import install
 from sharpit.engine.capture.activity import clear_recording
 from sharpit.engine.sources import dispatch
 from sharpit.engine.testsession.gate_apps import NOTES, judge_session
-from sharpit.engine.testsession.runtime_gate import SINK_KIND, GateResult
+from sharpit.engine.testsession.redact import Redactor
+from sharpit.engine.testsession.runtime_gate import COUNTS, SINK_KIND, GateResult, Reason
 from sharpit.engine.testsession.sink import TestSessionSink
 from sharpit.fastapi.handle import SharpitHandle
 
@@ -31,6 +32,13 @@ SENSORS = {
 }
 OFF = {"enabled": False}
 CLEAN, INJECTED = "/bound/Davis", "/injected/Davis"
+COUNTED = sorted(COUNTS)  # the order a process sends the counts in
+
+
+def with_count(sent: dict[str, Any], name: str, count: int) -> dict[str, Any]:
+    """What a process sent, with another number for one count."""
+    counts = [count if at == name else given for at, given in zip(COUNTED, sent["evidence"]["counts"], strict=True)]
+    return {**sent, "evidence": {**sent["evidence"], "counts": counts}}
 
 
 class Session:
@@ -78,6 +86,9 @@ class Session:
         assert self.sink.runtime_gate is not None
         return json.loads(json.dumps(self.sink.runtime_gate.facts()))
 
+    def count(self, name: str) -> int:
+        return self.sent()["evidence"]["counts"][COUNTED.index(name)]
+
     def result(self, *others: object, missing: int = 0) -> GateResult:
         return judge_session([SINK_KIND], [self.sent(), *others], missing)[0]
 
@@ -111,7 +122,7 @@ def test_an_application_started_twice_is_counted_once(running: Session) -> None:
     running.run(app, CLEAN)
     running.run(app, CLEAN)
 
-    assert running.sent()["evidence"]["counts"]["requests"] == 2
+    assert running.count("requests") == 2
     assert running.result().status == "PASS"
 
 
@@ -119,7 +130,7 @@ def test_the_applications_of_a_session_are_added(running: Session) -> None:
     running.run(running.app(), CLEAN)
     running.run(running.app(), CLEAN, CLEAN)
 
-    assert running.sent()["evidence"]["counts"]["requests"] == 3
+    assert running.count("requests") == 3
 
 
 def test_an_application_without_a_lifespan_is_read_at_the_end(running: Session) -> None:
@@ -301,9 +312,9 @@ def test_a_missing_worker_is_an_error(running: Session) -> None:
         [],
         {},
         {"evidence": {}},
-        {"evidence": {"callSites": [], "gaps": [], "counts": {}}},
-        {"evidence": {"callSites": [], "gaps": [], "counts": None}},
-        {"evidence": {"callSites": [], "gaps": ["other"], "counts": {}}},
+        {"evidence": {"callSites": [], "gaps": [], "counts": [1]}, "notes": []},
+        {"evidence": {"callSites": [], "gaps": [], "counts": None}, "notes": []},
+        {"evidence": {"callSites": [], "gaps": [], "counts": [None] * len(COUNTS)}, "notes": []},
     ],
 )
 def test_a_worker_that_sends_no_evidence_blocks(running: Session, sent: object) -> None:
@@ -315,10 +326,7 @@ def test_a_worker_that_sends_no_evidence_blocks(running: Session, sent: object) 
 def test_the_counts_of_the_workers_are_added_before_the_judgment(running: Session) -> None:
     running.run(running.app(), CLEAN)
     clean = running.sent()
-    without_sql = {
-        **clean,
-        "evidence": {**clean["evidence"], "counts": {**clean["evidence"]["counts"], "sqlChecks": 0}},
-    }
+    without_sql = with_count(clean, "sqlChecks", 0)
 
     assert judge_session([SINK_KIND], [without_sql], 0)[0].reason == "NO_SINK_CHECKS"
     assert judge_session([SINK_KIND], [without_sql, clean], 0)[0].status == "PASS"
@@ -326,13 +334,43 @@ def test_the_counts_of_the_workers_are_added_before_the_judgment(running: Sessio
 
 def test_a_sink_beside_the_swallowed_exception_gate_names_that_gate(running: Session) -> None:
     running.run(running.app(), CLEAN)
-    clean = running.sent()
-    counts = {**clean["evidence"]["counts"], "sinksOff": 1}
-
-    result = judge_session([SINK_KIND], [{**clean, "evidence": {**clean["evidence"], "counts": counts}}], 0)[0]
+    result = judge_session([SINK_KIND], [with_count(running.sent(), "sinksOff", 1)], 0)[0]
 
     assert (result.status, result.reason) == ("NOT_ASSESSED", "PARTIAL_CAPTURE")
     assert NOTES["sinksOff"] in result.details
+
+
+@pytest.mark.parametrize("position", [-1, 1000, "ERROR", True, None])
+@pytest.mark.parametrize("field", ["gaps", "notes"])
+def test_a_position_that_names_nothing_is_an_error(running: Session, field: str, position: object) -> None:
+    """Negative positions and booleans are an index of a Python list too."""
+    running.run(running.app(), CLEAN)
+    clean = running.sent()
+    sent = {**clean, "notes": [position]}
+    if field == "gaps":
+        sent = {**clean, "evidence": {**clean["evidence"], "gaps": [position]}}
+
+    assert judge_session([SINK_KIND], [sent], 0)[0].reason == "ERROR"
+
+
+def test_masking_what_a_process_sends_does_not_change_the_verdict(running: Session) -> None:
+    """Every name of the closed lists is a declared secret here, and so is the call site."""
+    names = [*COUNTS, *get_args(Reason.__value__), *NOTES, "injected"]
+    masked = Redactor((f"x{name}x" for name in names), "evidence callSites")
+    running.run(running.app(), CLEAN)
+    passed = masked(running.sent())
+    running.run(running.app(enabled="OFF"), CLEAN)
+    off = masked(running.sent())
+    running.run(running.app(), INJECTED)
+    violated = masked(running.sent())
+
+    results = [judge_session([SINK_KIND], [sent], 0)[0] for sent in (passed, off, violated)]
+
+    assert [result.status for result in results] == ["PASS", "NOT_ASSESSED", "VIOLATION"]
+    assert results[1].reason == "UNAVAILABLE"
+    assert NOTES["disabled"] in results[1].details
+    assert results[2].affected == 1
+    assert "injected" not in json.dumps(violated)
 
 
 def test_no_value_and_no_statement_is_sent(running: Session) -> None:

@@ -179,15 +179,16 @@ def _baseline(data: Mapping[str, Any]) -> tuple[dict[str, Any], list[dict[str, A
 
 def _runtime_gate(data: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The violations of the runtime gate as results, and a warning for each kind that was not assessed. Its texts are
-    fixed words, counts, and call sites, which name code."""
+    fixed words, counts, and call sites, which name code. The name of a status can be masked: only PASS, which is
+    shorter than what is masked, and the count are read."""
     results: list[dict[str, Any]] = []
     notes: list[dict[str, Any]] = []
     for gate in data.get("runtimeGate", ()):
         kind = gate["kind"]
-        if gate["status"] == "NOT_ASSESSED":
+        if gate["status"] != "PASS" and not gate["affected"]:
             text = f"The runtime gate on {kind} was not assessed ({gate['reason']}); it did not pass."
             notes.append(_note(RUNTIME_GATE_NOT_ASSESSED, text, "warning"))
-        elif gate["status"] == "VIOLATION":
+        elif gate["affected"]:
             text = (
                 f"{kind}: recorded request input reached a sink unchanged in the assessed run (affected: "
                 f"{gate['affected']}); the runtime gate fails on it. This observation is not proof of an exploitable "

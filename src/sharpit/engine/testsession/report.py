@@ -154,7 +154,7 @@ def _runtime_gate_case(suite: ET.Element, gate: dict[str, Any], *, report_only: 
     """One testcase for a gated kind; whether it fails. A kind that was not assessed fails in every mode."""
     case = ET.SubElement(suite, "testcase", classname="sharpit.runtime-gate", name=gate["kind"])
     text = clean_text("\n".join([*gate["callSites"], *gate["details"]]))
-    violation = gate["status"] == "VIOLATION"
+    violation = gate["affected"] > 0  # the status is masked when a declared secret holds its name
     if gate["status"] == "PASS" or (violation and report_only):
         ET.SubElement(case, "system-out").text = text
         return False

@@ -6,7 +6,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any
 
 import pytest
 
@@ -83,21 +83,28 @@ _KEYS = (
     "sharpit_apps sharpit_partial coverageComplete limitations autodetect detectedFrom detectedBy unbounded-read "
     "swallowed-exceptions pytest-plugin"
 )
+_GATE_KEYS = ("runtimeGate", "callSites", "affected")  # of the runtime gate's section in the schema
+
+
+def _schema() -> str:
+    """The text of the report's schema without the section of the runtime gate, of which only ``_GATE_KEYS`` are read
+    back: any other word of it that a declared value holds stays masked."""
+    text = Path(redact.__file__).with_name("report.schema.json").read_text(encoding="utf-8")
+    before, _, section = text.partition('"runtimeGate": {')
+    return before + section[section.index('"$defs": {') :]
 
 
 def redactor(canaries: tuple[tuple[str, str], ...]) -> Redactor | None:
     """The boundary's function for this run, or None when nothing is declared."""
     if not canaries:
         return None
-    from sharpit.engine.testsession import gate_apps, runtime_gate  # loads the sensors, so only for a declared value
-
     own = (
-        Path(redact.__file__).with_name("report.schema.json").read_text(encoding="utf-8"),
+        _schema(),
         _KEYS,
+        *_GATE_KEYS,
         *(f"{gates.ADVISOR}:{gate}:" for gate in gates.GATE_IDS),
         *(spec.id for spec in ADVISORS),
         *outcome.DRIVER_DIALECTS,
-        *(*runtime_gate.COUNTS, *get_args(runtime_gate.Reason.__value__), *gate_apps.NOTES),
         *(sqlite.EARLY_CONNECTIONS, sqlite.COUNT_FAILED, sqlite.FACTORY_PASSED_THROUGH),
         *(gates.DECLARED_PREFIX, gates.TEST_DOUBLE_NOTE, sink.HOOK_FAILURE_WARNING),
     )

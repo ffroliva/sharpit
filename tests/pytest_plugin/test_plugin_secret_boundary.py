@@ -10,7 +10,7 @@ from urllib.parse import quote
 
 import pytest
 
-from sharpit.engine.testsession import facts, gate_apps, runtime_gate
+from sharpit.engine.testsession import facts, gate_apps, outcome, redact, runtime_gate
 from sharpit.engine.testsession.gates import Budget
 from sharpit.pytest_plugin import secret_output
 from sharpit.report.summary import render_summary
@@ -265,10 +265,19 @@ def test_no_declared_value_can_mask_a_key_that_is_read_back() -> None:
     assert [key for key in keys if secret_output.redactor((("a", f"x{key}x"),))(key) != key] == []
 
 
-def test_no_declared_value_can_mask_a_name_the_runtime_gate_reads_back() -> None:
-    """A worker sends names of closed lists; one that arrives masked would turn a pass into an error."""
-    names = [*runtime_gate.COUNTS, *get_args(runtime_gate.Reason.__value__), *gate_apps.NOTES]
-    assert [name for name in names if secret_output.redactor((("a", f"x{name}x"),))(name) != name] == []
+def test_of_the_runtime_gate_only_the_keys_of_its_section_are_exempt_from_masking() -> None:
+    """A declared value stays masked in every other text of the gate: none of them is read back from a masked copy."""
+    schema = json.loads(Path(facts.__file__).with_name("report.schema.json").read_text(encoding="utf-8"))
+    section = schema["properties"]["runtimeGate"]
+    keys = section["items"]["required"]
+    lists = (runtime_gate.COUNTS, get_args(runtime_gate.Reason.__value__), get_args(runtime_gate.Status.__value__))
+    texts = {runtime_gate.SINK_KIND, *gate_apps.NOTES, *gate_apps.NOTES.values(), section["description"]}
+    texts |= {field["description"] for field in section["items"]["properties"].values() if "description" in field}
+    words = {"runtimeGate", *keys, *texts, *(name for names in lists for name in names)}
+    shown = {word for word in words if secret_output.redactor((("a", f"x{word}x"),))(word) == word}
+    elsewhere = {"overflow", "interrupted", *outcome.DRIVER_DIALECTS}  # words of the payload and of its driver reasons
+    long = {word for word in shown if len(word) >= redact.WINDOW}
+    assert long - elsewhere == {"runtimeGate", "callSites", "affected"}
 
 
 def test_an_undeclared_run_matches_the_golden_file(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:

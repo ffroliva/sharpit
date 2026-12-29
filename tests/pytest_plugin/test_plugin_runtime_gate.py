@@ -16,8 +16,10 @@ from typing import Any, NamedTuple
 import jsonschema
 import pytest
 
+from sharpit.engine.masking import MASK
 from sharpit.engine.sources import dispatch
 from sharpit.engine.testsession import report, sarif
+from sharpit.engine.testsession.redact import Redactor
 from sharpit.engine.testsession.runtime_gate import LIMITS, SINK_KIND, WATCHED
 from sharpit.engine.testsession.sink import report_masker
 
@@ -377,6 +379,24 @@ def test_a_violation_is_listed_and_does_not_fail_a_report_only_run(tmp_path: Pat
     suite = ET.parse(tmp_path / "j.xml").getroot()
     assert suite.get("failures") == failures
     assert "clinic:find" in ET.tostring(suite, encoding="unicode")
+
+
+@pytest.mark.parametrize("status", ["VIOLATION", "NOT_ASSESSED"])
+def test_a_masked_status_is_still_a_failure_in_every_file(tmp_path: Path, status: str) -> None:
+    """The files are made of a masked copy, and a declared secret can hold the name of a status."""
+    data = _violation("gate")
+    if status == "NOT_ASSESSED":
+        data["runtimeGate"][0] |= {"status": status, "reason": "ERROR", "affected": 0, "callSites": []}
+    masked = Redactor([f"x{status}x"], "runtimeGate callSites affected statusReasons unknownReasons advisors")(data)
+    assert masked["runtimeGate"][0]["status"] == MASK
+
+    report.write_junit(tmp_path / "j.xml", masked, allow_unknown=False)
+    run = sarif.to_sarif(masked, report_masker())["runs"][0]
+
+    assert ET.parse(tmp_path / "j.xml").getroot().get("failures") == "2"
+    assert ("affected: 2" in (tmp_path / "j.xml").read_text(encoding="utf-8")) is (status == "VIOLATION")
+    assert [result["level"] for result in run["results"]] == (["error"] if status == "VIOLATION" else [])
+    assert run["invocations"][0]["executionSuccessful"] is (status == "VIOLATION")
 
 
 def test_a_baseline_that_cannot_be_read_is_a_failed_execution(pytester: pytest.Pytester) -> None:

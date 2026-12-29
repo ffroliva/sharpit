@@ -13,13 +13,14 @@ import threading
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, cast, get_args
 
 from sharpit.engine.collectors.insights.agent_view import Steps, agent_list
 from sharpit.engine.collectors.insights.service import insights_service
 from sharpit.engine.sensors.gaps import REASONS, UNNAMED
 from sharpit.engine.sources import dispatch
 from sharpit.engine.testsession.runtime_gate import (
+    COUNTS,
     SINK_KIND,
     SINKS_SENSOR,
     Evidence,
@@ -37,7 +38,7 @@ if TYPE_CHECKING:
 MAX_ROWS = 500  # the most rows get_side_effects answers with
 _PANELS = ("side-effects", "runtime-insights")
 _UNAVAILABLE = {"available": False}
-# What the reasons of the gate cannot say by themselves; a worker sends the ids
+# What the reasons of the gate cannot say by themselves
 NOTES: Mapping[str, str] = {
     "noApplication": "No application with sharpit was seen: call sharpit.install(app) where the tests import or build"
     " the application.",
@@ -54,6 +55,10 @@ NOTES: Mapping[str, str] = {
     " coroutine, and none is watched beside a tool that listens to handled exceptions, as the"
     " sharpit.swallowed-exception gate of this plugin. Such a session cannot pass.",
 }
+# A process sends positions in these lists and no name: a declared secret that holds one is masked in all that is sent
+_GAPS: tuple[Reason, ...] = get_args(Reason.__value__)
+_COUNTS = tuple(sorted(COUNTS))  # a set has another order in each process
+_NOTES = tuple(NOTES)
 
 
 @dataclass
@@ -166,15 +171,25 @@ class RuntimeGate:
         if dispatch.runtime_gate() is not self:
             parts.append(Evidence(gaps=("PARTIAL_CAPTURE",)))
             notes.add("captureStopped")
-        return {"evidence": _sent(merge(parts)) if parts else None, "notes": sorted(notes)}
+        return {"evidence": _sent(merge(parts)) if parts else None, "notes": sorted(map(_NOTES.index, notes))}
 
 
 def _sent(evidence: Evidence) -> dict[str, Any]:
     return {
         "callSites": list(evidence.call_sites),
-        "gaps": list(evidence.gaps),
-        "counts": dict(evidence.counts),
+        "gaps": [_GAPS.index(gap) for gap in evidence.gaps],
+        "counts": [evidence.counts.get(name) for name in _COUNTS],
     }
+
+
+def _named[Name: str](positions: object, names: tuple[Name, ...]) -> tuple[Name, ...] | None:
+    """The names at the positions another process sent; None when one of them is no position of the list."""
+    if type(positions) is not list:
+        return None
+    given = cast("list[Any]", positions)
+    if any(type(at) is not int or not 0 <= at < len(names) for at in given):
+        return None
+    return tuple([names[at] for at in cast("list[int]", given)])
 
 
 def _received(sent: object) -> Evidence:
@@ -182,10 +197,15 @@ def _received(sent: object) -> Evidence:
     if type(sent) is not dict:
         return Evidence(gaps=("ERROR",))
     fields = cast("dict[str, Any]", sent)
-    sites, gaps = fields.get("callSites"), fields.get("gaps")
-    if type(sites) is not list or type(gaps) is not list:
+    sites, sent_counts = fields.get("callSites"), fields.get("counts")
+    counts = cast("list[Any]", sent_counts if type(sent_counts) is list else [])
+    if type(sites) is not list or len(counts) != len(_COUNTS):
         return Evidence(gaps=("ERROR",))
-    return Evidence(tuple(cast("list[Any]", sites)), tuple(cast("list[Any]", gaps)), cast(Any, fields.get("counts")))
+    gaps: tuple[Reason, ...] | None = _named(fields.get("gaps"), _GAPS)
+    if gaps is None:
+        gaps = ("ERROR",)
+    counted = {name: count for name, count in zip(_COUNTS, counts, strict=True) if count is not None}
+    return Evidence(tuple(cast("list[Any]", sites)), gaps, counted)
 
 
 def judge_session(kinds: Sequence[str], sent: Iterable[object], missing: int) -> tuple[GateResult, ...]:
@@ -198,8 +218,9 @@ def judge_session(kinds: Sequence[str], sent: Iterable[object], missing: int) ->
             notes.add("workerMissing")
             continue
         given = cast("dict[str, Any]", facts)
-        told = given.get("notes")
-        notes.update(note for note in cast("list[Any]", told if type(told) is list else []) if type(note) is str)
+        if (told := _named(given.get("notes"), _NOTES)) is None:
+            parts.append(Evidence(gaps=("ERROR",)))
+        notes.update(told or ())
         if given.get("evidence", 0) is not None:  # None: a process that ran no application
             parts.append(_received(given.get("evidence")))
     if not parts:
@@ -210,5 +231,5 @@ def judge_session(kinds: Sequence[str], sent: Iterable[object], missing: int) ->
         notes.add("sinksOff")
     if "UNAVAILABLE" in merged.gaps:
         notes.add("unavailable")
-    told = tuple(text for name, text in NOTES.items() if name in notes)
-    return tuple(replace(result, details=(*result.details, *told)) for result in judge(kinds, merged))
+    texts = tuple(text for name, text in NOTES.items() if name in notes)
+    return tuple(replace(result, details=(*result.details, *texts)) for result in judge(kinds, merged))
