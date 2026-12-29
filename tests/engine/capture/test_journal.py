@@ -454,6 +454,13 @@ def test_the_journal_is_a_ring_that_keeps_the_newest_events() -> None:
     assert status["droppedEvents"] == 0
 
 
+def test_the_byte_bound_is_named_when_the_count_is_exactly_full() -> None:
+    journal = _journal_module().RuntimeJournal(max_events=2, max_bytes=100)
+    journal.offer_flat({"source": "sql"}, 10, 1)
+    journal.offer_flat({"source": "sql"}, 95, 1)
+    assert journal.status()["bindingBound"] == "BYTES"
+
+
 def test_the_byte_bound_evicts_the_oldest_events() -> None:
     event = {"source": "http", "message": "x" * 100}  # 6 + 4 + 7 + 100 = 117 estimated bytes
     journal = _journal_module().RuntimeJournal(max_events=1000, max_bytes=117 * 3, queue_capacity=1)

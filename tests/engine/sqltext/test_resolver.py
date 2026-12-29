@@ -624,3 +624,16 @@ def test_the_walk_stays_linear() -> None:
     reading = read_chain(outer)
     assert reading.families == frozenset({Dialect.POSTGRESQL})
     assert reading.visited <= 32
+
+
+class UnreadableDialect:
+    @property
+    def dialect(self) -> object:
+        raise RuntimeError("the host's property failed")
+
+
+@pytest.mark.parametrize("unreadable_side", ["connection", "engine"])
+def test_a_dialect_that_cannot_be_read_hides_the_one_that_can(unreadable_side: str) -> None:
+    readable = SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
+    sides = {"connection": readable, "engine": readable, unreadable_side: UnreadableDialect()}
+    assert dialect_source.connection_dialect(sides["connection"], sides["engine"]) is Dialect.UNSUPPORTED

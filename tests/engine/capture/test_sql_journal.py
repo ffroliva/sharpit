@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import json
 from collections.abc import Iterator
@@ -16,6 +17,7 @@ from fastapi import FastAPI  # noqa: E402
 from sharpit import install  # noqa: E402
 from sharpit.engine import sqla  # noqa: E402
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo, internal  # noqa: E402
+from sharpit.engine.capture.journal import RuntimeJournal  # noqa: E402
 from sharpit.engine.sqltext import Dialect  # noqa: E402
 from sharpit.engine.sqltext import effect as effect_module  # noqa: E402
 from sharpit.engine.sqltext.row_limits import MAX_SCAN_LENGTH  # noqa: E402
@@ -439,6 +441,40 @@ def test_sql_journal_a_raising_offer_still_records_the_trace_row_and_is_not_an_s
     assert len(handle.context.capture.sql_trace.rows()) == 1
     assert "sql statement" not in caplog.text
     assert "sql journal" in caplog.text
+
+
+@pytest.mark.parametrize("suspended", [False, True], ids=["source not configured", "journal suspended"])
+def test_sql_journal_a_journal_that_takes_no_sql_costs_no_event_and_counts_the_refusal(
+    monkeypatch: pytest.MonkeyPatch, suspended: bool
+):
+    from sharpit.engine.sources import dispatch  # noqa: PLC0415
+
+    handle, engine = _install(("sql",) if suspended else ("orm",))
+    journal = handle.context.capture.journal
+    if suspended:
+        journal.suspend()
+    build, built = dispatch._journal_event, []  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(dispatch, "_journal_event", lambda *args: built.append(args) or build(*args))
+    _run(engine)
+    _run(engine)
+    assert journal.status()["dropped"] == {"sql": 2}
+    assert journal.status()["recorded"] == {}
+    assert len(handle.context.capture.sql_trace.rows()) == 2
+    assert built == []
+
+
+@pytest.mark.parametrize("state", ["idle", "lock held", "copying"])
+def test_sql_journal_a_refusal_is_counted_as_offer_flat_counts_it(state: str):
+    def dropped(refuse: Any) -> dict[str, int]:
+        journal = RuntimeJournal(sources=("orm",))
+        journal._copying.active = state == "copying"  # pyright: ignore[reportPrivateUsage]
+        with journal._lock if state == "lock held" else contextlib.nullcontext():  # pyright: ignore[reportPrivateUsage]
+            refuse(journal)
+        return journal.status()["dropped"]
+
+    offered = dropped(lambda journal: journal.offer_flat({"source": "sql"}, 9, 0, False))
+    assert offered == ({"sql": 1} if state == "idle" else {"reentrant": 1})
+    assert dropped(lambda journal: journal.count_refused("sql")) == offered
 
 
 def test_sql_journal_event_request_id_only_for_a_request_of_its_own_context():
