@@ -15,7 +15,7 @@ import re
 import threading
 import time
 import uuid
-from collections import Counter, deque
+from collections import Counter, defaultdict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from itertools import pairwise
@@ -360,7 +360,7 @@ class RequestValues:
         self._requests = 0
         self._values_held = 0
         self._too_short = {"valuesTooShort": 0, "credentialsTooShort": 0}
-        self._checks: Counter[Kind] = Counter(dict.fromkeys(_KIND_SALTS, 0))
+        self._checks = defaultdict[Kind, int](int, dict.fromkeys(_KIND_SALTS, 0))  # storing in a Counter is slower
 
     def _refusal(self, info: RequestInfo, entry: _Entry) -> Match | None:
         """The answer for an entry that is not live, holds no value or was stopped; None for one to compare with. Path
@@ -625,7 +625,7 @@ class RequestValues:
         measures = {
             "requests": self._requests,
             "values": self._values_held,
-            "checks": self._checks.total(),
+            "checks": sum(self._checks.values()),
             "sqlChecks": self._checks["sql"],
             "valuesTooShort": sum(self._too_short.values()),
             "credentialsNotHeld": self._too_short["credentialsTooShort"] + self.gaps["credentialsNotCompared"],
