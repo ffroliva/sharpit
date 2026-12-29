@@ -98,7 +98,11 @@ LIMITS = (
         "spawned-child",
         "on POSIX, a command that os.spawn* starts, or os.exec* after os.fork, is not compared: it starts in the child",
     ),
-    Limit("sqlite3-connections", "a connection of sqlite3.dbapi2.connect or sqlite3.Connection is not recorded"),
+    Limit(
+        "sqlite3-connections",
+        "a connection of sqlite3.dbapi2.connect or sqlite3.Connection, a cursor made by sqlite3.Cursor, and a method called"
+        " by the name of these classes, as sqlite3.Connection.execute(connection, sql), are not recorded",
+    ),
     Limit(
         "drivers-inside-sqlalchemy",
         "a driver called in a listener of SQLAlchemy, and a sqlite3, psycopg2 or pyodbc cursor taken out of one of its"

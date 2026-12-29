@@ -82,7 +82,7 @@ accepted entry could hide a new violation behind a known one.
 | `file-calls` | a file call that is not listed, as one that lists, creates, links or removes a directory, and a file that C code opens, as a database file, are not compared | The files sensor listens to the events of the listed calls. C code that opens a file raises none of them. |
 | `imports` | the path of a module that is imported from the interpreter's own folders is not compared, except the temporary name, which ends in a number, under which a first import writes its bytecode file | An import opens many files, which would use up the checks of the request. A first import without cached bytecode writes `x.pyc.<number>` and renames it to `x.pyc`: the first name is compared in both calls, the second in neither. |
 | `spawned-child` | on POSIX, a command that os.spawn* starts, or os.exec* after os.fork, is not compared: it starts in the child | The event is raised in the child process, and what the child counts ends with it. On Windows `os.spawn*` is compared. |
-| `sqlite3-connections` | a connection of sqlite3.dbapi2.connect or sqlite3.Connection is not recorded | sharpit replaces `sqlite3.connect` only. SQLAlchemy opens SQLite through `sqlite3.dbapi2.connect`, and its statements would be counted twice. |
+| `sqlite3-connections` | a connection of sqlite3.dbapi2.connect or sqlite3.Connection, a cursor made by sqlite3.Cursor, and a method called by the name of these classes, as sqlite3.Connection.execute(connection, sql), are not recorded | sharpit replaces `sqlite3.connect` only. SQLAlchemy opens SQLite through `sqlite3.dbapi2.connect`, and its statements would be counted twice. A call that names a class of `sqlite3` goes to its C code and past the class that records. |
 | `drivers-inside-sqlalchemy` | a driver called in a listener of SQLAlchemy, and a sqlite3, psycopg2 or pyodbc cursor taken out of one of its connections, are not recorded | A call below the pool, the engine or the events of SQLAlchemy is taken for its own. A cursor of these drivers is written in C and cannot be watched. |
 | `drivers-beside-an-engine` | while an engine of the same driver is in memory, also a closed one, a pyodbc connection beside it, and a psycopg2 connection opened before the driver was first watched, are not recorded | Of psycopg2 only `connect` can be watched, and of pyodbc nothing. Such a driver is a gap when it is imported and no engine in memory uses it. |
 | `other-drivers` | a database driver that sharpit does not know is not recorded | The list of known drivers is closed; the ledger has a reason for each. |
@@ -108,6 +108,16 @@ A signal is added where a sink could be passed by without one:
 - An untraced `sqlite3` connection that exists when the capture starts is counted, also one that is still being opened,
   unless SQLAlchemy, coverage, pytest or aiosqlite holds it. A closed one is not counted, because it runs no statement,
   but one of a class of the application is, since a question to it could run code of the application.
+- A connection or cursor class of the application stands in front of the class that records, and that one just before the
+  class of `sqlite3`. So the methods of the application run as written, and a statement is recorded as they send it
+  through `super()`, once. In the other order the text from before a rewrite was compared, and a method of the
+  application was skipped. `type(connection)` is a generated subclass with the names of the class of the application. A
+  class that runs code when it is subclassed, by `__init_subclass__` or a metaclass, gets no such subclass: its
+  connections work, are not recorded, and are a `sqlite3` gap.
+- A `connect` that something kept from before the capture is a `sqlite3` gap: a name in a module, and an object such as a
+  `functools.partial`, a class or a container. The walk of the memory that counts the connections finds the object. One
+  that only a variable of a running function holds is not found. The names of a module are read without loading a lazy
+  one, and an error while they are read is a gap too.
 - `sqlite3.connect` is replaced before these connections are counted, so one that it opens during the count is traced.
 - The count needs a walk of the memory, and a later capture takes it over for 60 seconds while the number of references
   to the connection classes and to `connect` stays the same. That number does not tell of a closed connection that is
