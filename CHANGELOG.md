@@ -489,6 +489,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
   for the JVM. The rules ARCH-CODE-006, ARCH-CODE-007, SEC-CONFIG-001 and SEC-CONFIG-009 have new names and keep their
   ids. The category of ARCH-SPRING-015 (immutable settings classes) is "Coding practices" instead of "Spring
   stereotypes". The request timeline shows a savepoint or a separate transaction in words.
+- Database addresses with a password in URL paths, including percent-encoded forms whose password holds an encoded `/`,
+  `?` or `#`, are masked in HTTP exchanges, traces, logs and the runtime journal.
+- Data values in the error message of a failed Alembic upgrade or downgrade, including SQL statements and PostgreSQL
+  `DETAIL:` lines, are hidden while keeping migration log lines readable.
 
 ## [0.12.0] - 2026-12-14
 
