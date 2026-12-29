@@ -210,7 +210,7 @@ def test_two_tests_whose_ids_mask_alike_stay_two_tests(pytester: pytest.Pytester
     pytester.runpytest_inprocess(*run, "--sharpit-baseline=base.json", *other)
     same = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))["baseline"]
     assert [same[key] for key in ("existing", "new", "fixed", "inconclusive")] == [2, 0, 0, 0]
-    pytester.makepyfile(source.replace("FIXED", "True "))
+    pytester.makepyfile(source.replace("FIXED", "True"))
     pytester.runpytest_inprocess(*run, "--sharpit-baseline=base.json", *workers)
     then = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))["baseline"]
     assert [then[key] for key in ("existing", "new", "fixed", "inconclusive")] == [1, 0, 1, 0]
