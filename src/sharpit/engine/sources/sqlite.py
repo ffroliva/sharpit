@@ -199,12 +199,14 @@ def _traced(factory: Any, traced: type) -> type | None:
     if issubclass(factory, traced):
         return factory
     if factory not in _derived:
-        _derived[factory] = None if _notices_a_subclass(factory) else _derive(factory, traced)
+        _derived[factory] = _derive(factory, traced)
     return _derived[factory]
 
 
 def _derive(factory: type, traced: type) -> type | None:
     try:
+        if _notices_a_subclass(factory):
+            return None
         # its own names, as errors and logs show them
         named = {name: getattr(factory, name) for name in ("__module__", "__qualname__", "__doc__")}
         return type(factory.__name__, (factory, traced), {**named, "__slots__": ()})
