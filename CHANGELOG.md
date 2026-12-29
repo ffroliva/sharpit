@@ -377,6 +377,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- With anyio 4.17.0, a synchronous route or an awaitable health check whose worker thread hangs no longer holds the
+  pentest scan or the health answer past its time limit.
 - The SARIF log of a run whose baseline could not be read says `executionSuccessful: false` and names the reason in a
   notification `SHARPIT-BASELINE-UNUSABLE`. It said `true` and did not mention the baseline.
 - The Dependencies page named OSV.dev whatever `SHARPIT_VULNERABILITIES_PROVIDER` was set to. It now names the scanner of

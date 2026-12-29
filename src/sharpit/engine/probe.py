@@ -240,6 +240,51 @@ def _task_done(task: asyncio.Task[Any], on_complete: Callable[[], None]) -> None
 
 
 _PENDING_TASKS: set[asyncio.Task[Any]] = set()
+_CANCELLATION_TURNS = 20  # of the event loop, for host code that ends at its cancellation without a further wait
+
+
+def _hold(task: asyncio.Task[Any], on_complete: Callable[[], None]) -> None:
+    """Reference a host task until it ends (the loop does not), then retrieve its exception."""
+    _PENDING_TASKS.add(task)
+
+    def finish(completed: asyncio.Task[Any]) -> None:
+        _PENDING_TASKS.discard(completed)
+        _task_done(completed, on_complete)
+
+    task.add_done_callback(finish)
+
+
+async def await_host[T](
+    call: Awaitable[T], budget: asyncio.Timeout, on_complete: Callable[[], None] = lambda: None
+) -> T:
+    """``await call`` inside ``budget``, but a cancellation does not wait for host code that catches it and waits on.
+
+    anyio 4.17.0 does that while a worker thread runs. What ends within a few turns of the loop after ``budget``
+    expired still counts; anything else runs on detached. ``on_complete`` runs when the call has really ended.
+    """
+
+    async def run() -> T:
+        return await call
+
+    caller = cast("asyncio.Task[Any]", asyncio.current_task())
+    requests = caller.cancelling()
+    # a coroutine is the task itself: cancelled before its first step inside run(), it would never be awaited
+    task = asyncio.create_task(call if asyncio.iscoroutine(call) else run())
+    _hold(task, on_complete)
+    try:
+        await asyncio.wait({task})
+    except asyncio.CancelledError:
+        task.cancel()
+        # the caller itself was cancelled, perhaps in the same turn as the one request of budget
+        if not budget.expired() or caller.cancelling() - requests > 1:
+            raise
+        for _ in range(_CANCELLATION_TURNS):
+            if task.done():
+                break
+            await asyncio.sleep(0)
+        if not task.done():
+            raise
+    return task.result()
 
 
 def _probe_scope(request: ProbeRequest, caller_scope: Mapping[str, Any], host_root_path: str) -> dict[str, Any]:
@@ -311,17 +356,8 @@ def _detach_timed_out(
 ) -> bool:
     """Cancel a timed-out host task and keep it referenced until it ends; True when it now owns the slot release."""
     _cancel_host(cancel_host, task)
-    _PENDING_TASKS.add(task)
-    if on_complete is None:
-        task.add_done_callback(lambda completed: _PENDING_TASKS.discard(completed))
-        return False
-
-    def finish(completed: asyncio.Task[Any]) -> None:
-        _PENDING_TASKS.discard(completed)
-        _task_done(completed, on_complete)
-
-    task.add_done_callback(finish)
-    return True
+    _hold(task, on_complete or (lambda: None))
+    return on_complete is not None
 
 
 class RequestChannel:

@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import gc
 import os
 import subprocess
 import sys
@@ -26,6 +28,7 @@ from sharpit.engine.collectors.health import (
     DISABLED_REASON,
     ENGINES_ONLY_REASON,
     NEVER_CHECKED,
+    OPERATION,
     HealthService,
     _with_guidance,  # pyright: ignore[reportPrivateUsage]
     aggregate,
@@ -33,6 +36,7 @@ from sharpit.engine.collectors.health import (
     node,
 )
 from sharpit.engine.masking import MASK
+from sharpit.engine.singleflight import SingleFlight
 from sharpit.engine.sqltext import Dialect
 from sharpit.fastapi.adapter import SharpitHandle
 
@@ -233,6 +237,40 @@ def test_awaitable_timeout_down():
 
     part = _components(_check(_service(health_timeout=0.05, health_checks={"slow": lambda: slow()})))["slow"]
     assert (part["status"], part["details"]["error"]) == ("DOWN", "timed out after 0.05s; still running")
+
+
+def test_a_check_that_waits_on_after_its_cancellation_holds_the_flight_but_not_the_answer():
+    async def run() -> tuple[Any, ...]:
+        reported: list[dict[str, Any]] = []
+        asyncio.get_running_loop().set_exception_handler(lambda _loop, context: reported.append(context))
+        release = asyncio.Event()
+
+        async def waits_on() -> bool:  # as anyio 4.17.0 does for a running worker thread
+            while not release.is_set():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await release.wait()
+            raise ValueError("late")
+
+        service = _service(health_timeout=0.05, health_checks={"held": lambda: waits_on()})
+        flight = service._ctx.lazy(f"singleflight:{OPERATION}", SingleFlight)
+        check = asyncio.create_task(service.check())
+        try:
+            ended, _ = await asyncio.wait({check}, timeout=1)
+            while_it_runs = flight.active
+        finally:
+            release.set()
+        part = _components(await check)["held"]
+        for _ in range(20):  # the turns the released check needs to end
+            await asyncio.sleep(0)
+        gc.collect()  # a task that nobody asked for its exception reports it when it is collected
+        return bool(ended), part, while_it_runs, flight.active, reported
+
+    ended, part, while_it_runs, afterwards, reported = asyncio.run(run())
+    assert ended is True
+    assert (part["status"], part["details"]["error"]) == ("DOWN", "timed out after 0.05s; still running")
+    assert while_it_runs == OPERATION
+    assert afterwards == ""
+    assert reported == []
 
 
 def test_details_masked_nested_and_dsn():

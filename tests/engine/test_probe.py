@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import contextvars
+import gc
+import warnings
+from typing import Any
+
 import pytest
 
 from sharpit.engine.paging import BadRequest
-from sharpit.engine.probe import RESTRICTED_HEADERS, ProbeSlots, validate_probe
+from sharpit.engine.probe import RESTRICTED_HEADERS, ProbeSlots, await_host, validate_probe
 
 
 @pytest.mark.parametrize(
@@ -115,3 +122,130 @@ def test_probe_slots_are_bounded_and_release():
     slots.release()
     assert slots.acquire()
     assert slots.count == 4
+
+
+@pytest.mark.parametrize("caller_first", [False, True])
+@pytest.mark.parametrize("late", ["an answer", ValueError("a failure")])
+def test_a_caller_cancelled_in_the_turn_the_budget_expires_stays_cancelled(caller_first: bool, late: object):
+    async def run() -> tuple[bool, bool, int]:
+        budgets: list[asyncio.Timeout] = []
+
+        async def host() -> object:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                if isinstance(late, Exception):
+                    raise late from None
+                return late
+
+        async def caller() -> object:
+            async with asyncio.timeout(None) as budget:
+                budgets.append(budget)
+                return await await_host(host(), budget)
+
+        task = asyncio.create_task(caller())
+        for _ in range(3):  # turns until the host waits
+            await asyncio.sleep(0)
+        loop = asyncio.get_running_loop()
+        steps = [lambda: budgets[0].reschedule(loop.time()), lambda: loop.call_soon(task.cancel)]
+        for step in reversed(steps) if caller_first else steps:
+            step()
+        await asyncio.wait({task})
+        return budgets[0].expired(), task.cancelled(), task.cancelling()
+
+    assert asyncio.run(run()) == (True, True, 1)
+
+
+def test_a_cancellation_that_the_caller_swallowed_before_does_not_count_at_the_time_limit():
+    # characterization; mutant: caller.cancelling() > 1, without the requests from before the call
+    async def host() -> str:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            return "late answer"
+        return "in time"
+
+    async def caller() -> str:
+        task = asyncio.current_task()
+        assert task is not None
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.sleep(0)
+        async with asyncio.timeout(0.01) as budget:
+            return await await_host(host(), budget)
+
+    assert asyncio.run(caller()) == "late answer"
+
+
+def test_a_host_call_that_the_end_of_the_loop_cancels_before_its_first_step_is_not_reported():
+    ended: list[bool] = []
+
+    async def host_check() -> None:
+        raise AssertionError("the loop ends first")
+
+    async def caller() -> None:
+        async with asyncio.timeout(None) as budget:
+            await await_host(host_check(), budget, lambda: ended.append(True))
+
+    async def main() -> None:  # returns at once: asyncio.run() then cancels the caller and the unstarted host task
+        _task = asyncio.create_task(caller())
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        asyncio.run(main())
+        gc.collect()
+
+    assert [str(warning.message) for warning in caught] == []
+    assert ended == [True]
+
+
+_CALLER = contextvars.ContextVar("caller", default="unset")
+
+
+class _PlainAwaitable:
+    def __await__(self) -> Any:
+        yield
+        return _CALLER.get()
+
+
+async def _coroutine() -> str:
+    seen = _CALLER.get()
+    _CALLER.set("host")
+    return seen
+
+
+def _future() -> asyncio.Future[str]:
+    future = asyncio.get_running_loop().create_future()
+    asyncio.get_running_loop().call_soon(future.set_result, "caller")
+    return future
+
+
+@pytest.mark.parametrize("call", [_coroutine, _PlainAwaitable, _future])
+def test_await_host_takes_any_awaitable_and_keeps_the_callers_context(call: Any):
+    # characterization; mutant: a coroutine is the only accepted awaitable
+    async def run() -> tuple[str, str, list[bool]]:
+        ended: list[bool] = []
+        _CALLER.set("caller")
+        async with asyncio.timeout(5) as budget:
+            result = await await_host(call(), budget, lambda: ended.append(True))
+        await asyncio.sleep(0)
+        return result, _CALLER.get(), ended
+
+    assert asyncio.run(run()) == ("caller", "caller", [True])
+
+
+def test_await_host_refuses_a_future_of_another_loop_at_once():
+    # characterization; mutant: asyncio.ensure_future(call), which waits for the whole budget
+    other = asyncio.new_event_loop()
+    ended: list[bool] = []
+
+    async def run() -> None:
+        async with asyncio.timeout(0.2) as budget:
+            await await_host(other.create_future(), budget, lambda: ended.append(True))
+
+    try:
+        with pytest.raises(RuntimeError, match="attached to a different loop"):
+            asyncio.run(run())
+    finally:
+        other.close()
+    assert ended == [True]
