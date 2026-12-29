@@ -413,12 +413,12 @@ def _handler(folder: Path, call: Callable[[Path, str], bool]) -> Callable[[str],
     return raw
 
 
-def _run(folder: Path) -> dict[str, Any]:
+def _run(folder: Path, *names: str) -> dict[str, Any]:
     (folder / "uploads").mkdir()
     clinic = Planted(folder, Hook())
     out: dict[str, Any] = {}
     with clinic.client() as client:
-        for name, value, call in REAL:
+        for name, value, call in [row for row in REAL if not names or row[0] in names]:
             clinic.app.get(f"/{name}")(_handler(folder, call))
             assert client.get("/owners?name=Davis").status_code == 200
             told = client.get(f"/{name}", params={"q": value}).json()
@@ -430,18 +430,37 @@ def _run(folder: Path) -> dict[str, Any]:
     return out
 
 
+def _import_twice(folder: Path) -> list[Any]:
+    """The import of ``REAL`` in two more applications: the first finds no bytecode and writes it, the second finds it.
+    With each result, how many bytecode files of the module there are then."""
+    sys.dont_write_bytecode = False
+    # what PYTHONPYCACHEPREFIX sets, but only now: the libraries above keep their bytecode, which saves seconds; and a
+    # folder of the interpreter, as the one that holds it otherwise
+    sys.pycache_prefix = sys.exec_prefix = str(folder / "cache")
+    out: list[Any] = []
+    for run in ("first", "second"):
+        sys.modules.pop("encodings.cp1250")
+        (folder / run).mkdir()
+        told, (status, *_) = _run(folder / run, "import")["import"]
+        out.append([told, status, len(list((folder / "cache").rglob("cp1250.*.pyc")))])
+    return out
+
+
 if __name__ == "__main__":
-    print(json.dumps(_run(Path(sys.argv[1]))))
+    print(json.dumps({**_run(Path(sys.argv[1])), "import twice": _import_twice(Path(sys.argv[1]))}))
     sys.exit()
 
 
 @pytest.fixture(scope="module")
 def real(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+    """What this file prints as a script. No bytecode is written before ``_import_twice``: that file is compared, and
+    only an interpreter that never imported the module writes it."""
     here = Path(__file__).parent
     paths = os.pathsep.join([str(here), str(here.parent), os.environ.get("PYTHONPATH", "")])
     done = subprocess.run(
         [sys.executable, __file__, str(tmp_path_factory.mktemp("limits"))],
-        capture_output=True, text=True, timeout=100, check=False, env={**os.environ, "PYTHONPATH": paths},
+        capture_output=True, text=True, timeout=100, check=False,
+        env={**os.environ, "PYTHONPATH": paths, "PYTHONDONTWRITEBYTECODE": "1"},
     )  # fmt: skip
     assert done.returncode == 0, done.stderr[-3000:]
     return json.loads(done.stdout.splitlines()[-1])
@@ -461,6 +480,11 @@ def test_limit_file_calls(real: dict[str, Any], name: str) -> None:
 
 def test_limit_imports(real: dict[str, Any]) -> None:
     _really(real, "import", "imports")
+
+
+def test_the_bytecode_file_of_a_first_import_is_outside_the_limit(real: dict[str, Any]) -> None:
+    """A real first import, which finds no bytecode and writes it. The second one finds it, and is the control."""
+    assert real["import twice"] == [[True, "VIOLATION", 1], [True, "PASS", 1]]
 
 
 @pytest.mark.parametrize("name", ["template", "loader"])

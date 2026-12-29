@@ -89,7 +89,11 @@ LIMITS = (
         "a file call that is not listed, as one that lists, creates, links or removes a directory, and a file that C"
         " code opens, as a database file, are not compared",
     ),
-    Limit("imports", "the path of a module that is imported from the interpreter's own folders is not compared"),
+    Limit(
+        "imports",
+        "the path of a module that is imported from the interpreter's own folders is not compared, except the"
+        " temporary name, which ends in a number, under which a first import writes its bytecode file",
+    ),
     Limit(
         "spawned-child",
         "on POSIX, a command that os.spawn* starts, or os.exec* after os.fork, is not compared: it starts in the child",

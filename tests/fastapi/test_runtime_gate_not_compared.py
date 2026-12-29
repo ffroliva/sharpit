@@ -16,6 +16,8 @@ import pytest
 from test_runtime_gate_pass_gaps import _refused, gap_and_control
 from test_runtime_gate_planted import INJECTED, Planted, _judge, hook, planted  # noqa: F401
 
+from sharpit.engine.sources import sqlite
+
 pytestmark = [pytest.mark.needs_sqlalchemy, pytest.mark.usefixtures("no_early_sqlite")]
 
 TOKEN = "planted-word"  # held for redaction only, and the only value of its request
@@ -96,6 +98,27 @@ def test_a_replaced_sqlite3_connect_is_in_the_ledger(
         _refused(*answers, "sqlite3")
     else:
         assert _judge(answers).status == "VIOLATION"
+
+
+@gap_and_control
+def test_a_count_that_was_used_again_is_in_the_ledger(
+    planted: Callable[..., Planted], monkeypatch: pytest.MonkeyPatch, gap: bool
+) -> None:
+    """Only a holder without request values is left, and its count is of a scan that left a connection out.
+    ``control``: that scan had counted every one."""
+    clinic = planted()
+    with clinic.client() as client:
+        assert client.get("/owners?name=Davis").status_code == 200
+        sqlite.detach_all()
+        sqlite.attach("other", exact=False)
+        sqlite.detach("other")
+        monkeypatch.setattr(sqlite, "_left_out", gap)
+        sqlite.attach("other", exact=False)
+        answers = clinic.answers(client)
+    if gap:
+        _refused(*answers, "sqlite3")
+    else:
+        assert _judge(answers).status == "PASS"
 
 
 @gap_and_control

@@ -79,7 +79,7 @@ accepted entry could hide a new violation behind a known one.
 | `applications-without-sharpit` | an application without sharpit is not seen, whatever its requests do | Only `sharpit.install(app)` tells sharpit of an application. The session cannot tell that a test called another one. |
 | `other-arguments` | the environment, working directory and input of a command, and the headers and body of an outbound call, are not compared | The sensors compare the arguments of a command and the URL of a call. |
 | `file-calls` | a file call that is not listed, as one that lists, creates, links or removes a directory, and a file that C code opens, as a database file, are not compared | The files sensor listens to the events of the listed calls. C code that opens a file raises none of them. |
-| `imports` | the path of a module that is imported from the interpreter's own folders is not compared | An import opens many files, which would use up the checks of the request. |
+| `imports` | the path of a module that is imported from the interpreter's own folders is not compared, except the temporary name, which ends in a number, under which a first import writes its bytecode file | An import opens many files, which would use up the checks of the request. A first import without cached bytecode writes `x.pyc.<number>` and renames it to `x.pyc`: the first name is compared in both calls, the second in neither. |
 | `spawned-child` | on POSIX, a command that os.spawn* starts, or os.exec* after os.fork, is not compared: it starts in the child | The event is raised in the child process, and what the child counts ends with it. On Windows `os.spawn*` is compared. |
 | `sqlite3-connections` | a connection of sqlite3.dbapi2.connect or sqlite3.Connection is not recorded | sharpit replaces `sqlite3.connect` only. SQLAlchemy opens SQLite through `sqlite3.dbapi2.connect`, and its statements would be counted twice. |
 | `drivers-inside-sqlalchemy` | a driver called in a listener of SQLAlchemy, and a sqlite3, psycopg2 or pyodbc cursor taken out of one of its connections, are not recorded | A call below the pool, the engine or the events of SQLAlchemy is taken for its own. A cursor of these drivers is written in C and cannot be watched. |
@@ -104,11 +104,24 @@ A signal is added where a sink could be passed by without one:
 - `raw_connection()` of an engine is seen outside a request too, because the connection can be used inside one.
 - A command that names no program, as one made only of `NAME=value`, gives no row and is counted.
 - `sqlite3.connect` is compared with sharpit's own function when a report is made: another library may have replaced it.
+- An untraced `sqlite3` connection that exists when the capture starts is counted, also one that is still being opened,
+  unless SQLAlchemy, coverage, pytest or aiosqlite holds it. A closed one is not counted, because it runs no statement,
+  but one of a class of the application is, since a question to it could run code of the application.
+- `sqlite3.connect` is replaced before these connections are counted, so one that it opens during the count is traced.
+- The count needs a walk of the memory, and a later capture takes it over for 60 seconds while the number of references
+  to the connection classes and to `connect` stays the same. That number does not tell of a closed connection that is
+  opened again, nor of one that comes while one of SQLAlchemy, coverage, pytest or aiosqlite goes. With request-value
+  matching on, a capture therefore never takes over a count whose walk left such a connection out: it makes a new one.
+  A connection that comes while another reference to its class goes, such as a name bound to the class, is not noticed.
+- With request-value matching off the gate cannot pass, and a capture takes over that count too. Otherwise a suite that
+  installs an application for each test would walk the memory each time. When a capture with request-value matching
+  joins such a one, a new count is made; a count taken over in this way is a `sqlite3` gap for as long as it is in force.
 - CPython drops a new audit hook without a word when an earlier hook raises an error. sharpit raises one event of its own
   after it added its hook, and counts every sensor when the hook does not hear it.
 - A text that was cut is counted also when a credential, held for redaction only, is the only value of the request.
 - A path under the prefixes of the interpreter is compared during a request, except where its import system opens a
-  module. Python in a container image is installed in `/usr/local`, where an application may keep data.
+  module. The temporary name of the bytecode file that a first import writes is compared: a request value that names the
+  module is seen there. Python in a container image is installed in `/usr/local`, where an application may keep data.
   A credential that is an ordinary word stands in many paths of the libraries: it adds to the ledger and gives no row.
 
 **A session that imports aiohttp cannot pass.** The sensor does not watch a coroutine beside a tool that listens to

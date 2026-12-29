@@ -177,15 +177,25 @@ def _corpora() -> list[str]:
 
 
 def _is_the_text_with_parts_hidden(text: str, shown: str) -> bool:
-    parts = [re.escape(part) for part in re.split(r"[*]{6,}", shown)]  # a mark can stand next to a star of the text
-    return re.fullmatch(".*?".join(parts), text, re.DOTALL) is not None
+    first, *rest = re.split(r"[*]{6,}", shown)  # a mark can stand next to a star of the text
+    if not rest:
+        return text == shown
+    *inner, last = rest
+    at = len(first)
+    for part in inner:  # each at its first place: a pattern of them all takes minutes to find that a text is none
+        if (found := text.find(part, at)) < 0:
+            return False
+        at = found + len(part)
+    return text.startswith(first) and text.endswith(last) and at + len(last) <= len(text)
 
 
 @pytest.mark.parametrize("texts", [_generated(20_000), _corpora()], ids=["generated", "corpora"])
 def test_it_only_hides_and_once_is_enough(texts: list[str]) -> None:
     masker = Masker(Exposure.MASKED, True)
-    texts = [*texts, *(masker.mask_text(text) or "" for text in texts)]  # what an output passes to it
+    texts = list(dict.fromkeys(texts))  # the corpora repeat most of their rows: each text once
+    texts = list(dict.fromkeys([*texts, *(masker.mask_text(text) or "" for text in texts)]))  # what an output passes
     shown = [more(text) for text in texts]
-    assert [a for a, b in zip(texts, shown, strict=True) if not _is_the_text_with_parts_hidden(a, b)] == []
+    changed = [(a, b) for a, b in zip(texts, shown, strict=True) if a != b]  # one that is shown as it is hides nothing
+    assert [a for a, b in changed if not _is_the_text_with_parts_hidden(a, b)] == []
     assert [text for text in shown if more(text) != text] == []
-    assert sum(a != b for a, b in zip(texts, shown, strict=True)) > 100  # the texts reach the rule
+    assert len(changed) > 100  # the texts reach the rule

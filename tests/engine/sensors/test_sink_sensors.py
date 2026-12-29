@@ -200,19 +200,35 @@ def test_a_file_row_for_the_129th_request_is_recorded_without_a_match() -> None:
     assert rows[0]["target"] == "./reports/needle.csv"
 
 
-def test_a_module_the_interpreter_imports_is_left_out_and_spends_no_check() -> None:
-    sensor = files("q=python")
+def by_the_import_system(sensor: FilesSensor, event: str, *args: Any) -> list[Any]:
+    """What ``sensor`` records of an event that the loader of the interpreter raises."""
     body = "def get_data(record, *event): return record(*event)"
     loader: dict[str, Any] = {"__name__": SourceFileLoader.get_data.__module__}
     exec(compile(body, "<frozen importlib._bootstrap_external>", "exec"), loader)
     token = REQUEST.set(_SENSOR_REQUESTS[id(sensor)])
     try:
-        path = os.path.join(sys.prefix, "python", "x.py")
-        assert list(loader["get_data"](sensor.record, "open", (path, "rb", 0))) == []
+        return list(loader["get_data"](sensor.record, event, args))
     finally:
         REQUEST.reset(token)
+
+
+def test_a_module_the_interpreter_imports_is_left_out_and_spends_no_check() -> None:
+    sensor = files("q=python")
+    assert by_the_import_system(sensor, "open", os.path.join(sys.prefix, "python", "x.py"), "rb", 0) == []
     assert sensor_values(sensor).status()["checks"] == 0
     assert len(run(sensor, "open", "/work/app/python/x.py", "r", 0)) > 1
+
+
+def test_the_bytecode_file_that_a_first_import_writes_is_compared() -> None:
+    """The limit ``imports`` of the runtime gate: CPython writes ``x.cpython-313.pyc.<number>`` and renames it. The name
+    it has then is not compared."""
+    sensor = files("q=codec")
+    cached = os.path.join(sys.prefix, "encodings", "__pycache__", "codec.cpython-313.pyc")
+    assert by_the_import_system(sensor, "open", cached, "rb", 0) == []
+    written = by_the_import_system(sensor, "open", f"{cached}.140234", None, os.O_CREAT | os.O_WRONLY)
+    assert [row["source"] for row in written] == ["files", "security-sinks"]
+    moved = by_the_import_system(files("q=codec"), "os.rename", f"{cached}.140234", cached)
+    assert [row["kind"] for row in moved] == ["move from", "file-path"]
 
 
 @pytest.mark.parametrize("name", ["etc/python.conf", "python/x.py"])

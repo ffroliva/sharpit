@@ -66,6 +66,7 @@ _POOL_MODULES = ("sqlalchemy.pool", "sqlalchemy.engine")  # a connection they op
 _CALLER_FRAMES = 32
 _RESCAN_SECONDS = 60.0
 _SKIPPED_MODULES = ("sqlite3", "sqlite3.dbapi2", "_sqlite3")
+_CLOSED = "Cannot operate on a closed database."  # CPython 3.12 to 3.14; one still in ``__init__`` has another text
 
 _lock = threading.Lock()
 _holders: set[str] = set()
@@ -76,6 +77,8 @@ _count_failed = False
 _early: list[str] = []  # early aliases, found once per attach (limitations() runs on every SQL Trace GET)
 _scanned_at: float | None = None  # monotonic time of the last heap and module scan
 _scanned_references: tuple[int, ...] = ()  # what ``_references`` answered then
+_left_out = False  # whether that scan found a connection it did not count: no exact holder uses it again then
+_used_again = False  # whether the count in force is of such a scan, made for an earlier attach
 _passed_through = False
 # shortcut: one derived class per caller factory class, unbounded; factories are few per process
 _derived: dict[tuple[type, type], type] = {}
@@ -251,17 +254,36 @@ def _make_connect(real: Callable[..., sqlite3.Connection]) -> Callable[..., sqli
     return connect
 
 
+def _is_closed(connection: Any) -> bool:
+    """Whether ``connection`` is proven to be closed; any thread may ask, and any other answer or error is no proof.
+
+    shortcut: one of a class of the application is never said to be closed, for its attributes may run code of the
+    application; look closer when such a class is reported without a cause.
+    """
+    if type(connection) is not sqlite3.Connection:
+        return False
+    try:
+        _ = connection.total_changes  # never ``row_factory``: CPython 3.14 crashes on one still in ``__init__``
+    except Exception as error:  # noqa: BLE001 - the text below is the only proof
+        return str(error) == _CLOSED
+    return False
+
+
 def _count_preexisting() -> int:
-    """Connections that already exist, minus those owned by coverage, pytest, aiosqlite or SQLAlchemy."""
+    """Open connections that already exist, minus those owned by coverage, pytest, aiosqlite or SQLAlchemy."""
+    global _left_out  # noqa: PLW0603
     connection, traced = sqlite3.Connection, _TracedConnectionMixin
-    # never isinstance or a set of classes: a proxy's __class__, a metaclass's __hash__ would run their own code; never
-    # id() for each object either: it raises an audit event, which a hook of the host would answer that often
-    found = [obj for obj in cast("list[object]", gc.get_objects()) if issubclass(type(obj), connection)]
-    conns = [obj for obj in found if not issubclass(type(obj), traced)]
-    if not conns:  # gc.get_referrers() with no arguments would still walk the whole heap
-        return 0
-    owned = _owned_elsewhere(conns)
-    return sum(id(conn) not in owned for conn in conns)
+    # A connection refers to its class: this walk in C finds what a loop over gc.get_objects() finds, in a third of the
+    # time. Never isinstance: the __class__ of a proxy would run its own code
+    found = [obj for obj in gc.get_referrers(*_untraced_classes()) if issubclass(type(obj), connection)]
+    untraced = [obj for obj in found if not issubclass(type(obj), traced)]  # one may hold such a class, as an attribute
+    conns = [obj for obj in untraced if not _is_closed(obj)]
+    # gc.get_referrers() with no arguments would still walk the whole heap
+    owned = _owned_elsewhere(conns) if conns else set[int]()
+    early = sum(id(conn) not in owned for conn in conns)
+    if early < len(untraced):
+        _left_out = True  # never False here: a scan that ends late must not speak for the next one
+    return early
 
 
 def _owned_elsewhere(conns: list[object]) -> set[int]:
@@ -302,7 +324,9 @@ def _references() -> tuple[int, ...]:
     """Changes when a connection the source does not trace, or a name bound to ``connect``, comes or goes: a connection
     refers to its class. No walk, so every attach can ask whether the last scan still holds.
 
-    shortcut: one that comes while another goes is not noticed; count per connection when that is not enough.
+    shortcut: a connection that comes while a name bound to its class goes is not noticed; scan at each attach when that
+    is not enough. While a counted connection goes the count stays right. After ``_left_out`` one that was not counted
+    can be opened again, or go while another comes: ``attach`` says who may use the scan again then.
     """
     return (*(sys.getrefcount(kind) for kind in _untraced_classes()), sys.getrefcount(dbapi2.connect))
 
@@ -320,31 +344,43 @@ def _scan() -> tuple[int, bool, list[str]]:
     return count, failed, aliases
 
 
-def attach(holder: str = "api") -> bool:
-    """Patch ``sqlite3.connect`` for ``holder``; True when this call did the patching (a second holder shares it)."""
-    global _real, _patched, _preexisting, _count_failed, _early, _scanned_at, _scanned_references
+def attach(holder: str = "api", *, exact: bool = True) -> bool:
+    """Patch ``sqlite3.connect`` for ``holder``; True when this call did the patching (a second holder shares it).
+
+    The last scan is used again for a minute while ``_references`` answers the same. ``exact`` is for a holder whose
+    gate can pass on the count: it never takes a scan that left a connection out, and has a new one made when the holder
+    before it did. Without it such a scan is used again too, for an application installed for each test of a suite would
+    walk the whole memory each time.
+    """
+    global _real, _patched, _preexisting, _count_failed, _early
+    global _scanned_at, _scanned_references, _left_out, _used_again
     if not AVAILABLE:
         return False
     with _lock:
         _holders.add(holder)
-        if _real is not None:
+        patching = _real is None
+        if patching:
+            real = sqlite3.connect
+            made = _make_connect(real)
+            sqlite3.connect = made  # type: ignore[assignment]
+            _real, _patched = real, made  # state only once the patch is in
+        elif not (exact and _used_again):
             return False
+        patched = _patched
+        # Only now: what was opened before the patch is seen below, and what is opened after it is traced
         references = _references()
         recent = _scanned_at is not None and time.monotonic() - _scanned_at < _RESCAN_SECONDS
-        fresh = recent and references == _scanned_references
-    # the heap walk runs outside the lock; a re-attach right after a detach reuses the last scan
-    scanned = (_preexisting, _count_failed, _early) if fresh else _scan()
+        if recent and references == _scanned_references and not (exact and _left_out):
+            _used_again = _left_out
+            return True
+        _preexisting, _count_failed, _early = 0, True, []  # not known until the scan ends
+        _scanned_at, _left_out, _used_again = None, False, False
+    scanned = _scan()  # the heap walk runs outside the lock
     with _lock:
-        if _real is not None or holder not in _holders:  # another attach won, or this holder already left
-            return False
-        real = sqlite3.connect
-        patched = _make_connect(real)
-        sqlite3.connect = patched  # type: ignore[assignment]
-        _real, _patched = real, patched  # state only once the patch is in
-        _preexisting, _count_failed, _early = scanned
-        if not fresh:
+        if _patched is patched:  # else this holder already left, and another attach may be scanning
+            _preexisting, _count_failed, _early = scanned
             _scanned_at, _scanned_references = time.monotonic(), references
-        return True
+    return patching
 
 
 def detach(holder: str = "api") -> bool:
@@ -365,15 +401,13 @@ def detach(holder: str = "api") -> bool:
 
 
 def detach_all(*, keep_scan: bool = False) -> None:
-    """Restore ``sqlite3.connect`` and forget holders, optionally retaining the cached scan as true of this moment."""
-    global _scanned_at, _scanned_references
+    """Restore ``sqlite3.connect`` and forget holders; the next attach scans again unless ``keep_scan``."""
+    global _scanned_at
     with _lock:
         _holders.clear()
     detach("")
     if not keep_scan:
-        _scanned_at = None  # the next attach scans again
-    elif AVAILABLE:
-        _scanned_references = _references()  # only what comes or goes after this asks for a new scan
+        _scanned_at = None
 
 
 def is_attached() -> bool:
@@ -383,6 +417,11 @@ def is_attached() -> bool:
 def is_replaced() -> bool:
     """Another library put its own function in the place of the tracing one: what it opens may not be traced."""
     return _patched is not None and sqlite3.connect is not _patched
+
+
+def is_scan_used_again() -> bool:
+    """The count is of an earlier scan that left a connection out: one that is open now may be missing in it."""
+    return _used_again
 
 
 def preexisting_connections() -> int:

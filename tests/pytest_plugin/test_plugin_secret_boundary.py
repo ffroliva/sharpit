@@ -9,6 +9,7 @@ from typing import get_args
 from urllib.parse import quote
 
 import pytest
+from tests.pytest_plugin.inprocess import without_driver_modules
 
 from sharpit.engine.testsession import facts, gate_apps, outcome, redact, runtime_gate
 from sharpit.engine.testsession.gates import Budget
@@ -28,6 +29,13 @@ def pytest_testnodedown(node, error):
     sent = {key: value for key, value in node.workeroutput.items() if "sharpit" in key}
     pathlib.Path(f"sent-{node.gateway.id}.json").write_text(json.dumps(sent), encoding="utf-8")
 """
+
+
+@pytest.fixture(autouse=True)
+def _isolated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The nested runs share this process's modules. A run with ``-n`` has its controller here, and its workers are
+    processes as ever: an interpreter for the controller alone costs more than most of these runs."""
+    without_driver_modules(monkeypatch)
 
 
 def _windows(text: str) -> list[str]:
@@ -141,7 +149,7 @@ def test_no_output_holds_part_of_a_value(pytester: pytest.Pytester, workers: tup
     status = f"--sharpit-expected-status=GET /route-mark/{VALUE}=200"
     unknown = (f"--sharpit-baseline=warning-mark-{SHORT}.json", "--sharpit-http-security", status)
     extra = ("--sharpit-write-baseline=base.json",) if known else unknown
-    result = pytester.runpytest_subprocess(*RUN, "--sharpit-max-queries=2", *extra, *workers)
+    result = pytester.runpytest_inprocess(*RUN, "--sharpit-max-queries=2", *extra, *workers)
     found = _outputs(pytester, result, before=before)
     marks = ("title", "route", "message", "sql", "id", "file", "fixture", "reason")
     joined = "\n".join(found.values()).replace("\\", "")
@@ -170,9 +178,7 @@ def test_no_error_message_holds_a_declared_value(pytester: pytest.Pytester, work
     body, options = ERRORS[says]
     pytester.makeini(INI)
     pytester.makepyfile(test_app=f"import pytest\n{body}\n")
-    # only what the run says is read: without a worker it needs no process of its own
-    run = pytester.runpytest_subprocess if workers else pytester.runpytest_inprocess
-    result = run(*f"--sharpit --sharpit-no-advisors -q {options} {workers}".split())
+    result = pytester.runpytest_inprocess(*f"--sharpit --sharpit-no-advisors -q {options} {workers}".split())
     lines = [line for line in (*result.outlines, *result.errlines) if says in line]
     assert result.ret != 0
     assert {tuple(_windows(line)) for line in lines} == {()}
@@ -191,7 +197,7 @@ def test_two_tests_whose_ids_mask_alike_stay_two_tests(pytester: pytest.Pytester
         """
     pytester.makepyfile(source.replace("FIXED", "False"))
     run = (*RUN, "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report-only", "-p", "no:cacheprovider")
-    first = pytester.runpytest_subprocess(*run, "--sharpit-write-baseline=base.json", *workers)
+    first = pytester.runpytest_inprocess(*run, "--sharpit-write-baseline=base.json", *workers)
     report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
     assert len({test["nodeId"] for test in report["tests"]}) == 1, "the two ids must mask alike"
     assert report["totals"]["tests"] == 2
@@ -201,11 +207,11 @@ def test_two_tests_whose_ids_mask_alike_stay_two_tests(pytester: pytest.Pytester
     assert len({row["owner"] for row in rows}) == 2
     # the other kind of run reads the same baseline: the same tests, then one of them fixed
     other = () if workers else ("-n", "1")
-    pytester.runpytest_subprocess(*run, "--sharpit-baseline=base.json", *other)
+    pytester.runpytest_inprocess(*run, "--sharpit-baseline=base.json", *other)
     same = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))["baseline"]
     assert [same[key] for key in ("existing", "new", "fixed", "inconclusive")] == [2, 0, 0, 0]
     pytester.makepyfile(source.replace("FIXED", "True "))
-    pytester.runpytest_subprocess(*run, "--sharpit-baseline=base.json", *workers)
+    pytester.runpytest_inprocess(*run, "--sharpit-baseline=base.json", *workers)
     then = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))["baseline"]
     assert [then[key] for key in ("existing", "new", "fixed", "inconclusive")] == [1, 0, 1, 0]
 
@@ -227,7 +233,7 @@ def test_routes_that_mask_alike_are_still_judged_apart(pytester: pytest.Pytester
         """
     )
     expected = [f"--sharpit-expected-status=GET {route}=200" for route in (good, bad)]
-    pytester.runpytest_subprocess(*RUN, "--sharpit-http-security", *expected, *workers)
+    pytester.runpytest_inprocess(*RUN, "--sharpit-http-security", *expected, *workers)
     report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
     advisor = next(a for a in report["advisors"] if a["advisor"] == "http-security")
     assert [finding["ruleId"] for finding in advisor["findings"]] == ["HTTP-SEC-002"]
@@ -244,11 +250,11 @@ def test_a_value_of_sharpit_words_keeps_its_label_and_its_baseline_entry(pyteste
     pytester.makeini(f"[pytest]\nsharpit_canaries =\n{declared}")
     pytester.makepyfile(test_a=f"def test_a(): print({OWN_WORDS!r})\n")
     run = (*RUN, "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report-only")
-    pytester.runpytest_subprocess(*run, "--sharpit-write-baseline=base.json", "-n", "1")
+    pytester.runpytest_inprocess(*run, "--sharpit-write-baseline=base.json", "-n", "1")
     messages = [f["message"] for f in json.loads((pytester.path / "report.json").read_text("utf-8"))["findings"]]
     assert [label for label in LABELS if not any(f"'{label}'" in message for message in messages)] == []
     pytester.makepyfile(test_a="def test_a(): print('***')\n")
-    pytester.runpytest_subprocess(*run, "--sharpit-baseline=base.json", "-n", "1")
+    pytester.runpytest_inprocess(*run, "--sharpit-baseline=base.json", "-n", "1")
     assert json.loads((pytester.path / "report.json").read_text("utf-8"))["baseline"]["fixed"] == len(LABELS)
 
 
@@ -281,7 +287,10 @@ def test_of_the_runtime_gate_only_the_keys_of_its_section_are_exempt_from_maskin
 
 
 def test_an_undeclared_run_matches_the_golden_file(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The golden file holds what a run writes that declares no value; the time and the version are cut."""
+    """The golden file holds what a run writes that declares no value; the time and the version are cut.
+
+    Each run has a process of its own: the report also tells which libraries its process has loaded.
+    """
     monkeypatch.setenv("SHARPIT_IDENTITY_KEY", "0123456789abcdef" * 4)
     monkeypatch.setenv("COLUMNS", "80")
     pytester.makeini("[pytest]\n")

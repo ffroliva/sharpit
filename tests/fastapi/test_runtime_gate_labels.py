@@ -31,6 +31,8 @@ from sharpit.engine.sensors.sinks.checks import CHECK_GROUPS
 from sharpit.engine.sensors.sinks.drivers import DRIVERS
 from sharpit.engine.testsession.runtime_gate import SINK_KIND, WATCHED, evaluate
 
+pytestmark = pytest.mark.needs_sqlalchemy  # as the module whose application it uses
+
 HTTPX2 = """
 class Client:
     def send(self, request): return request
@@ -187,7 +189,6 @@ if __name__ == "__main__":
     sys.exit()
 
 
-@pytest.mark.needs_sqlalchemy
 def test_a_value_planted_in_each_call_a_pass_names_is_a_violation(tmp_path: Path) -> None:
     here = Path(__file__).parent
     paths = os.pathsep.join([str(here), str(here.parent), os.environ.get("PYTHONPATH", "")])

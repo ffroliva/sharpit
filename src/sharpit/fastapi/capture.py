@@ -592,7 +592,7 @@ class CaptureWiring:
         ctx.capture.suspended_sources.discard("sqlite3")
         try:
             dispatch.add_context(ctx)  # raw sqlite3 needs no SQLAlchemy: route its statements here too
-            sqlite.attach(sqlite_holder(ctx))
+            sqlite.attach(sqlite_holder(ctx), exact=ctx.settings.agent_security_sinks_request_values)
         except Exception as exc:  # noqa: BLE001 - the host's startup never fails on sharpit
             self.hook_failed("sql listeners", exc)
 
