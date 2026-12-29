@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
+from tests.pytest_plugin.inprocess import WithoutEarlier
 
 from sharpit.engine import sqla
 from sharpit.engine.capture.sqltrace import category_of
@@ -376,6 +377,14 @@ def _count_of_the_next_attach() -> int:
     return sqlite.preexisting_connections()
 
 
+@pytest.fixture
+def no_leftovers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scan sees no connection of an earlier test. One that it leaves out (closed, or of an owner) makes every
+    attach scan again: a test of that reuse then fails, and a test of what ends the reuse passes without its rule."""
+    monkeypatch.setattr(sqlite, "gc", WithoutEarlier())
+
+
+@pytest.mark.usefixtures("no_leftovers")
 def test_an_open_connection_that_comes_while_a_closed_one_goes_is_counted():
     closed = sqlite3.dbapi2.connect(":memory:")
     closed.close()
@@ -388,6 +397,7 @@ def test_an_open_connection_that_comes_while_a_closed_one_goes_is_counted():
         early.close()
 
 
+@pytest.mark.usefixtures("no_leftovers")
 @pytest.mark.parametrize("module", ["coverage.sqlitedb", "sqlalchemy.pool.base"])
 def test_an_open_connection_that_comes_while_one_of_an_owner_goes_is_counted(module: str):
     owner = _owner_in(module)
@@ -401,6 +411,7 @@ def test_an_open_connection_that_comes_while_one_of_an_owner_goes_is_counted(mod
         early.close()
 
 
+@pytest.mark.usefixtures("no_leftovers")
 @pytest.mark.parametrize("reset", [False, True])
 @pytest.mark.parametrize("closed_before_the_scan", [True, False])
 def test_a_closed_connection_that_is_opened_again_is_counted(closed_before_the_scan: bool, reset: bool):
@@ -460,6 +471,7 @@ def test_an_attach_that_is_undone_while_the_memory_is_walked_leaves_nothing(monk
     assert len(calls) == 2
 
 
+@pytest.mark.usefixtures("no_leftovers")
 @pytest.mark.parametrize("owned", [False, True])
 def test_a_scan_that_left_a_connection_out_is_not_used_again(owned: bool, monkeypatch: pytest.MonkeyPatch):
     """The closed one can be opened again, and that of an owner can go while one of the application comes: neither
@@ -491,23 +503,13 @@ def test_a_scan_keeps_nothing_of_a_closed_connection_alive():
     assert gone() is None
 
 
+@pytest.mark.usefixtures("no_leftovers")
 def test_detaching_between_test_installs_reuses_the_sqlite_scan(monkeypatch: pytest.MonkeyPatch):
-    calls = 0
-    real_scan = sqlite._scan
-
-    def counting_scan() -> tuple[int, bool, list[str]]:
-        nonlocal calls
-        calls += 1
-        return real_scan()
-
-    monkeypatch.setattr(sqlite, "_scan", counting_scan)
-    sqlite.detach_all()
-    gc.collect()  # as in ``_scan_calls``
+    calls = _scan_calls(monkeypatch)
     sqlite.attach(HOLDER)
-    scans_before_reset = calls
     sqlite.detach_all(keep_scan=True)  # the test reset runs between separate tests that each install sharpit
     sqlite.attach(HOLDER)
-    assert calls == scans_before_reset
+    assert len(calls) == 1
 
 
 def _scan_calls(monkeypatch: pytest.MonkeyPatch) -> list[None]:
@@ -528,6 +530,7 @@ class _AppConnection(sqlite3.Connection):
     """An application's own connection factory."""
 
 
+@pytest.mark.usefixtures("no_leftovers")
 @pytest.mark.parametrize("factory", [sqlite3.Connection, _AppConnection])
 def test_a_connection_opened_between_a_detach_and_the_next_attach_is_counted(factory: type[sqlite3.Connection]):
     sqlite.detach_all()
@@ -541,6 +544,7 @@ def test_a_connection_opened_between_a_detach_and_the_next_attach_is_counted(fac
     early.close()
 
 
+@pytest.mark.usefixtures("no_leftovers")
 def test_a_name_bound_to_connect_between_a_detach_and_the_next_attach_is_found(monkeypatch: pytest.MonkeyPatch):
     sqlite.detach_all()
     sqlite.attach(HOLDER)
@@ -552,6 +556,7 @@ def test_a_name_bound_to_connect_between_a_detach_and_the_next_attach_is_found(m
     assert "imported_between.connect" in sqlite._early
 
 
+@pytest.mark.usefixtures("no_leftovers")
 def test_an_application_restarted_with_nothing_opened_in_between_is_not_scanned_again(monkeypatch: pytest.MonkeyPatch):
     """Every lifespan restart attaches again: a scan each time would cost a heap walk per restart."""
     calls = _scan_calls(monkeypatch)

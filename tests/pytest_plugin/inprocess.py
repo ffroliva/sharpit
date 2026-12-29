@@ -22,7 +22,7 @@ with contextlib.suppress(ImportError):  # the no-sqlalchemy CI job
 SCAN_CACHE = ("_preexisting", "_count_failed", "_early", "_scanned_at")  # the sqlite source's cached scan
 
 
-class _WithoutEarlier:
+class WithoutEarlier:
     """``gc`` as the attach scan sees it, minus the connections that existed when the helper ran.
 
     It holds them, so no id is reused by a connection the inner run opens.
@@ -48,7 +48,7 @@ def without_driver_modules(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in SCAN_CACHE:  # undo restores the cached scan
         monkeypatch.setattr(sqlite_source, name, getattr(sqlite_source, name))
     sqlite_source._scanned_at = None  # an earlier test's cached scan would skip the filtered scan
-    monkeypatch.setattr(sqlite_source, "gc", _WithoutEarlier())
+    monkeypatch.setattr(sqlite_source, "gc", WithoutEarlier())
     for module in outcome.DRIVER_DIALECTS:
         monkeypatch.delitem(sys.modules, module, raising=False)
     for alias in sqlite_source.early_aliases():
