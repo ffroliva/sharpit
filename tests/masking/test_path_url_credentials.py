@@ -338,3 +338,45 @@ def test_encoded_url_authority_stops_at_literal_delimiters(case_id: str, text: s
     assert SECRET not in shown, (case_id, shown)
     assert MASK in shown, (case_id, shown)
     assert kept in shown, (case_id, shown)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        f"postgresql://u:pa/{SECRET}@h/d",
+        f"/postgresql://u:pa/{SECRET}@h/d",
+        "/postgresql%3A%2F%2Fhost%2Fusers%2Falice%40example.com",
+        "/postgresql%3A%2F%2Fhost%2Fusers%2Falice%40example.com%3A8080",
+    ],
+)
+def test_literal_slash_and_colonless_encoded_urls_stay_unchanged(path: str) -> None:
+    assert MASKER.mask_path(path) == path
+    assert MASKER.mask_request_path(path) == path
+    assert MASKER.mask_path_every_matrix(path) == path
+    assert MASKER.mask_text(path) == path
+
+
+def test_colonless_encoded_user_only_url_still_masks_userinfo() -> None:
+    path = f"/https%3A%2F%2F{SECRET}%40sentry.example%2F1"
+    for mask_fn in (Masker.mask_path, Masker.mask_request_path, Masker.mask_path_every_matrix):
+        shown = mask_fn(MASKER, path)
+        assert SECRET not in shown
+        assert MASK in shown
+    text_shown = MASKER.mask_text(path)
+    assert text_shown is not None
+    assert SECRET not in text_shown
+    assert MASK in text_shown
+
+
+@pytest.mark.parametrize(
+    ("case_id", "path"),
+    ENCODED_DELIMITER_PASSWORD_CASES,
+    ids=[c[0] for c in ENCODED_DELIMITER_PASSWORD_CASES],
+)
+def test_metadata_only_hides_encoded_url_password_delimiters(case_id: str, path: str) -> None:
+    for mask_secrets in (True, False):
+        masker = Masker(Exposure.METADATA_ONLY, mask_secrets)
+        for mask_fn in (Masker.mask_path, Masker.mask_request_path, Masker.mask_path_every_matrix):
+            shown = mask_fn(masker, path)
+            assert SECRET not in shown, (case_id, mask_secrets, shown)
+            assert MASK in shown, (case_id, mask_secrets, shown)

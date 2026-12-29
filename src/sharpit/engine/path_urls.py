@@ -13,6 +13,10 @@ from sharpit.engine.sqltext import MASK
 
 PATH_URL_HINT = re.compile(r"(?::|%3a)(?:/|%2f){2}|jdbc(?::|%3a)", re.IGNORECASE | re.ASCII)
 _PATH_URL_AUTH = re.compile(r"://((?:(?!['\"](?:[,:}]|\](?!/)))[^/?#\s])++)", re.ASCII)
+_ENCODED_URL_AUTH = re.compile(
+    r"(?:%3a(?:/|%2f){2}|:(?:/%2f|%2f(?:/|%2f)))([^/?#\s'\"]++)",
+    re.IGNORECASE | re.ASCII,
+)
 _URL_DELIMITERS = {"3a": ":", "2f": "/", "40": "@", "2b": "+", "3f": "?", "23": "#", "26": "&", "3d": "="}
 _PCT_DELIMITER = re.compile(r"%(?:3[adf]|2[fb63]|40)", re.IGNORECASE | re.ASCII)
 
@@ -48,6 +52,27 @@ def _credential_spans(text: str, oracle_login: re.Pattern[str]) -> list[tuple[in
     return spans
 
 
+def _encoded_authority_spans(text: str) -> list[tuple[int, int]]:
+    """Hide encoded-``://`` authority credentials up to the last ``@`` or ``%40`` before a literal delimiter.
+
+    When ``://`` is percent-encoded, an encoded ``/``, ``?`` or ``#`` inside a password cannot be distinguished from a
+    path, query or fragment separator after decoding. The authority therefore runs to the last ``@`` or ``%40`` before
+    a literal ``/``, ``?``, ``#``, quote or whitespace, and is hidden up to that ``@`` when it holds a ``:`` (literal
+    or encoded) before it. Without such a ``:``, decoding keeps the existing behaviour.
+    """
+    if "@" not in text and "%40" not in text:
+        return []
+    spans: list[tuple[int, int]] = []
+    for found in _ENCODED_URL_AUTH.finditer(text):
+        run = found[1]
+        at = max(run.rfind("@"), run.rfind("%40"))
+        if at > 0:
+            head = run[:at]
+            if ":" in head or "%3a" in head.lower():
+                spans.append((found.start(1), found.start(1) + at))
+    return spans
+
+
 def _merge_edits(text: str, raw: list[tuple[int, int]]) -> list[tuple[int, int, str]]:
     merged: list[tuple[int, int]] = []
     for start, end in sorted(raw):
@@ -67,6 +92,7 @@ def url_credential_edits(
             return []
         view, starts = _decode_url_delimiters(text)
         raw = [(starts[start], starts[end]) for start, end in _credential_spans(view, oracle_login)]
+        raw += _encoded_authority_spans(text)
     else:
         raw = _credential_spans(text, oracle_login)
     return _merge_edits(text, raw) if raw else []

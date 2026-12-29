@@ -274,6 +274,25 @@ def test_the_last_passes_scale_linearly(entry: Entry, generator: str) -> None:
     assert_linear(lambda _size: entry, LAST_PASS_GENERATORS[generator], LAST_PASS_SIZES)
 
 
+ENCODED_URL_GENERATORS: dict[str, Callable[[int], str]] = {
+    "encoded-scheme-run": lambda size: "/" + "a%3A%2F%2F" * (size // 10) + "u%3Apa%2Fpw%40h%2Fd",
+    "encoded-authority-delimiters": lambda size: "/postgresql%3A%2F%2Fu%3A" + "a%2F" * (size // 4) + "%40h%2Fd",
+    "encoded-scheme-segments": lambda size: "/%3A%2F%2Fu%3Apa%2F" * (size // 17) + "%40h",
+    "encoded-scheme-no-colon": lambda size: "/postgresql%3A%2F%2F" + "a%2F" * (size // 4) + "%40h%2Fd",
+    "encoded-scheme-no-at": lambda size: "/postgresql%3A%2F%2Fu%3A" + "a%2F" * (size // 4),
+}
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [MASKER.mask_path, MASKER.mask_request_path, MASKER.mask_path_every_matrix, MASKER.mask_text],
+    ids=["mask_path", "mask_request_path", "mask_path_every_matrix", "mask_text"],
+)
+@pytest.mark.parametrize("generator", ENCODED_URL_GENERATORS)
+def test_encoded_url_authority_scales_linearly(entry: Entry, generator: str) -> None:
+    assert_linear(lambda _size: entry, ENCODED_URL_GENERATORS[generator], LAST_PASS_SIZES)
+
+
 def _cause_chain(size: int) -> BaseException:
     head = RuntimeError("0")
     current = head
