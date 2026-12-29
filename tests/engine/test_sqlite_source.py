@@ -775,7 +775,7 @@ def test_an_attach_makes_no_call_for_each_object_or_global(monkeypatch: pytest.M
 )
 def test_a_scan_that_a_freeze_of_the_memory_blinds_is_told(steps: tuple[str, ...], count: int, blind: bool):
     """No walk sees what existed at a ``gc.freeze()``. The number of frozen objects does not tell of it: Python 3.12
-    starts with 377 of them. The process is its own, for the tests run on a memory that may be frozen."""
+    starts with some. The process is its own, for the tests run on a memory that may be frozen."""
     code = {
         "opened": "import sqlite3; early = sqlite3.dbapi2.connect(':memory:')",
         "frozen": "gc.freeze()",

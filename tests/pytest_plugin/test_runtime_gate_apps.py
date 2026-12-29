@@ -360,11 +360,13 @@ def test_a_request_after_the_lifespan_is_not_assessed(running: Session) -> None:
 def test_another_session_in_the_same_process_is_not_assessed(running: Session) -> None:
     running.run(running.app(), CLEAN)
     dispatch.set_session_sink(TestSessionSink("nested"))
+    running.app()  # one of the other session
 
     result = running.result()
 
     assert result.status == "NOT_ASSESSED"
     assert NOTES["captureStopped"] in result.details
+    assert NOTES["installedAtStart"] not in result.details
 
 
 def test_a_report_that_cannot_be_read_is_an_error_and_not_one_of_the_host(

@@ -119,7 +119,7 @@ A signal is added where a sink could be passed by without one:
   A connection that comes while another reference to its class goes, such as a name bound to the class, is not noticed.
 - No walk of the memory sees what existed when `gc.freeze()` was called. A count made after that, with `sqlite3`
   imported before it, is a `sqlite3` gap. The sign is the tuple of the ancestors of `sqlite3.Connection`, which is as
-  old as the class and is hidden with the connections. `gc.get_freeze_count()` is no sign: it is 377 in each new process
+  old as the class and is hidden with the connections. `gc.get_freeze_count()` is no sign: it is not 0 in a new process
   of Python 3.12. A freeze hides nothing from a count made before it.
 - With request-value matching off the gate cannot pass, and a capture takes over that count too. Otherwise a suite that
   installs an application for each test would walk the memory each time. When a capture with request-value matching
