@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from typing import get_args
 from urllib.parse import quote
 
 import pytest
 
-from sharpit.engine.testsession import facts
+from sharpit.engine.testsession import facts, gate_apps, runtime_gate
 from sharpit.engine.testsession.gates import Budget
 from sharpit.pytest_plugin import secret_output
 from sharpit.report.summary import render_summary
@@ -262,6 +263,12 @@ def test_no_declared_value_can_mask_a_key_that_is_read_back() -> None:
     keys = set(re.findall(r'"([A-Za-z_]{8,})": ', text))
     assert len(keys) > 50
     assert [key for key in keys if secret_output.redactor((("a", f"x{key}x"),))(key) != key] == []
+
+
+def test_no_declared_value_can_mask_a_name_the_runtime_gate_reads_back() -> None:
+    """A worker sends names of closed lists; one that arrives masked would turn a pass into an error."""
+    names = [*runtime_gate.COUNTS, *get_args(runtime_gate.Reason.__value__), *gate_apps.NOTES]
+    assert [name for name in names if secret_output.redactor((("a", f"x{name}x"),))(name) != name] == []
 
 
 def test_an_undeclared_run_matches_the_golden_file(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:

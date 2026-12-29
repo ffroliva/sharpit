@@ -6,7 +6,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 
@@ -81,7 +81,7 @@ _KEYS = (
     "notFound overflow topUnattributed unattributedExceptions untracedDrivers engineDrivers preexisting aliases "
     "advisorRuns exceptionsSourceOk sqliteSeen httpUnassociated deselected selection uncollected interrupted snapshot "
     "sharpit_apps sharpit_partial coverageComplete limitations autodetect detectedFrom detectedBy unbounded-read "
-    "swallowed-exceptions pytest-plugin runtimeGate evidence callSites gaps counts notes"
+    "swallowed-exceptions pytest-plugin"
 )
 
 
@@ -89,12 +89,15 @@ def redactor(canaries: tuple[tuple[str, str], ...]) -> Redactor | None:
     """The boundary's function for this run, or None when nothing is declared."""
     if not canaries:
         return None
+    from sharpit.engine.testsession import gate_apps, runtime_gate  # loads the sensors, so only for a declared value
+
     own = (
         Path(redact.__file__).with_name("report.schema.json").read_text(encoding="utf-8"),
         _KEYS,
         *(f"{gates.ADVISOR}:{gate}:" for gate in gates.GATE_IDS),
         *(spec.id for spec in ADVISORS),
         *outcome.DRIVER_DIALECTS,
+        *(*runtime_gate.COUNTS, *get_args(runtime_gate.Reason.__value__), *gate_apps.NOTES),
         *(sqlite.EARLY_CONNECTIONS, sqlite.COUNT_FAILED, sqlite.FACTORY_PASSED_THROUGH),
         *(gates.DECLARED_PREFIX, gates.TEST_DOUBLE_NOTE, sink.HOOK_FAILURE_WARNING),
     )
