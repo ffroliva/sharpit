@@ -30,6 +30,16 @@ SOURCE = "processes"
 UNKNOWN = "(unknown)"  # SideEffects.commandName's marker for a command it cannot name
 _EXECUTABLE = "(the executable)"
 _SYSTEM = "os.system"
+# event -> the call that raises it, as a pass of the runtime gate names it; None where no call of this process does: on
+# POSIX, os.spawn* is Python code that forks, and what it starts is an os.exec of the child
+_CALLS: Mapping[str, str | None] = {
+    "subprocess.Popen": "subprocess.Popen",
+    _SYSTEM: _SYSTEM,
+    "os.exec": "os.exec*",
+    "os.spawn": None if hasattr(os, "fork") else "os.spawn*",
+    "os.posix_spawn": "os.posix_spawn" if hasattr(os, "posix_spawn") else None,
+}
+WATCHED = tuple(call for call in _CALLS.values() if call is not None)
 _MAX = 128
 # a shell word's quoted run or escaped character; an assignment's value also takes an unnested $(...) or `...`
 _PIECE = r"""'[^']*'|"(?:[^"\\]|\\.)*"|\\."""
@@ -174,6 +184,7 @@ def _string_sink_rows(
             executable = _check_explicit_executable(matcher, program, sink_rows, req)
         executable = _check_joined_command(matcher, command_line, command_name, executable, sink_rows, req)
     except Exception:
+        matcher.failed()
         if executable is None:
             executable = NOT_CHECKED
         sink_rows.clear()
@@ -235,7 +246,10 @@ def _argv_sink_rows(
     sink_rows: list[Mapping[str, object]] = []
     try:
         executable, sink_rows = _check_argv_elements(matcher, elements, command_name, req)
+        if len(argv) > MAX_ARGUMENTS:
+            matcher.missed(req, "argumentsCut")
     except Exception:
+        matcher.failed()
         if executable is None:
             executable = NOT_CHECKED
         sink_rows.clear()
@@ -254,24 +268,28 @@ _ARGV_AT = {
 
 class ProcessesSensor:
     name = SOURCE
-    events = ("subprocess.Popen", _SYSTEM, "os.exec", "os.spawn", "os.posix_spawn")
+    events = tuple(_CALLS)
 
     def __init__(self, matcher: SinkMatcher | None = None, *, context_id: str | None = None) -> None:
         self._matcher = matcher
-        if context_id is not None:
-            self._context_id: str | None = context_id
-        else:
-            self._context_id = matcher._context_id if matcher is not None else None  # pyright: ignore[reportPrivateUsage]
+        self._context_id = matcher.context_id if context_id is None and matcher is not None else context_id
 
     def record(self, event: str, args: tuple[Any, ...]) -> Sequence[Mapping[str, object]]:
         target = self._target(event, args)
         if not target:
-            return ()
+            return self._not_named(event, args)
         req = _REQUEST_GET()
         matcher = self._matcher
         if matcher is None or not matcher.enabled or req is None:
             return [_process_row(target, self._context_id, req)]
         return self._record_matched(matcher, event, args, target, req)
+
+    def _not_named(self, event: str, args: tuple[Any, ...]) -> tuple[()]:
+        """A command that names no program, as one made only of assignments, gives no row and is not compared."""
+        command = _text(args[0]) if event == _SYSTEM and args else None
+        if self._matcher is not None and (event != _SYSTEM or len(command or "") >= MIN_LENGTH):
+            self._matcher.missed(_REQUEST_GET(), "unread")
+        return ()
 
     def _record_matched(
         self,

@@ -15,7 +15,8 @@ from sharpit.engine.capture.journal import Event, JournalSink
 
 RING_CAPACITY = 10_000  # the store's MAX_PENDING (SideEffectsStore.java:46)
 REQUEST_ROWS = 100  # moved at one request end, under a millisecond; the rest at the next end or read
-RINGED = ("processes", "files", "security-sinks")
+SINKS = "security-sinks"
+RINGED = ("processes", "files", SINKS)
 
 
 def _nothing() -> None:
@@ -79,10 +80,10 @@ class TeeSink:
         self._flat = self._journal_offer_flat is not None
 
     def offer(self, event: Event) -> bool:
-        try:  # noqa: SIM105 - publishing never raises into the host
+        try:  # publishing never raises into the host
             self._rows.append(dict(event))
-        except Exception:  # noqa: S110
-            pass
+        except Exception:  # noqa: BLE001
+            self._rows.count_dropped(SINKS)  # a row that cannot be kept may be a match
         return self._journal.offer(event)
 
     def offer_flat(self, event: dict[str, str | int | bool | None], size: int | None = None, started: int = -1) -> bool:
@@ -91,8 +92,8 @@ class TeeSink:
                 if len(ring) == RING_CAPACITY:
                     self._dropped[source] += 1
                 ring.append(event)  # type: ignore[arg-type]
-        except Exception:  # noqa: S110
-            pass
+        except Exception:  # noqa: BLE001
+            self._rows.count_dropped(SINKS)
         if (offer_flat := self._journal_offer_flat) is not None:
             return offer_flat(event, size, started)  # type: ignore[no-any-return]
         return self._journal.offer(event)
@@ -128,6 +129,7 @@ class HandOver:
 
     def put(self, row: dict[str, str | int | bool | None]) -> None:
         if (held := self._held) is None:
+            self._counts.count_dropped(row["source"])
             return
         if len(held) == RING_CAPACITY:
             self._counts.count_dropped(row["source"])
@@ -156,7 +158,7 @@ class HandOver:
         self._move(held, RING_CAPACITY)
         lost, self._lost = self._lost, 0
         for _ in range(lost):
-            self._sink.count_dropped("security-sinks")
+            self._sink.count_dropped(SINKS)
 
     def _move(self, held: deque[dict[str, str | int | bool | None]] | None, limit: int) -> None:
         if held is not None:

@@ -15,7 +15,7 @@ import weakref
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import CodeType, FrameType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.capture.frames import (
@@ -25,9 +25,13 @@ from sharpit.engine.capture.frames import (
     is_hand_over_frame,
     is_runtime_frame,
 )
+from sharpit.engine.sensors.gaps import Gaps
 from sharpit.engine.sensors.rows import HandOver
 from sharpit.engine.sensors.sinks.libraries import CRYPTO, CRYPTODOME, CRYPTOGRAPHY, DIGESTS, XML_PARSERS
 from sharpit.engine.sensors.sinks.watch import Watch, WatchHub, find, hub, module_name
+
+if TYPE_CHECKING:
+    from sharpit.engine.sensors.sinks.drivers import DriverGroup
 
 SECURITY_SINKS = "security-sinks"
 APPLICATION = "application"
@@ -151,8 +155,11 @@ def attribute(caller: FrameType | None) -> tuple[str, str | None, str | None] | 
 class CheckGroup:
     """One group of one installed console; a ``watch.Watcher``.
 
+    ``gaps`` is the session's ledger for a group that matches request values; a check without them keeps one of its own.
     shortcut: two threads counting at once may lose one count; the counts are advisory.
     """
+
+    gap = "sinksOff"  # the reason of a group that cannot be watched
 
     def __init__(
         self,
@@ -160,7 +167,9 @@ class CheckGroup:
         context_id: str,
         rows: HandOver,
         recheck: Callable[[], None],
+        gaps: Gaps | None = None,
     ) -> None:
+        self.gaps = Gaps() if gaps is None else gaps  # an empty ledger is falsy
         self.context_id = context_id
         self.watches = spec.watches
         self._spec = spec
@@ -205,6 +214,10 @@ class CheckGroup:
     def settled(
         self, reason: str | None, waiting: tuple[str, ...], codes: tuple[tuple[int, CodeType], ...] = ()
     ) -> None:
+        if reason is not None and self._reason is None:
+            self.gaps[self.gap] += 1
+        if self.gaps.running and {position for position, _ in codes} - {position for position, _ in self._watched}:
+            self.gaps["lateImport"] += 1
         self._reason, self._waiting = reason, waiting
         # by identity: a reloaded function's code object is equal to the earlier one
         self._watched = {key: ref for key, ref in self._watched.items() if ref() is not None} | {
@@ -228,6 +241,7 @@ class CheckGroup:
     def unread(self, caller: FrameType | None) -> None:
         del caller
         self._unread += 1
+        self.gaps["unread"] += 1
 
     def failed(self, error: BaseException) -> None:
         if isinstance(error, (MemoryError, RecursionError)):
@@ -235,6 +249,7 @@ class CheckGroup:
         self._last_error = type(error).__name__  # never its message, which may quote the host's value
         self._errors += 1
         if self.spent:
+            self.gaps[self.gap] += 1
             self._recheck()
 
 
@@ -254,6 +269,7 @@ class SecurityChecks:
         specs: tuple[GroupSpec, ...] | None = None,
         watch_hub: WatchHub = hub,
         text_sinks: tuple[CheckGroup, ...] = (),
+        drivers: tuple[DriverGroup, ...] = (),
     ) -> None:
         self._hub = watch_hub
         self._rows = rows
@@ -263,7 +279,8 @@ class SecurityChecks:
             for spec in (CHECK_GROUPS if specs is None else specs)
         }
         self._text_sinks = text_sinks  # watched and switched as a group is, but they match request values
-        self._watchers = (*self._groups.values(), *text_sinks)
+        self._drivers = drivers
+        self._watchers = (*self._groups.values(), *text_sinks, *drivers)
 
     @property
     def groups(self) -> dict[str, GroupStatus]:
@@ -272,6 +289,11 @@ class SecurityChecks:
     @property
     def text_sinks(self) -> tuple[GroupStatus, ...]:
         return tuple(sink.status for sink in self._text_sinks)
+
+    @property
+    def replaced(self) -> list[str]:
+        """The reasons of the request-value sinks and drivers a function of which was replaced since it was watched."""
+        return [group.gap for group in (*self._text_sinks, *self._drivers) if group.status.replaced]
 
     def switch(self, on: bool) -> None:
         if on is self._on:
@@ -290,6 +312,8 @@ class SecurityChecks:
             self._hub.refresh()
 
     def request_ended(self) -> None:
+        """Look again while the request still counts as running: what it imported was not watched when it began."""
+        self.request_started()
         self._rows.flush_some()
 
     def record(self, event: str, args: tuple[Any, ...]) -> tuple[Mapping[str, object], ...]:

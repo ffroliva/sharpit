@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -19,7 +20,14 @@ from sharpit.engine.sensors.sinks.sql import (
     mask_sql,
 )
 from sharpit.engine.sensors.sinks.text import check_text, expression_text
-from sharpit.engine.sensors.sinks.url import SEPARATOR, Url, send_match_text, url_match_text
+from sharpit.engine.sensors.sinks.url import (
+    MAX_FIRST_LINE,
+    SEPARATOR,
+    Url,
+    send_match_text,
+    unmatched_send,
+    url_match_text,
+)
 from sharpit.engine.sensors.sinks.values import (
     F_BUSY,
     F_SEEN,
@@ -146,36 +154,26 @@ class SinkMatcher:
         publish: Callable[[dict[str, Any]], object] | None = None,
         hand_over: Callable[[dict[str, Any]], object] = _not_handed_over,
     ) -> None:
-        self._context_id = context_id
+        self.context_id = context_id
         self.enabled = on
         self._values = values if values is not None else RequestValues()
+        self.gaps = self._values.gaps
         self.plain = self._values.plain
         self._owner = owner
-        self._masker = masker
+        self.masker = masker
         self._publish = publish
         self.hand_over = hand_over  # leaves a row without a lock, for a check inside the host's own call
-        # shortcut: two threads counting at once may lose one count; the counts are advisory
-        self._refused = 0
-        self._errors = 0
-        self._not_sampled = 0
-
-    @property
-    def context_id(self) -> str:
-        return self._context_id
-
-    @property
-    def masker(self) -> Masker | None:
-        return self._masker
 
     def _resolve_request_and_owner(self, request: RequestInfo | None) -> tuple[RequestInfo, str] | None:
         if request is _UNSET:
             request = _REQUEST_GET()
-        if request is None or request.context_id != self._context_id:
+        if request is None or request.context_id != self.context_id:
             return None
         scope: Mapping[str, Any] = request.scope if request.scope is not None else _EMPTY_SCOPE
         try:
             call_site = self._owner(scope)
         except Exception:  # noqa: BLE001
+            self.failed()
             return None
         if call_site is None:
             return None
@@ -186,8 +184,11 @@ class SinkMatcher:
         if match.flags & F_SEEN or not match.names:
             return None
         silent = match.redact_only.issuperset(match.names)
+        if match.redact_only:
+            self.not_reported()
         if (resolved := self._resolve_request_and_owner(request)) is None:
-            self._refused += not silent
+            if not silent:
+                self.gaps["refusedHandoff"] += 1
             return None
         self._values.mark_seen(resolved[0].id, match)
         if silent:
@@ -201,7 +202,7 @@ class SinkMatcher:
             return None
         if request is _UNSET:
             request = _REQUEST_GET()
-        if request is None or request.context_id != self._context_id or len(text) < MIN_LENGTH or _INTERNAL_GET():
+        if request is None or request.context_id != self.context_id or len(text) < MIN_LENGTH or _INTERNAL_GET():
             return None
         return self.match_trusted(request, text, kind)
 
@@ -213,15 +214,34 @@ class SinkMatcher:
         try:
             return self._values.match(request, text, kind)
         except Exception:  # noqa: BLE001
-            self._errors += 1
+            self.failed()
             return _BUSY
+
+    def not_reported(self) -> None:
+        """Count a text that held the value of a parameter named like a credential: no row says so."""
+        self.gaps["notReported"] += 1
+
+    def failed(self) -> None:
+        """Count a check that an error of sharpit ended."""
+        self.gaps["errors"] += 1
+
+    def missed(self, request: RequestInfo | None, reason: str) -> None:
+        """Count a text of ``request`` that was not compared, or only in part, when the request holds a value."""
+        if self.holds(request):
+            self.gaps[reason] += 1
+
+    def holds(self, request: RequestInfo | None) -> bool:
+        """Whether ``request`` is one of this application and holds a value to compare."""
+        if not self.enabled or request is None or request.context_id != self.context_id or _INTERNAL_GET():
+            return False
+        return self._values.holds(request)
 
     def skipped(self, request: RequestInfo) -> None:
         """Count ``request`` once: it is not sampled, and a text of it was not checked (BootUI
         ``AgentRequestValues.recordUnsampledRequest``)."""
         if self.enabled and not request.unchecked:
             request.unchecked = True
-            self._not_sampled += 1
+            self.gaps["requestsNotSampled"] += 1
 
     def check_sql(self, sql: str, dialect: Dialect, request: RequestInfo | None = _UNSET) -> tuple[Row, ...]:
         """Check an SQL statement against request values and publish matching security-sinks rows."""
@@ -232,7 +252,7 @@ class SinkMatcher:
         keep_target = _keep(match) and self._values.charge_render_budget(
             req.id, min(len(sql), MAX_SCAN), MAX_REQUEST_RENDER_CHARS
         )
-        masked, positions = mask_sql(sql, dialect, match.spans, match.names, self._masker, keep_target=keep_target)
+        masked, positions = mask_sql(sql, dialect, match.spans, match.names, self.masker, keep_target=keep_target)
         target = cut_target(masked) if keep_target and masked is not None else None
         at = time.time_ns() // 1_000_000
         raw_hash = keyed_hash(sql)
@@ -245,7 +265,7 @@ class SinkMatcher:
                 _build_row(
                     "SQL text",
                     target,
-                    display_name(name, self._masker),
+                    display_name(name, self.masker),
                     position=_position_bits(positions[idx], unreported=name in match.unreported),
                     numeric=name in match.numeric,
                     call_site=call_site,
@@ -279,7 +299,7 @@ class SinkMatcher:
             _build_row(
                 row_kind,
                 target,
-                display_name(name, self._masker),
+                display_name(name, self.masker),
                 position=(None, False, False, name in match.unreported),
                 numeric=name in match.numeric,
                 call_site=call_site,
@@ -311,7 +331,7 @@ class SinkMatcher:
             and (matched_text is None or parsed.text == matched_text)
             and _keep(match)
         )
-        raw_target = parsed.target(match.spans, match.names, self._masker) if keep_target else None
+        raw_target = parsed.target(match.spans, match.names, self.masker) if keep_target else None
         target = cut_target(raw_target)
         return self._build_rows(
             "outbound URL",
@@ -331,13 +351,8 @@ class SinkMatcher:
         req, call_site = resolved
         return self._build_rows(_KIND_LABELS[kind], match, text, target, req, call_site)
 
-    def holder_status(self) -> dict[str, int]:
-        return {
-            **self._values.status(),
-            "refusedHandoff": self._refused,
-            "errors": self._errors,
-            "requestsNotSampled": self._not_sampled,
-        }
+    def holder_status(self) -> Counter[str]:
+        return Counter({"requestsNotSampled": 0, **self._values.status()})  # a known zero, not a missing count
 
     def request_ended(self, request_id: str) -> None:
         self._values.end(request_id)
@@ -351,16 +366,25 @@ class SinkMatcher:
 
 _SEEN_MAX = 256
 _HTTP_SEND = "http.client.send"
+# the call, as a pass of the runtime gate names it -> its event
+_CALLS: Mapping[str, str] = {
+    "urllib.request.urlopen": "urllib.Request",
+    "http.client": _HTTP_SEND,
+    "eval": "compile",
+    "exec": "compile",
+    'compile as "<string>"': "compile",
+}
+WATCHED = tuple(_CALLS)
 
 
 class SecuritySinksSensor:
     name = "security-sinks"
-    events: tuple[str, ...] = ("urllib.Request", _HTTP_SEND, "compile")
+    events: tuple[str, ...] = tuple(dict.fromkeys(_CALLS.values()))
     matcher: SinkMatcher
 
     def __init__(self, matcher: SinkMatcher) -> None:
         self.matcher = matcher
-        self._context_id: str = matcher._context_id  # pyright: ignore[reportPrivateUsage]
+        self._context_id: str = matcher.context_id
         self._seen: dict[tuple[str, int], None] = {}
         self._seen_lock = threading.Lock()
 
@@ -389,17 +413,17 @@ class SecuritySinksSensor:
         if not matcher.enabled:
             return ()
         req = _REQUEST_GET()
-        if req is None or req.context_id != self._context_id or req.finished_ns is not None or _INTERNAL_GET():
+        if req is None or req.context_id != self._context_id or _INTERNAL_GET():
             return ()
         # the literal, not the module constant: a global lookup per event on a budgeted path
         if event == "http.client.send" and len(args) >= 2:
             text = send_match_text(args[0], args[1])
         elif event == "urllib.Request" and args and type(args[0]) is str:
-            text = url_match_text(args[0])
+            text = url_match_text(args[0]) if len(args[0]) <= MAX_FIRST_LINE else self._cut_url(args[0], req)
         else:
             return self._record_expression(event, args, req)
         if text is None or len(text) < MIN_LENGTH:
-            return ()
+            return self._not_compared(event, args, req, text)
         if self._seen:
             seen_key = _canonical_seen_key(req.id, text)
             if self._is_seen(seen_key):
@@ -412,6 +436,17 @@ class SecuritySinksSensor:
         if seen_key is None:
             seen_key = _canonical_seen_key(req.id, text)
         return self._publish_url(event, args, req, text, seen_key, match)
+
+    def _cut_url(self, url: str, req: RequestInfo) -> str | None:
+        self.matcher.missed(req, "urlsCut")
+        return url_match_text(url)
+
+    def _not_compared(self, event: str, args: tuple[Any, ...], req: RequestInfo, text: str | None) -> tuple[()]:
+        """A text that is too short holds no value; one that could not be read may."""
+        why = None if text is not None else unmatched_send(args[1]) if event == _HTTP_SEND else "unread"
+        if why is not None:
+            self.matcher.missed(req, why)
+        return ()
 
     def _record_expression(self, event: str, args: tuple[Any, ...], req: RequestInfo) -> tuple[Row, ...]:
         """The rows are handed over, not returned: the hub would wait for the journal's lock."""
@@ -430,6 +465,7 @@ class SecuritySinksSensor:
     ) -> tuple[Row, ...]:
         parsed = Url.from_request_line(args[0], args[1]) if event == _HTTP_SEND else Url.of(args[0])
         if parsed is None:
+            self.matcher.missed(req, "unread")
             return ()
         rows = self.matcher.check_url(parsed, req, match, matched_text=matched_text)
         if rows:

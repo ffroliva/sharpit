@@ -1,6 +1,6 @@
 """The repo conftest's checks, end to end: the SQLAlchemy mark still bites and parses only collected modules, a module
-that leaves ``sqlite3.connect`` replaced fails its own collection, not the tests of a later file, and a test that leaves
-a sensor on fails itself."""
+that leaves ``sqlite3.connect`` replaced or keeps a name for it fails its own collection, not the tests of a later file,
+and a test that leaves a sensor on fails itself."""
 
 import os
 import sqlite3
@@ -87,11 +87,18 @@ def test_a():
 READS_CONNECT_AT_IMPORT = """
 import sqlite3
 
-CONNECT = sqlite3.connect
+KIND = type(sqlite3.connect).__name__
 
 
 def test_the_file_collected_next_sees_the_real_connect():
-    assert type(CONNECT).__name__ == "builtin_function_or_method"
+    assert KIND == "builtin_function_or_method"
+"""
+KEEPS_CONNECT_AT_IMPORT = """
+from sqlite3 import connect
+
+
+def test_a():
+    assert connect
 """
 
 
@@ -116,6 +123,15 @@ def test_a_module_that_patches_sqlite3_and_then_fails_to_import_does_not_fail_th
     assert result.parseoutcomes() == {"passed": 1, "errors": 1}
     assert "RuntimeError: planted import failure" in result.stdout.str()
     assert "left sqlite3.connect patched" not in result.stdout.str()
+
+
+def test_a_module_that_keeps_a_name_for_sqlite3_connect_fails_its_own_collection(nested: pytest.Pytester) -> None:
+    nested.makepyfile(test_a_planted=KEEPS_CONNECT_AT_IMPORT, test_b_reader=READS_CONNECT_AT_IMPORT)
+    result = nested.runpytest_subprocess(
+        "-p", "conftest", "-q", "-p", "no:cacheprovider", "--continue-on-collection-errors"
+    )
+    assert "test_a_planted.py binds connect to sqlite3.connect" in result.stdout.str()
+    assert result.parseoutcomes() == {"passed": 1, "errors": 1}
 
 
 def test_reading_the_sample_apps_paths_leaves_sqlite3_unpatched() -> None:

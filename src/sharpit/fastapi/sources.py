@@ -23,7 +23,7 @@ def attach_sql_sources(**options: Any) -> ActivationStatus:
     settings = load_settings(options, os.environ)
     status = decide(settings, active_profiles(settings, os.environ), dev_server_signal(sys.argv))
     if status.enabled and settings.sql_trace_enabled and settings.sql_trace_sqlite3_enabled:
-        sqlite.attach(HOLDER)
+        sqlite.attach(HOLDER, exact=settings.agent_security_sinks_request_values)
     return status
 
 

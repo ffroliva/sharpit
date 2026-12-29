@@ -19,10 +19,11 @@ from sharpit.engine.testsession import outcome
 with contextlib.suppress(ImportError):  # the no-sqlalchemy CI job
     importlib.import_module("sqlalchemy.orm")
 
-SCAN_CACHE = ("_preexisting", "_count_failed", "_early", "_scanned_at")  # the sqlite source's cached scan
+# the cached scan of the sqlite source
+SCAN_CACHE = ("_preexisting", "_count_failed", "_early", "_left_out", "_used_again", "_scanned_at")
 
 
-class _WithoutEarlier:
+class WithoutEarlier:
     """``gc`` as the attach scan sees it, minus the connections that existed when the helper ran.
 
     It holds them, so no id is reused by a connection the inner run opens.
@@ -31,8 +32,8 @@ class _WithoutEarlier:
     def __init__(self) -> None:
         self._earlier = {id(o): o for o in gc.get_objects() if issubclass(type(o), sqlite3.Connection)}
 
-    def get_objects(self, generation: int | None = None) -> list[Any]:
-        return [o for o in gc.get_objects(generation) if id(o) not in self._earlier]
+    def get_referrers(self, *objs: Any) -> list[Any]:
+        return [o for o in gc.get_referrers(*objs) if id(o) not in self._earlier]
 
     def __getattr__(self, name: str) -> Any:
         return getattr(gc, name)
@@ -41,14 +42,14 @@ class _WithoutEarlier:
 def without_driver_modules(monkeypatch: pytest.MonkeyPatch) -> None:
     """An in-process run shares this process's modules: a driver another test imported would add its own reason.
 
-    So would a module holding an early ``sqlite3.connect`` alias (another test module's ``REAL_CONNECT``), and a
+    So would a module holding an early ``sqlite3.connect`` alias (``from sqlite3 import connect``), and a
     connection an earlier test left open (held or awaiting collection): the attach scan ignores every connection
     that exists when this runs, and scans afresh. The cached scan is restored when the test ends.
     """
     for name in SCAN_CACHE:  # undo restores the cached scan
         monkeypatch.setattr(sqlite_source, name, getattr(sqlite_source, name))
     sqlite_source._scanned_at = None  # an earlier test's cached scan would skip the filtered scan
-    monkeypatch.setattr(sqlite_source, "gc", _WithoutEarlier())
+    monkeypatch.setattr(sqlite_source, "gc", WithoutEarlier())
     for module in outcome.DRIVER_DIALECTS:
         monkeypatch.delitem(sys.modules, module, raising=False)
     for alias in sqlite_source.early_aliases():

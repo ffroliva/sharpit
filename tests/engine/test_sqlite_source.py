@@ -14,10 +14,12 @@ import subprocess
 import sys
 import threading
 import types
+import weakref
 from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
+from tests.pytest_plugin.inprocess import WithoutEarlier
 
 from sharpit.engine import sqla
 from sharpit.engine.capture.sqltrace import category_of
@@ -25,7 +27,6 @@ from sharpit.engine.sources import dispatch, sqlite
 from sharpit.engine.sources.dispatch import SqlEvent
 from sharpit.engine.sqltext import Dialect
 
-REAL_CONNECT = sqlite3.connect
 HOLDER = "test"
 
 
@@ -51,7 +52,7 @@ class Sink:
 def _stdlib_restored() -> Iterator[None]:
     yield
     sqlite.detach_all(keep_scan=True)
-    sqlite3.connect = REAL_CONNECT  # a test that re-patched on purpose
+    sqlite3.connect = sqlite3.dbapi2.connect  # a test that re-patched on purpose
     dispatch.set_session_sink(None)
     sqla.detach_session()
 
@@ -206,15 +207,15 @@ def test_detach_restores_stdlib_when_last_holder_leaves():
     assert sqlite.detach(HOLDER) is False
     assert sqlite.is_attached() is True
     assert sqlite.detach("other") is True
-    assert sqlite3.connect is REAL_CONNECT
+    assert sqlite3.connect is sqlite3.dbapi2.connect
 
 
 def test_inactive_attach_leaves_stdlib():
     """A2: nothing patched until something attaches."""
-    assert sqlite3.connect is REAL_CONNECT
+    assert sqlite3.connect is sqlite3.dbapi2.connect
     assert sqlite.is_attached() is False
     assert sqlite.detach(HOLDER) is False
-    assert sqlite3.connect is REAL_CONNECT
+    assert sqlite3.connect is sqlite3.dbapi2.connect
 
 
 def test_cross_thread_still_raises_programming_error(sink: Sink):
@@ -234,12 +235,14 @@ def test_cross_thread_still_raises_programming_error(sink: Sink):
         thread.join()
         return found[0] if found else ""
 
-    stdlib = REAL_CONNECT(":memory:")
+    stdlib = sqlite3.dbapi2.connect(":memory:")
     expected = use_from_thread(stdlib)
     sqlite.attach(HOLDER)
     traced = sqlite3.connect(":memory:")
     assert expected.startswith("SQLite objects created in a thread")
     assert use_from_thread(traced) == expected
+    stdlib.close()
+    traced.close()
     assert sink.events == []
 
 
@@ -305,28 +308,288 @@ def test_coverage_and_pytest_connections_untraced(caller: str, sink: Sink):
 
 def test_preexisting_connections_counted():
     sqlite.detach_all()
-    early = REAL_CONNECT(":memory:")
+    early = sqlite3.dbapi2.connect(":memory:")
     sqlite.attach(HOLDER)
     assert sqlite.preexisting_connections() >= 1
     early.close()
 
 
-def test_detaching_between_test_installs_reuses_the_sqlite_scan(monkeypatch: pytest.MonkeyPatch):
-    calls = 0
-    real_scan = sqlite._scan
+def test_a_closed_connection_is_not_counted_as_opened_early():
+    """It runs no statement any more. A failed commit of a disposed engine leaves one in the cycle of its traceback."""
+    before = sqlite._count_preexisting()
+    kept = [sqlite3.dbapi2.connect(":memory:") for _ in range(3)]
+    kept[1].close()
+    counted: list[int] = []
+    # the connections belong to this thread, and an application installs sharpit from any
+    counting = threading.Thread(target=lambda: counted.append(sqlite._count_preexisting() - before))
+    counting.start()
+    counting.join()
+    try:
+        assert counted == [2]
+    finally:
+        for connection in kept:
+            connection.close()
 
-    def counting_scan() -> tuple[int, bool, list[str]]:
-        nonlocal calls
-        calls += 1
-        return real_scan()
 
-    monkeypatch.setattr(sqlite, "_scan", counting_scan)
+def _never_initialized() -> sqlite3.Connection:
+    """As one that another thread is opening: ``__init__`` has not finished."""
+    return sqlite3.Connection.__new__(sqlite3.Connection)
+
+
+def test_only_a_closed_connection_is_said_to_be_closed():
+    """Pins the text of CPython: both states raise ``ProgrammingError``."""
+    connection = sqlite3.dbapi2.connect(":memory:")
+    assert sqlite._is_closed(connection) is False
+    connection.close()
+    assert sqlite._is_closed(connection) is True
+    assert sqlite._is_closed(_never_initialized()) is False
+
+
+def test_an_open_connection_with_a_negative_number_of_changes_is_not_said_to_be_closed(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """``total_changes`` is a C int: after 2**31 changed rows (four minutes of work) an open connection answers this."""
+
+    class Connection:
+        total_changes = -2146967296
+
+    module = types.SimpleNamespace(Connection=Connection, ProgrammingError=sqlite3.ProgrammingError)
+    monkeypatch.setattr(sqlite, "sqlite3", module)
+    assert sqlite._is_closed(Connection()) is False
+
+
+def test_a_connection_that_another_thread_is_opening_is_counted():
+    before = sqlite._count_preexisting()
+    opening = _never_initialized()
+    assert sqlite._count_preexisting() == before + 1
+    del opening
+
+
+def _scanned_count() -> int:
+    """The count of a new scan, detached again: a second attach may use that scan."""
+    count = _fresh_count()
+    sqlite.detach(HOLDER)
+    return count
+
+
+def _count_of_the_next_attach() -> int:
+    """As with request values on, where a pass of the runtime gate rests on the count."""
+    sqlite.attach(HOLDER, exact=True)
+    return sqlite.preexisting_connections()
+
+
+@pytest.fixture
+def no_leftovers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scan sees no connection of an earlier test. One that it leaves out (closed, or of an owner) makes every
+    attach scan again: a test of that reuse then fails, and a test of what ends the reuse passes without its rule."""
+    monkeypatch.setattr(sqlite, "gc", WithoutEarlier())
+
+
+@pytest.mark.usefixtures("no_leftovers")
+def test_an_open_connection_that_comes_while_a_closed_one_goes_is_counted():
+    closed = sqlite3.dbapi2.connect(":memory:")
+    closed.close()
+    before = _scanned_count()
+    del closed
+    early = sqlite3.dbapi2.connect(":memory:")
+    try:
+        assert _count_of_the_next_attach() == before + 1
+    finally:
+        early.close()
+
+
+@pytest.mark.usefixtures("no_leftovers")
+@pytest.mark.parametrize("module", ["coverage.sqlitedb", "sqlalchemy.pool.base"])
+def test_an_open_connection_that_comes_while_one_of_an_owner_goes_is_counted(module: str):
+    owner = _owner_in(module)
+    before = _scanned_count()
+    owner.con.close()
+    del owner
+    early = sqlite3.dbapi2.connect(":memory:")
+    try:
+        assert _count_of_the_next_attach() == before + 1
+    finally:
+        early.close()
+
+
+@pytest.mark.usefixtures("no_leftovers")
+@pytest.mark.parametrize("reset", [False, True])
+@pytest.mark.parametrize("closed_before_the_scan", [True, False])
+def test_a_closed_connection_that_is_opened_again_is_counted(closed_before_the_scan: bool, reset: bool):
+    connection = sqlite3.dbapi2.connect(":memory:") if closed_before_the_scan else None
+    if connection is not None:
+        connection.close()
+    before = _scanned_count()
+    if connection is None:
+        connection = sqlite3.dbapi2.connect(":memory:")
+        connection.close()
+    if reset:
+        sqlite.detach_all(keep_scan=True)
+    connection.__init__(":memory:")
+    try:
+        assert _count_of_the_next_attach() == before + 1
+    finally:
+        connection.close()
+
+
+def test_a_connection_opened_while_the_memory_is_walked_is_traced(monkeypatch: pytest.MonkeyPatch, sink: Sink):
+    """Another thread opens it after the walk has passed: neither the count nor a trace knew of it."""
     sqlite.detach_all()
+    opened: list[sqlite3.Connection] = []
+    real = gc.get_referrers
+
+    def walk(*objs: object) -> list[Any]:
+        found = real(*objs)
+        if not opened:  # the first walk is the one that finds the connections
+            opened.append(sqlite3.connect(":memory:"))
+        return found
+
+    monkeypatch.setattr(gc, "get_referrers", walk)
     sqlite.attach(HOLDER)
-    scans_before_reset = calls
+    monkeypatch.setattr(gc, "get_referrers", real)
+    assert len(opened) == 1
+    for connection in opened:
+        connection.execute("select 1")
+        connection.close()
+    assert [event.sql for event in sink.events] == ["select 1"]
+
+
+def test_an_attach_that_is_undone_while_the_memory_is_walked_leaves_nothing(monkeypatch: pytest.MonkeyPatch):
+    calls = _scan_calls(monkeypatch)
+    told: list[list[str]] = []
+    real = gc.get_referrers
+
+    def walk(*objs: object) -> list[Any]:
+        if not told:
+            told.append(sqlite.limitations())
+            sqlite.detach(HOLDER)
+        return real(*objs)
+
+    monkeypatch.setattr(gc, "get_referrers", walk)
+    sqlite.attach(HOLDER)
+    monkeypatch.setattr(gc, "get_referrers", real)
+    assert told == [[sqlite.COUNT_FAILED]]  # no count is known yet
+    assert sqlite.is_attached() is False
+    assert sqlite3.connect is sqlite3.dbapi2.connect
+    sqlite.attach(HOLDER)
+    assert len(calls) == 2
+
+
+def _left_out(owned: bool) -> Any:
+    """A holder of a connection that a scan sees and does not count: one of an owner, or a closed one."""
+    if owned:
+        return _owner_in("aiosqlite.core")
+    closed = sqlite3.dbapi2.connect(":memory:")
+    closed.close()
+    return types.SimpleNamespace(con=closed)
+
+
+@pytest.mark.usefixtures("no_leftovers")
+@pytest.mark.parametrize("owned", [False, True])
+@pytest.mark.parametrize(("exact", "scans"), [(True, 3), (False, 1)])
+def test_only_an_exact_attach_does_not_use_a_scan_again_that_left_a_connection_out(
+    exact: bool, scans: int, owned: bool, monkeypatch: pytest.MonkeyPatch
+):
+    """The closed one can be opened again, and that of an owner can go while one of the application comes: neither
+    changes the number of references. A walk for each attach is the price, which only the runtime gate needs."""
+    calls = _scan_calls(monkeypatch)
+    holder = _left_out(owned)
+    for _ in range(3):
+        sqlite.attach(HOLDER, exact=exact)
+        sqlite.detach(HOLDER)
+    holder.con.close()
+    assert len(calls) == scans
+
+
+def _come_unnoticed(holder: Any, owned: bool) -> sqlite3.Connection:
+    """An open connection of the application comes, and the number of references stays as it is."""
+    if owned:
+        holder.con.close()
+        del holder.con
+        return sqlite3.dbapi2.connect(":memory:")
+    holder.con.__init__(":memory:")
+    return holder.con
+
+
+@pytest.mark.usefixtures("no_leftovers")
+@pytest.mark.parametrize("owned", [False, True])
+@pytest.mark.parametrize("beside", [False, True])
+def test_an_exact_attach_after_a_scan_was_used_again_counts_every_connection(beside: bool, owned: bool):
+    """Also ``beside`` the holder that used the scan again and is still attached."""
+    sqlite.detach_all()
+    holder = _left_out(owned)
+    sqlite.attach("other", exact=False)
+    before = sqlite.preexisting_connections()
+    sqlite.detach("other")
+    early = _come_unnoticed(holder, owned)
+    sqlite.attach("other", exact=False)
+    not_noticed = sqlite.preexisting_connections(), sqlite.is_scan_used_again()
+    if not beside:
+        sqlite.detach("other")
+    sqlite.attach(HOLDER)
+    noticed = sqlite.preexisting_connections(), sqlite.is_scan_used_again()
+    early.close()
+    assert not_noticed == (before, True)
+    assert noticed == (before + 1, False)
+
+
+@pytest.mark.usefixtures("no_leftovers")
+def test_an_exact_holder_beside_another_uses_the_scan_made_for_that_one(monkeypatch: pytest.MonkeyPatch):
+    """It was made after the patch, so it is as exact as one of its own; and a holder attaches more than once."""
+    calls = _scan_calls(monkeypatch)
+    holder = _left_out(owned=False)
+    sqlite.attach("other", exact=False)
+    sqlite.attach(HOLDER)
+    sqlite.attach(HOLDER)
+    assert len(calls) == 1
+    assert sqlite.is_scan_used_again() is False
+    del holder
+
+
+@pytest.mark.usefixtures("no_leftovers")
+def test_the_count_is_a_gap_while_an_exact_holder_beside_another_has_it_made(monkeypatch: pytest.MonkeyPatch):
+    sqlite.detach_all()
+    holder = _left_out(owned=False)
+    for _ in range(2):
+        sqlite.detach("other")
+        sqlite.attach("other", exact=False)
+    told: list[list[str]] = []
+    real = sqlite._scan
+
+    def scan() -> tuple[int, bool, list[str]]:
+        told.append(sqlite.limitations())
+        return real()
+
+    monkeypatch.setattr(sqlite, "_scan", scan)
+    sqlite.attach(HOLDER)
+    assert told == [[sqlite.COUNT_FAILED]]
+    assert sqlite.limitations() == []
+    del holder
+
+
+def test_a_scan_keeps_nothing_of_a_closed_connection_alive():
+    class Rows:
+        def __call__(self, _cursor: object, row: object) -> object:
+            return row
+
+    rows = Rows()
+    gone = weakref.ref(rows)
+    connection = sqlite3.dbapi2.connect(":memory:")
+    connection.row_factory = rows
+    connection.close()
+    _scanned_count()
+    del connection, rows
+    gc.collect()
+    assert gone() is None
+
+
+@pytest.mark.usefixtures("no_leftovers")
+def test_detaching_between_test_installs_reuses_the_sqlite_scan(monkeypatch: pytest.MonkeyPatch):
+    calls = _scan_calls(monkeypatch)
+    sqlite.attach(HOLDER)
     sqlite.detach_all(keep_scan=True)  # the test reset runs between separate tests that each install sharpit
     sqlite.attach(HOLDER)
-    assert calls == scans_before_reset
+    assert len(calls) == 1
 
 
 def _scan_calls(monkeypatch: pytest.MonkeyPatch) -> list[None]:
@@ -339,6 +602,7 @@ def _scan_calls(monkeypatch: pytest.MonkeyPatch) -> list[None]:
 
     monkeypatch.setattr(sqlite, "_scan", counting_scan)
     sqlite.detach_all()
+    gc.collect()  # a connection that an earlier test dropped does not go in between
     return calls
 
 
@@ -346,6 +610,7 @@ class _AppConnection(sqlite3.Connection):
     """An application's own connection factory."""
 
 
+@pytest.mark.usefixtures("no_leftovers")
 @pytest.mark.parametrize("factory", [sqlite3.Connection, _AppConnection])
 def test_a_connection_opened_between_a_detach_and_the_next_attach_is_counted(factory: type[sqlite3.Connection]):
     sqlite.detach_all()
@@ -359,6 +624,7 @@ def test_a_connection_opened_between_a_detach_and_the_next_attach_is_counted(fac
     early.close()
 
 
+@pytest.mark.usefixtures("no_leftovers")
 def test_a_name_bound_to_connect_between_a_detach_and_the_next_attach_is_found(monkeypatch: pytest.MonkeyPatch):
     sqlite.detach_all()
     sqlite.attach(HOLDER)
@@ -370,6 +636,7 @@ def test_a_name_bound_to_connect_between_a_detach_and_the_next_attach_is_found(m
     assert "imported_between.connect" in sqlite._early
 
 
+@pytest.mark.usefixtures("no_leftovers")
 def test_an_application_restarted_with_nothing_opened_in_between_is_not_scanned_again(monkeypatch: pytest.MonkeyPatch):
     """Every lifespan restart attaches again: a scan each time would cost a heap walk per restart."""
     calls = _scan_calls(monkeypatch)
@@ -407,7 +674,7 @@ def test_preexisting_count_excludes_owned_connection_and_counts_the_app_one(modu
     """
     baseline = _fresh_count()
     owner = _owner_in(module, slots=slots)
-    app = REAL_CONNECT(":memory:")
+    app = sqlite3.dbapi2.connect(":memory:")
     assert _fresh_count() == baseline + 1
     app.close()
     owner.con.close()
@@ -434,24 +701,27 @@ def test_preexisting_count_excludes_an_owned_connection_a_hostile_object_also_ho
     del hostile
 
 
-def _referrer_walks(monkeypatch: pytest.MonkeyPatch, connections: int) -> int:
-    """How many ``gc.get_referrers`` heap walks one attach makes with ``connections`` early connections alive.
+def _heap_walks(monkeypatch: pytest.MonkeyPatch, connections: int) -> int:
+    """How many heap walks, of either function of ``gc``, one attach makes with ``connections`` early ones alive.
 
     Each connection sits in its own dict, so the ``__dict__`` level is exercised with ``connections`` dicts too.
     """
-    early = [{"con": REAL_CONNECT(":memory:")} for _ in range(connections)]
+    early = [{"con": sqlite3.dbapi2.connect(":memory:")} for _ in range(connections)]
     calls = 0
-    real = gc.get_referrers
 
-    def counting(*objs: object) -> list[object]:
-        nonlocal calls
-        calls += 1
-        return real(*objs)
+    def counted(real: Callable[..., list[object]]) -> Callable[..., list[object]]:
+        def counting(*args: object) -> list[object]:
+            nonlocal calls
+            calls += 1
+            return real(*args)
+
+        return counting
 
     sqlite.detach_all()  # clears the rescan cache: this attach must scan
-    monkeypatch.setattr(gc, "get_referrers", counting)
-    sqlite.attach(HOLDER)
-    monkeypatch.setattr(gc, "get_referrers", real)
+    with monkeypatch.context() as patched:
+        for name in ("get_objects", "get_referrers"):
+            patched.setattr(gc, name, counted(getattr(gc, name)))
+        sqlite.attach(HOLDER)
     sqlite.detach_all()
     for holder in early:
         holder["con"].close()
@@ -460,7 +730,7 @@ def _referrer_walks(monkeypatch: pytest.MonkeyPatch, connections: int) -> int:
 
 def test_preexisting_count_walks_the_heap_a_fixed_number_of_times(monkeypatch: pytest.MonkeyPatch):
     """CI finding: one ``get_referrers`` heap walk per live connection made each attach cost heap x connections."""
-    assert _referrer_walks(monkeypatch, 50) <= 2
+    assert _heap_walks(monkeypatch, 50) <= 3  # one finds the connections, two look for their owners
 
 
 def _calls(function: Callable[[], object]) -> int:
@@ -480,7 +750,7 @@ def _calls(function: Callable[[], object]) -> int:
 
 
 def test_an_attach_makes_no_call_for_each_object_or_global(monkeypatch: pytest.MonkeyPatch):
-    """Two class checks for each heap object and a loop for each module global were a third of an installation."""
+    """A class check for each heap object and a loop for each module global were a third of an installation."""
     held = [[number] for number in range(20_000)]
     many = types.ModuleType("many_globals")
     vars(many).update({f"name_{number}": number for number in range(20_000)})
@@ -490,7 +760,7 @@ def test_an_attach_makes_no_call_for_each_object_or_global(monkeypatch: pytest.M
     with_list = _calls(sqlite._count_preexisting)
     del held
     gc.collect()
-    assert with_list - _calls(sqlite._count_preexisting) < 45_000  # ``type`` and ``issubclass`` for each object
+    assert with_list - _calls(sqlite._count_preexisting) < 5_000
 
 
 def test_a_scan_raises_no_audit_event_for_each_object_or_global():
@@ -533,7 +803,7 @@ def test_the_count_takes_every_untraced_class_and_no_traced_one():
 
     before = sqlite._count_preexisting()
     kinds = (sqlite3.Connection, First, Second, Both, sqlite.TracedConnection, Traced)
-    conns = [REAL_CONNECT(":memory:", factory=kind) for kind in kinds]
+    conns = [sqlite3.dbapi2.connect(":memory:", factory=kind) for kind in kinds]
     try:
         assert sqlite._count_preexisting() - before == 4
     finally:
@@ -541,9 +811,20 @@ def test_the_count_takes_every_untraced_class_and_no_traced_one():
             conn.close()
 
 
+def test_a_traced_connection_that_holds_the_class_of_an_untraced_one_is_not_counted():
+    """The walk looks for what refers to the class, and a connection refers to its row factory too."""
+    before = sqlite._count_preexisting()
+    traced = sqlite3.dbapi2.connect(":memory:", factory=sqlite.TracedConnection)
+    traced.row_factory = sqlite3.Connection
+    try:
+        assert sqlite._count_preexisting() == before
+    finally:
+        traced.close()
+
+
 def test_early_alias_detected(monkeypatch: pytest.MonkeyPatch):
     early = types.ModuleType("early_alias_module")
-    early.connect = REAL_CONNECT  # type: ignore[attr-defined]  # what `from sqlite3 import connect` binds
+    early.connect = sqlite3.connect  # type: ignore[attr-defined]  # what `from sqlite3 import connect` binds
     early.dbapi2_connect = sqlite3.dbapi2.connect  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "early_alias_module", early)
     sqlite.attach(HOLDER)
@@ -575,10 +856,10 @@ def test_attach_survives_a_hostile_heap_object():
     hostile = _Hostile()
     assert sqlite.attach(HOLDER) is True
     assert sqlite.is_attached() is True
-    assert sqlite3.connect is not REAL_CONNECT
+    assert sqlite3.connect is not sqlite3.dbapi2.connect
     assert sqlite.attach(HOLDER) is False
     assert sqlite.detach(HOLDER) is True
-    assert sqlite3.connect is REAL_CONNECT
+    assert sqlite3.connect is sqlite3.dbapi2.connect
     del hostile
 
 

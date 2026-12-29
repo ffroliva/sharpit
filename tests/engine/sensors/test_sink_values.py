@@ -29,6 +29,7 @@ from sharpit.engine.sensors.sinks.values import (
     MAX_QUERY,
     MAX_SCAN,
     MAX_VALUES,
+    MEASURES,
     RequestValues,
     fallback_name,
     keyed_hash,
@@ -507,24 +508,47 @@ def test_holder_counters_never_hold_a_value_or_name() -> None:
     assert "needle1234" not in repr(status)
 
 
-def test_status_keys_are_exactly_the_ones_an_output_reads() -> None:
-    assert tuple(RequestValues().status()) == (
-        "requests",
-        "tableFull",
-        "valuesTooLong",
-        "valuesOverCount",
-        "credentialsNotHeld",
-        "checks",
-        "partial",
-        "stopped",
-        "busy",
-        "values",
-        "expired",
-        "overflow",
-        "pairsSkipped",
-        "notKept",
-        "dropped",
-    )
+def test_an_unused_holder_reports_its_measures_and_an_empty_ledger() -> None:
+    held = RequestValues()
+    assert tuple(held.status()) == MEASURES
+    assert held.gaps == {}
+
+
+@pytest.mark.parametrize(
+    ("query", "counter", "count"),
+    [
+        ("a=1&b=ab&c=&d=needle", "valuesTooShort", 2),  # an empty value is none
+        ("token=abc&d=needle", "valuesTooShort", 1),
+        ("token=abc&d=needle", "credentialsNotCompared", 0),
+        (f"token={'x' * 257}&d=needle", "credentialsNotCompared", 1),
+        ("&".join(f"p{i}=value-{i:02d}" for i in range(32)) + "&token=secret-word", "credentialsNotCompared", 1),
+    ],
+)
+def test_a_value_that_is_not_compared_is_counted(query: str, counter: str, count: int) -> None:
+    # as RequestValues.add of BootUI (RequestValues.java:567-569), which also counts an empty value
+    held = RequestValues()
+    held.match(info(query), "text", "file")
+    assert held.status()[counter] == count
+
+
+@pytest.mark.parametrize(("query", "count"), [("v=needle", 1), ("v=ab", 0), ("token=needle", 0), ("", 0)])
+def test_only_a_statement_compared_with_a_value_counts_as_one(query: str, count: int) -> None:
+    held, request = RequestValues(), info(query)
+    held.match(request, "SELECT 1", "sql")
+    held.match(request, "SELECT 1", "sql")  # a text of the request that was compared already
+    held.match(request, "app/views.py", "file")
+    assert held.status()["sqlChecks"] == count
+
+
+@pytest.mark.parametrize("before", [True, False])
+@pytest.mark.parametrize(("query", "count"), [("v=needle", 1), ("", 0)])
+def test_a_text_that_comes_after_the_response_is_counted(before: bool, query: str, count: int) -> None:
+    held, request = RequestValues(), info(query)
+    if before:
+        held.match(request, "SELECT 1", "sql")
+    request.finished_ns = 1
+    assert held.match(request, "SELECT needle", "sql").names == ()
+    assert held.status()["late"] == count
 
 
 def test_a_fixed_event_sequence_pins_the_holder_counters() -> None:
@@ -552,23 +576,8 @@ def test_a_fixed_event_sequence_pins_the_holder_counters() -> None:
         idx = held.status()["checks"]
         held.match(request, f"exhaust-{idx:04d}", "file")
     assert held.match(request, "after-stop", "file").flags == F_STOPPED
-    assert held.status() == {
-        "requests": 1,
-        "tableFull": 0,
-        "valuesTooLong": 0,
-        "valuesOverCount": 0,
-        "credentialsNotHeld": 0,
-        "checks": MAX_CHECKS + 1,
-        "partial": 3,
-        "stopped": 1,
-        "busy": 0,
-        "values": 2,
-        "expired": 0,
-        "overflow": 0,
-        "pairsSkipped": 0,
-        "notKept": 0,
-        "dropped": 0,
-    }
+    measures = {"requests": 1, "values": 2, "checks": MAX_CHECKS + 1}
+    assert +held.status() == {**measures, "partial": 3, "stopped": 1}
 
 
 def test_ending_a_request_sweeps_the_entries_past_the_deadline() -> None:

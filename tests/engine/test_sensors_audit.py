@@ -21,6 +21,7 @@ import pytest
 
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo
 from sharpit.engine.capture.journal import RuntimeJournal
+from sharpit.engine.sensors import audit
 from sharpit.engine.sensors.audit import AuditHub
 from sharpit.engine.sensors.files import FilesSensor
 from sharpit.engine.sensors.lane import SensorLane, build_lane
@@ -189,6 +190,44 @@ def test_the_real_hook_is_installed_once_across_enable_release_enable(tmp_path: 
         tmp_path,
     )
     assert out == {"installs": 1, "rows": 2, "installed": True}  # inert while released, one dispatcher throughout
+
+
+@pytest.mark.parametrize("refused", [True, False])
+def test_a_hook_that_cpython_refused_is_a_gap_of_every_ledger(tmp_path: Path, refused: bool) -> None:
+    """An earlier hook that raises keeps a new one out, and ``sys.addaudithook`` does not tell."""
+    out = _child(
+        f"""
+        import json, sys
+        sys.path.insert(0, {str(Path(audit.__file__).parents[3])!r})  # the tree under test: -I leaves PYTHONPATH out
+        from sharpit.engine.sensors.audit import AuditHub
+        from sharpit.engine.sensors.gaps import Gaps
+
+        added = []
+        def host(event, args):
+            if event == "sys.addaudithook":
+                added.append(event)
+                if {refused}:
+                    raise RuntimeError
+        sys.addaudithook(host)
+
+        class Sink:
+            def offer(self, event): return True
+        class Sensor:
+            name, events = "probe", ("probe.event",)
+            def __init__(self): self.calls = 0
+            def record(self, event, args): self.calls += 1; return ()
+
+        hub, sink, one, two = AuditHub(), Sink(), Gaps(), Gaps()
+        sensor = Sensor()
+        hub.enable(sensor, sink, one)
+        hub.enable(Sensor(), sink, two)
+        sys.audit("probe.event")
+        print(json.dumps({{"added": len(added), "calls": sensor.calls, "gaps": [one, two]}}))
+        """,
+        tmp_path,
+    )
+    ledger = {"sinksOff": 1} if refused else {}
+    assert out == {"added": 1, "calls": int(not refused), "gaps": [ledger, ledger]}
 
 
 # --- scenario 5: lifecycle, in process through a recording add_hook ------------------------------------------------

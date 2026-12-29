@@ -4,7 +4,7 @@ A row names the parameters and never the text around them, which may hold a lite
 text is not known, so a row is shown only once a second request confirms that the text varies with the value.
 
 Jinja2 is watched from the first request after its import: a template that the importing request parses is not checked,
-and no counter tells.
+and the ledger tells.
 """
 
 from __future__ import annotations
@@ -44,6 +44,7 @@ TEMPLATES = GroupSpec(
         Watch(_JINJA, _EXPRESSION, str, _SOURCE, requests_only=True),
     ),
 )
+WATCHED = tuple(watch.name for watch in TEMPLATES.watches)
 
 
 def expression_text(args: tuple[Any, ...]) -> str | None:
@@ -74,8 +75,10 @@ def check_text(matcher: SinkMatcher, kind: Kind, text: str, request: RequestInfo
     # ported: RequestValues.bridgeSensitiveName, widened by is_credential_name
     kept = [index for index, credential in enumerate(match.credentials) if not credential]
     names = tuple(match.names[index] for index in kept)
+    if len(names) < len(match.names):
+        matcher.not_reported()
     hashes = tuple(match.hashes[index] for index in kept) if match.hashes else ()
-    match = replace(match, names=names, hashes=hashes, unreported=frozenset(names))
+    match = replace(match, names=names, hashes=hashes, unreported=frozenset(names), redact_only=frozenset())
     target = None
     if match.redacted is not None:
         target = ", ".join(f"{{{display_name(name, matcher.masker)}}}" for name in names)
@@ -89,7 +92,7 @@ class TemplateSink(CheckGroup):
     """Jinja2's watched functions: their source is matched against the request's values, never recorded by itself."""
 
     def __init__(self, matcher: SinkMatcher, rows: HandOver, watch_hub: WatchHub = hub) -> None:
-        super().__init__(TEMPLATES, matcher.context_id, rows, watch_hub.recheck)
+        super().__init__(TEMPLATES, matcher.context_id, rows, watch_hub.recheck, matcher.gaps)
         self._matcher = matcher
 
     def seen(

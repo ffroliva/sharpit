@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import weakref
+from collections import Counter
 from collections.abc import Callable, Iterator
 from types import FrameType, ModuleType
 from typing import Any
@@ -122,6 +123,7 @@ class Recorder:
         self.callers: list[str | None] = []
         self.skipped = 0
         self.errors: list[str] = []
+        self.gaps = Counter[str]()
         self.reason: str | None = "never settled"
         self.waiting: tuple[str, ...] = ("never settled",)
         self._on_seen = on_seen and as_own(on_seen)
@@ -398,6 +400,7 @@ def test_a_raising_reader_never_reaches_the_host(hub: WatchHub, library: ModuleT
     assert answers == [("new", "md5"), ("new", "sha1")]
     assert recorder.values == ["md5", "sha1"]  # the second call too: an error never disables the event
     assert recorder.errors == ["RuntimeError", "RuntimeError"]
+    assert recorder.gaps["errors"] == 2
 
 
 def test_a_watcher_that_cannot_even_count_its_error_never_reaches_the_host(hub: WatchHub, library: ModuleType) -> None:
@@ -419,6 +422,7 @@ def test_one_watchers_error_does_not_silence_another(hub: WatchHub, library: Mod
     hub.enable(working)
     library.new("md5")
     assert failing.errors == ["ZeroDivisionError"]
+    assert failing.gaps["errors"] == 1
     assert working.values == ["md5"]
 
 

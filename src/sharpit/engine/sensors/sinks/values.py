@@ -15,7 +15,7 @@ import re
 import threading
 import time
 import uuid
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from itertools import pairwise
@@ -24,6 +24,7 @@ from urllib.parse import unquote_plus
 
 from sharpit.engine.capture.correlation import RequestInfo
 from sharpit.engine.masking import is_credential_name
+from sharpit.engine.sensors.gaps import Gaps
 
 # ported: RequestValues.java:62-98,166 (limits) and AgentRequestValues.java:55-59 (query limits)
 MIN_LENGTH = 4
@@ -41,6 +42,7 @@ DEADLINE_SECONDS = 60
 MAX_ARGUMENTS = 32
 MAX_QUERY = 8 * 1024
 MAX_PAIRS = 64
+MEASURES = ("requests", "values", "checks", "sqlChecks", "valuesTooShort", "credentialsNotHeld")
 
 # ported: RequestValues.java:109-129
 F_PARTIAL = 1
@@ -131,7 +133,7 @@ class _Entry:
         "misses",
         "misses_order",
         "names",
-        "path_pending",
+        "path",
         "plain",
         "prefix",
         "raw_names",
@@ -143,11 +145,11 @@ class _Entry:
         "values",
     )
 
-    def __init__(self, generation: int, begun: float, path_pending: bool) -> None:
+    def __init__(self, generation: int, begun: float, path: object) -> None:
         self.lock = threading.Lock()
         self.generation = generation
         self.begun = begun
-        self.path_pending = path_pending
+        self.path = path  # the scope's ``path_params`` when they were read: a mounted application's route sets others
         self.values: list[str] = []
         self.names: list[str] = []
         self.raw_names: list[str | None] = []  # as the request gave them, None for one that does not decode
@@ -167,22 +169,22 @@ class _Entry:
         self.stopped = False
 
     def add(self, name: str | None, value: str) -> str | None:
-        """The counter of what was not held, or None."""
-        # ported: RequestValues.add (:561-590); a credential's value that is not held is no gap in matching: it stays
-        # in a process or file row, so it is counted on its own
+        """What was not held, or None."""
+        # ported: RequestValues.add (:561-590); a credential's value that is not held is counted on its own: it can be
+        # shown in a process or file row
         vlen = len(value)
         if vlen < MIN_LENGTH:
-            return "credentialsNotHeld" if vlen and _redact_only(name) else None
+            return ("credentialsTooShort" if _redact_only(name) else "valuesTooShort") if vlen else None
         redact_only = _redact_only(name)
         if vlen > MAX_LENGTH:
-            return "credentialsNotHeld" if redact_only else "valuesTooLong"
+            return "credentialsNotCompared" if redact_only else "valuesTooLong"
         shown = name if name is not None and valid_name(name) else fallback_name(name)
         if value in self.values:
             if not redact_only:
                 self._give_name(self.values.index(value), shown, name)
             return None
         if len(self.values) >= MAX_VALUES:
-            return "credentialsNotHeld" if redact_only else "valuesOverCount"
+            return "credentialsNotCompared" if redact_only else "valuesOverCount"
         self.values.append(value)
         self.names.append(shown)
         self.raw_names.append(name)
@@ -207,11 +209,9 @@ def _remember(ring: dict[int, None], size: int, key: int) -> None:
     ring[key] = None
 
 
-def _path_pairs(path_params: object, room: int) -> tuple[list[_Pair], int] | None:
+def _path_pairs(path_params: object, room: int) -> tuple[list[_Pair], int]:
     """A plain dict's values of exact str, int, float or UUID type, never another type converted (D7)."""
-    if type(path_params) is not dict:
-        return None
-    if not path_params:
+    if type(path_params) is not dict or not path_params:
         return [], 0
     pairs: list[_Pair] = []
     skipped = 0
@@ -259,14 +259,12 @@ def _scope_value(scope: object, key: str) -> object:
     return cast("dict[str, object]", scope).get(key) if type(scope) is dict else None
 
 
-def _read_values(scope: object) -> tuple[list[_Pair], int, bool]:
-    """Path values before query values (D4), how many were not read, and whether the path values are still to come."""
-    path = _path_pairs(_scope_value(scope, "path_params"), MAX_PAIRS)
-    if path is None:
-        return *_query_pairs(_scope_value(scope, "query_string"), MAX_PAIRS), True
-    pairs, skipped = path
+def _read_values(scope: object) -> tuple[list[_Pair], int, object]:
+    """Path values before query values (D4), how many were not read, and the path parameters they were read from."""
+    path = _scope_value(scope, "path_params")
+    pairs, skipped = _path_pairs(path, MAX_PAIRS)
     query, query_skipped = _query_pairs(_scope_value(scope, "query_string"), MAX_PAIRS - len(pairs))
-    return pairs + query, skipped + query_skipped, False
+    return pairs + query, skipped + query_skipped, path
 
 
 def _scan(scanned: str, values: list[str]) -> tuple[list[tuple[int, int, int]], list[int], bool] | None:
@@ -354,27 +352,22 @@ class RequestValues:
         self._swept: dict[str, None] = {}
         self._table = threading.Lock()
         self._generation = 0
+        self.gaps = Gaps()  # the ledger of the application's session
         # shortcut: an increment racing another may be lost; the line is advisory (BootUI uses LongAdder);
         # move to per-entry counters if an exact count is ever asserted under concurrency.
         self._requests = 0
         self._values_held = 0
-        self._pairs_skipped = 0
-        self._expired = 0
-        self._overflow = 0
-        self._table_full = 0
-        self._not_held = {"valuesTooLong": 0, "valuesOverCount": 0, "credentialsNotHeld": 0}
+        self._too_short = {"valuesTooShort": 0, "credentialsTooShort": 0}
         self._checks = 0
-        self._partial = 0
-        self._stopped = 0
-        self._busy = 0
+        self._sql_checks = 0
 
     def _refusal(self, info: RequestInfo, entry: _Entry) -> Match | None:
         """The answer for an entry that is not live, holds no value or was stopped; None for one to compare with. Path
         values are pulled only for a live entry (BootUI order)."""
         if entry.generation != self._generation or info.finished_ns is not None:
-            return _EMPTY
-        if entry.path_pending:
-            self._pull_path(entry, info.scope)
+            return self._too_late(info)
+        if (path := _scope_value(info.scope, "path_params")) is not entry.path:
+            self._pull_path(entry, path)
         if not entry.values:
             return _EMPTY
         return _STOPPED if entry.stopped else None
@@ -387,7 +380,7 @@ class RequestValues:
         partial = (text_len := len(text)) > MAX_SCAN
         scanned = text[:MAX_SCAN] if partial else text
         if not entry.lock.acquire(False):
-            self._busy += 1
+            self.gaps["busy"] += 1
             return _BUSY
         try:
             if (refused := self._refusal(info, entry)) is not None:
@@ -401,9 +394,11 @@ class RequestValues:
             entry.comparisons += len(scanned) * entry.value_chars
             if entry.checks > MAX_CHECKS or entry.comparisons > MAX_COMPARISONS:
                 entry.stopped = True
-                self._stopped += 1
+                self.gaps["stopped"] += 1
                 return _STOPPED
             self._checks += entry.matchable
+            if kind == "sql":
+                self._sql_checks += entry.matchable
             values, prefix = entry.values, entry.prefix
             if kind == "file" and entry.file_values is not None:
                 # ported: RequestValues.indexOfSink (:1169-1186): every length stays, so a span is one of ``text``
@@ -423,18 +418,25 @@ class RequestValues:
         return self._matched(info, entry, text, spans, matched, names, key, partial, overflow, seen)
 
     def _partial_miss(self, info: RequestInfo, entry: _Entry) -> Match:
-        self._partial += 1
-        return _PARTIAL if self._live(info, entry) else _EMPTY
+        self.gaps["partial"] += 1
+        return _PARTIAL if self._live(info, entry) else self._too_late(info)
+
+    def _too_late(self, info: RequestInfo) -> Match:
+        """Nothing is compared; counted when the request had ended and brought anything that could have been."""
+        scope = info.scope
+        if info.finished_ns is not None and (_scope_value(scope, "path_params") or _scope_value(scope, "query_string")):
+            self.gaps["late"] += 1
+        return _EMPTY
 
     def _insert(self, info: RequestInfo) -> _Entry | Match:
         generation = self._generation
         if info.finished_ns is not None or info.id in self._swept:
-            return _EMPTY
-        pairs, skipped, path_pending = _read_values(info.scope)
+            return self._too_late(info)
+        pairs, skipped, path = _read_values(info.scope)
         if not pairs and not skipped:
             return _EMPTY
         if not self._table.acquire(False):
-            self._busy += 1
+            self.gaps["busy"] += 1
             return _BUSY
         try:
             if generation != self._generation:
@@ -445,28 +447,32 @@ class RequestValues:
                 if info.id in self._swept:
                     return _EMPTY
                 if len(self._entries) >= ENTRIES:
-                    self._table_full += 1
+                    self.gaps["tableFull"] += 1
                     return _EMPTY
-                entry = _Entry(generation, self._clock(), path_pending)
+                entry = _Entry(generation, self._clock(), path)
                 self._add_pairs(entry, pairs, skipped)
                 self._entries[info.id] = entry
-                self._requests += 1
         finally:
             self._table.release()
         if info.finished_ns is not None or generation != self._generation:
             self._drop(info.id, entry)
-            return _EMPTY
+            return self._too_late(info)
         return entry
 
     def _add_pairs(self, entry: _Entry, pairs: list[_Pair], skipped: int) -> None:
         before = entry.redact_only.count(False)
         for name, value in pairs:
-            if (counter := entry.add(name, value)) is not None:
-                self._not_held[counter] += 1
-        self._values_held += entry.redact_only.count(False) - before
-        self._pairs_skipped += skipped
+            if (why := entry.add(name, value)) in self._too_short:
+                self._too_short[why] += 1
+            elif why is not None:
+                self.gaps[why] += 1
+        held = entry.redact_only.count(False)
+        self._values_held += held - before
+        if skipped:
+            self.gaps["pairsSkipped"] += skipped
         entry.plain = None
-        entry.matchable = False in entry.redact_only
+        entry.matchable = held > 0
+        self._requests += before == 0 < held
         entry.prefix = entry.values[0] if len(entry.values) == 1 else os.path.commonprefix(entry.values)
         joined = "\n".join(entry.values)
         if "/" in joined or "\\" in joined:
@@ -484,7 +490,7 @@ class RequestValues:
                 continue
             if (entry := self._entries.pop(request_id, None)) is not None:
                 entry.generation = -1
-                self._expired += 1
+                self.gaps["expired"] += 1
             if len(self._swept) >= ENTRIES:
                 # end and clear change the dict without the table lock: an eviction they race is skipped
                 with contextlib.suppress(RuntimeError, StopIteration):
@@ -513,8 +519,10 @@ class RequestValues:
         seen: bool,
     ) -> Match:
         flags = (F_PARTIAL if partial else 0) | (F_OVERFLOW if overflow else 0) | (F_SEEN if seen else 0)
-        self._partial += partial
-        self._overflow += overflow
+        if partial:
+            self.gaps["partial"] += 1
+        if overflow:
+            self.gaps["overflow"] += 1
         redact_only = frozenset([names[i] for i in matched if entry.redact_only[i]])
         redacted = _redact(text, spans, names, flags)
         remap = {orig: pos for pos, orig in enumerate(matched)}
@@ -531,19 +539,24 @@ class RequestValues:
             tuple((raw := entry.raw_names[i]) is None or is_credential_name(raw) for i in matched),
             redact_only,
         )
-        return result if self._live(info, entry) else _EMPTY
+        return result if self._live(info, entry) else self._too_late(info)
 
-    def _pull_path(self, entry: _Entry, scope: object) -> None:
-        """Path values routing set after the first check: added once, and remembered texts checked again."""
+    def _pull_path(self, entry: _Entry, path: object) -> None:
+        """Path values routing set after the last check: added, and remembered texts checked again."""
         # ported: RequestValues.compare (:948-957)
-        path = _path_pairs(_scope_value(scope, "path_params"), MAX_VALUES)
-        if path is None:
-            return
-        self._add_pairs(entry, *path)
+        entry.path = path
+        self._add_pairs(entry, *_path_pairs(path, MAX_VALUES))
         entry.misses.clear()
         entry.misses_order.extend(_EMPTY_MISSES)
         entry.seen.clear()
-        entry.path_pending = False
+
+    def holds(self, info: RequestInfo) -> bool:
+        """Whether the request holds a value, a credential's included, or routing has set path values that no check has
+        read yet."""
+        entry = self._entries.get(info.id) or self._insert(info)
+        return isinstance(entry, _Entry) and (
+            bool(entry.values) or _scope_value(info.scope, "path_params") is not entry.path
+        )
 
     def mark_seen(self, request_id: str, match: Match) -> None:
         """Remembers an owned match's text, so the request's next check of it reports ``F_SEEN`` (D2)."""
@@ -608,22 +621,17 @@ class RequestValues:
         """The number of requests whose values are held: a status and test helper, never read on a request path."""
         return len(self._entries)
 
-    def status(self) -> dict[str, int]:
-        return {
+    def status(self) -> Counter[str]:
+        """What was compared (``MEASURES``), and the ledger of what was not."""
+        measures = {
             "requests": self._requests,
-            "tableFull": self._table_full,
-            **self._not_held,
-            "checks": self._checks,
-            "partial": self._partial,
-            "stopped": self._stopped,
-            "busy": self._busy,
             "values": self._values_held,
-            "expired": self._expired,
-            "overflow": self._overflow,
-            "pairsSkipped": self._pairs_skipped,
-            "notKept": 0,
-            "dropped": 0,
+            "checks": self._checks,
+            "sqlChecks": self._sql_checks,
+            "valuesTooShort": sum(self._too_short.values()),
+            "credentialsNotHeld": self._too_short["credentialsTooShort"] + self.gaps["credentialsNotCompared"],
         }
+        return Counter({**measures, **self.gaps})
 
 
 def unchecked(match: Match) -> bool:

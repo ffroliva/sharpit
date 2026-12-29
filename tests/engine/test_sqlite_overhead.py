@@ -19,7 +19,6 @@ from sharpit.engine import sqla
 from sharpit.engine.sources import sqlite
 from sharpit.fastapi.adapter import SharpitHandle
 
-REAL_CONNECT = sqlite3.connect
 BUDGET_NS = 50_000
 ROUNDS, PER_ROUND = 45, 200
 
@@ -30,7 +29,7 @@ def handle() -> Iterator[SharpitHandle]:
     installed = install(FastAPI(), enabled="ON", show_banner=False)
     yield installed
     installed.uninstall_capture()
-    sqlite3.connect = REAL_CONNECT
+    sqlite3.connect = sqlite3.dbapi2.connect
 
 
 def _round(conn: sqlite3.Connection) -> int:
@@ -44,7 +43,7 @@ def test_sqlite_statement_overhead_budget(handle: SharpitHandle):
     """A8: the same statement on a stock connection and on a traced one, recording into the console."""
     assert sqlite.is_attached() is True
     traced = sqlite3.connect(":memory:")
-    stock = REAL_CONNECT(":memory:")
+    stock = sqlite3.dbapi2.connect(":memory:")
     _round(traced)  # warm the normaliser cache
     _round(stock)
 
@@ -60,7 +59,7 @@ def test_sqlite_statement_overhead_budget(handle: SharpitHandle):
 def test_suspended_sqlite_statement_overhead_budget(handle: SharpitHandle):
     """Plan scenario 2: a connection patched before the sqlite-listeners hook was suspended stays in budget."""
     traced = sqlite3.connect(":memory:")  # patched now: suspension stops its routing, not its wrapper
-    stock = REAL_CONNECT(":memory:")
+    stock = sqlite3.dbapi2.connect(":memory:")
     next(h for h in handle.context.capture.hooks.hooks() if h.name == "sqlite-listeners").suspend()
     _round(traced)
     _round(stock)

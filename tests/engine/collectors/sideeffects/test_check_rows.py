@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -177,10 +178,10 @@ def _sinks(groups: dict[str, GroupStatus], *, on: bool = True, matching: bool = 
     lane = SimpleNamespace(
         rows=SensorRows(),
         is_on=lambda _name: on,
-        holder_status=lambda: {} if matching else None,
+        holder_status=lambda: Counter() if matching else None,
         check_groups=lambda: groups,
         text_sinks=tuple,
-        interrupted=False,
+        not_recorded=tuple,
     )
     capture = SimpleNamespace(sensors=lane, journal=SimpleNamespace(request_routes=lambda _ids: {}))
     report = SideEffectsService(capture, MASKER).report()

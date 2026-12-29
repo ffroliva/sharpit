@@ -34,6 +34,7 @@ from typing import Any, Protocol, cast
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST, RequestInfo
 from sharpit.engine.sensors.allocator import MonitoringTool, MonitoringToolAllocator, allocator
 from sharpit.engine.sensors.audit import BUSY
+from sharpit.engine.sensors.gaps import Gaps
 
 IDS_TAKEN = "sys.monitoring tool ids 3 and 4 are in use"
 _STALL = "another monitoring tool listens to handled exceptions, beside which CPython can stall"
@@ -104,6 +105,7 @@ class Watcher(Protocol):
 
     context_id: str
     watches: tuple[Watch, ...]
+    gaps: Gaps  # an error of a call is counted here before ``failed`` is told
 
     @property
     def spent(self) -> bool:
@@ -438,7 +440,7 @@ class WatchHub:
             for ref, position in watched.routes:
                 if (watcher := ref()) is None or (REQUEST.get() is None and watcher.watches[position].requests_only):
                     continue
-                while True:  # once, and once more to count an error: one watcher's error is its own
+                while True:  # once, and once more to tell of an error: one watcher's error is its own
                     try:
                         if failure is None:
                             self._deliver(watched, watcher, position, sys._getframe(1))  # pyright: ignore[reportPrivateUsage]
@@ -456,8 +458,9 @@ class WatchHub:
                         if hosts if isinstance(error, Exception) else not own or last.co_code[offset] != _RAISE:
                             raise
                         if failure is not None:
-                            break  # not even counted
+                            break
                         failure = error
+                        watcher.gaps["errors"] = watcher.gaps.get("errors", 0) + 1  # ``+=`` would call Python code
                 failure = None
         finally:
             failure = None  # its traceback holds this frame, and with it the host's

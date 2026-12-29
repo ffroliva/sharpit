@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from sharpit.engine.capture.journal import JournalSink
 from sharpit.engine.collectors.sideeffects.service import SideEffectsService
+from sharpit.engine.collectors.sideeffects.sqlgaps import sources_not_recorded
 from sharpit.engine.sensors.lane import SensorLane, build_lane
 
 if TYPE_CHECKING:
@@ -38,6 +39,7 @@ def arm_sensors(
         on_matcher=lambda matcher: setattr(ctx.capture, "sink_matcher", matcher),
     )
     if lane is not None:
+        lane.sources = lambda: sources_not_recorded(ctx)
         ctx.capture.side_effects = SideEffectsService(
             ctx.capture,
             ctx.masker,

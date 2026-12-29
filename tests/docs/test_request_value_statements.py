@@ -32,7 +32,9 @@ def _prose(path: Path) -> str:
         "`processes` (commands) and `files` (file paths) must have the `state` `recording`",
         "`get_sql_traces` lists the statement",
         "The request that first imports Jinja2, `httpx`, `httpx2`, or `aiohttp` is not checked",
-        "A value shorter than 4 characters is never matched, and no figure counts it",
+        "A value shorter than 4 characters is never matched, and only `requestValuesTooShort` counts it",
+        "`requestValueSqlChecks` must be above 0",
+        "`requestValueGaps` must be empty",
     ],
 )
 def test_the_playbook_ties_an_empty_report_to_the_sensor_that_watched_the_sink(path: Path, said: str) -> None:
@@ -52,7 +54,7 @@ def test_the_report_says_that_the_request_importing_jinja2_is_not_checked() -> N
         (SECURITY, "not looked for in the program name of a process or command row"),
         (SECURITY, "whether the URL was given as text or as an `httpx.URL` object"),
         (DECISION, "is in `requestValueChecksSkipped` and not in the count of credentials"),
-        (DECISION, "No figure counts a value shorter than 4 characters"),
+        (DECISION, "A value shorter than 4 characters is counted in `requestValuesTooShort`"),
         (DECISION, "again when the sensor is switched off and on during its request"),
     ],
     ids=["not read", "rows", "program name", "rewritten URL", "which count", "short value", "counted again"],

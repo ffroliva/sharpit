@@ -165,7 +165,8 @@ What the numbers say:
   cause (its effect on CI not yet measured): `engine/sources/sqlite.py` `_count_preexisting` called
   `gc.get_referrers`, a whole-heap walk, once per live sqlite3 connection on every attach, so a worker that piles up
   connections paid heap x connections on every `install()` (scratch: 300k objects, 200 connections, 755 ms). It now
-  makes two walks for any count (75 ms there); `test_preexisting_count_walks_the_heap_a_fixed_number_of_times` pins it.
+  makes a fixed number of walks for any count (75 ms there);
+  `test_preexisting_count_walks_the_heap_a_fixed_number_of_times` pins it.
 - **Tail stragglers.** `--dist load` left one worker with a 3-minute queue after the other three were idle
   (ubuntu 3.14 3/4: 98% -> 100% took 3 min). `--dist worksteal` evened the Windows shards (1.6-2.7 min) but reorders
   tests across workers, and that exposed a logging-state leak older than this change: seven `caplog` tests in

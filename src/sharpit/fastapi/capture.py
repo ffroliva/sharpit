@@ -207,6 +207,19 @@ def _start_request_sensors(ctx: SharpitContext) -> None:
         ctx.capture.sensors.request_started()
 
 
+def _miss_request_sensors(ctx: SharpitContext, scope: Scope) -> None:
+    """A host request passes the capture by: what it does is compared with nothing."""
+    with contextlib.suppress(Exception):
+        if ctx.capture.sensors is not None and not under(route_path(scope), ctx.settings.path):
+            ctx.capture.sensors.request_missed()
+
+
+def _keep_sql_sources(ctx: SharpitContext) -> None:
+    """The state of a SQL source is lost when it is detached; what it did not record is not."""
+    if ctx.capture.sensors is not None:
+        ctx.capture.sensors.keep_sources()
+
+
 def _end_request_sensors(ctx: SharpitContext, request_id: str) -> None:
     if ctx.capture.sensors is not None:
         ctx.capture.sensors.request_ended(request_id)
@@ -450,6 +463,7 @@ class CaptureWiring:
         self._run_attachers(ctx)
 
     def detach(self, ctx: SharpitContext) -> None:
+        _keep_sql_sources(ctx)
         sqla.remove(ctx)
         sqlite.detach(sqlite_holder(ctx))
         capture_exceptions.unwrap_exception_handlers(self.app)
@@ -501,6 +515,7 @@ class CaptureWiring:
 
     def _suspend_sqla(self, ctx: SharpitContext) -> None:
         ctx.capture.suspended_sources.add("sqlalchemy")
+        _keep_sql_sources(ctx)
         sqla.remove(ctx)
         if self.detached:  # shut down: nothing routes here until the next startup
             return
@@ -509,6 +524,7 @@ class CaptureWiring:
 
     def _suspend_sqlite(self, ctx: SharpitContext) -> None:
         ctx.capture.suspended_sources.add("sqlite3")  # connections opened before stay patched: stop routing them
+        _keep_sql_sources(ctx)
         sqlite.detach(sqlite_holder(ctx))
         if HOOK_SQLA_LISTENERS in self.suspended_hooks:
             dispatch.remove_context(ctx)
@@ -572,7 +588,7 @@ class CaptureWiring:
         ctx.capture.suspended_sources.discard("sqlite3")
         try:
             dispatch.add_context(ctx)  # raw sqlite3 needs no SQLAlchemy: route its statements here too
-            sqlite.attach(sqlite_holder(ctx))
+            sqlite.attach(sqlite_holder(ctx), exact=ctx.settings.agent_security_sinks_request_values)
         except Exception as exc:  # noqa: BLE001 - the host's startup never fails on sharpit
             self.hook_failed("sql listeners", exc)
 
@@ -675,6 +691,7 @@ class CaptureMiddleware:
             return
 
         if wiring is None or wiring.detached or HOOK_CAPTURE_MIDDLEWARE in wiring.suspended_hooks:
+            _miss_request_sensors(self.ctx, scope)
             await self.app(scope, receive, send)
             return
         # the loop serving the host now runs the MCP/CLI scan; a trio host has none, so the old loop stays

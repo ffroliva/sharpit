@@ -77,6 +77,11 @@ TOPICS = {
         "Connection pool evidence",
         "Why pool waits stay unknown and why a pool timeout is given to no pool",
     ),
+    "decision-runtime-gate": (
+        "docs/decisions/runtime-gate.md",
+        "Runtime gate",
+        "What a pass of the runtime gate claims, what blocks it and which limits are stated instead",
+    ),
 }
 
 

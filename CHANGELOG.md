@@ -257,6 +257,15 @@ and the project uses [Semantic Versioning](https://semver.org/).
   reached a sink" can be told from "not checked". A figure that is not known is `-1`, also while matching is set
   but the sensor has not been on. The sensor's reason names four more
   causes of a check that was not made.
+- `get_side_effects` and `sharpit side-effects` also answer `requestValueSqlChecks` (SQL statements compared with a
+  value of their own request), `requestValuesTooShort`, `requestsWithValues` and `requestValueGaps`: what was not
+  compared, by reason, such as a driver called beside SQLAlchemy, a library first imported by a request, a sensor that
+  was off, or work after the response. An empty object means that nothing was left out.
+  `requestsNotSampled` counts the requests that adaptive sampling left out and that were not checked in full, `null`
+  when that is not known.
+- During a request the files sensor also compares a path under `sys.prefix` with the request's values, for an
+  application that keeps its data in `/usr/local`. A module that Python imports is not compared, and the value of a
+  parameter named exactly like a credential adds no row for such a path.
 
 ### Changed
 

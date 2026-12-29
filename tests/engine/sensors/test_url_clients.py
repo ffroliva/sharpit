@@ -17,6 +17,7 @@ import pytest
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.collectors.sideeffects.service import _sinks_reason
+from sharpit.engine.sensors import lane as lane_module
 from sharpit.engine.sensors.allocator import TOOL_IDS
 from sharpit.engine.sensors.audit import AuditHub
 from sharpit.engine.sensors.lane import SensorLane, build_lane
@@ -26,6 +27,21 @@ from sharpit.engine.sensors.sinks.values import RequestValues
 CLIENTS = ("httpx", "httpx2", "aiohttp.connector", "aiohttp.client_reqrep", "yarl")
 SYNC, ASYNC = "outbound URLs of httpx.Client", "outbound URLs of httpx.AsyncClient"
 AIOHTTP = "outbound URLs of aiohttp.ClientSession"
+
+
+def test_a_client_replaced_after_it_was_watched_is_a_gap_that_outlives_it(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host.run(lambda: None)
+    inner = httpx.Client.send
+    before = host.lane.not_recorded()
+    with monkeypatch.context() as patched:
+        patched.setattr(httpx.Client, "send", lambda *args, **options: inner(*args, **options))
+        during = host.lane.not_recorded()
+        host.lane.keep_sources()
+    assert before == []
+    assert during == ["sinksOff"]
+    assert host.lane.gaps == {"sinksOff": 1}
 
 
 def _tools() -> list[str | None]:
@@ -63,6 +79,7 @@ class Host(SimpleNamespace):
 @pytest.fixture
 def host(monkeypatch: pytest.MonkeyPatch) -> Iterator[Host]:
     monkeypatch.setattr(checks, "CHECK_GROUPS", ())  # they hold the same tool id
+    monkeypatch.setattr(lane_module, "DRIVERS", ())  # and so does a database driver another test imported
     monkeypatch.delitem(sys.modules, "jinja2.environment", raising=False)
     for name in CLIENTS[1:]:
         monkeypatch.delitem(sys.modules, name, raising=False)
@@ -287,6 +304,8 @@ def test_only_a_plain_text_is_read_from_the_library_s_caller(
 ) -> None:
     ask(given, httpx.Request("GET", "http://up.test/"))
     assert host.targets() == targets
+    left_out = type(given) is str and given.startswith("//")  # a text that may name a user is not compared
+    assert host.lane.gaps["unread"] == left_out
 
 
 @pytest.mark.parametrize(("between", "targets"), [(1, ["http://up.test/p/{q}"]), (2, [])])

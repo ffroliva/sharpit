@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Iterator
+from importlib.machinery import SourceFileLoader
 from pathlib import Path, PureWindowsPath
 from typing import Any, cast
 from unittest.mock import patch
@@ -30,7 +31,7 @@ from sharpit.engine.sensors.sinks import (
     RequestValues,
     SinkMatcher,
 )
-from sharpit.engine.sensors.sinks.values import MAX_CHECKS
+from sharpit.engine.sensors.sinks.values import _BUSY, MAX_CHECKS
 
 
 def info(
@@ -199,11 +200,67 @@ def test_a_file_row_for_the_129th_request_is_recorded_without_a_match() -> None:
     assert rows[0]["target"] == "./reports/needle.csv"
 
 
-def test_an_import_path_holding_a_value_is_left_out_and_spends_no_check() -> None:
+def by_the_import_system(sensor: FilesSensor, event: str, *args: Any) -> list[Any]:
+    """What ``sensor`` records of an event that the loader of the interpreter raises."""
+    body = "def get_data(record, *event): return record(*event)"
+    loader: dict[str, Any] = {"__name__": SourceFileLoader.get_data.__module__}
+    exec(compile(body, "<frozen importlib._bootstrap_external>", "exec"), loader)
+    token = REQUEST.set(_SENSOR_REQUESTS[id(sensor)])
+    try:
+        return list(loader["get_data"](sensor.record, event, args))
+    finally:
+        REQUEST.reset(token)
+
+
+def test_a_module_the_interpreter_imports_is_left_out_and_spends_no_check() -> None:
     sensor = files("q=python")
-    assert run(sensor, "open", os.path.join(sys.prefix, "python", "x.py"), "r", 0) == []
-    assert sensor_values(sensor).held() == 0
+    assert by_the_import_system(sensor, "open", os.path.join(sys.prefix, "python", "x.py"), "rb", 0) == []
+    assert sensor_values(sensor).status()["checks"] == 0
     assert len(run(sensor, "open", "/work/app/python/x.py", "r", 0)) > 1
+
+
+def test_the_bytecode_file_that_a_first_import_writes_is_compared() -> None:
+    """The limit ``imports`` of the runtime gate: CPython writes ``x.cpython-313.pyc.<number>`` and renames it. The name
+    it has then is not compared."""
+    sensor = files("q=codec")
+    cached = os.path.join(sys.prefix, "encodings", "__pycache__", "codec.cpython-313.pyc")
+    assert by_the_import_system(sensor, "open", cached, "rb", 0) == []
+    written = by_the_import_system(sensor, "open", f"{cached}.140234", None, os.O_CREAT | os.O_WRONLY)
+    assert [row["source"] for row in written] == ["files", "security-sinks"]
+    moved = by_the_import_system(files("q=codec"), "os.rename", f"{cached}.140234", cached)
+    assert [row["kind"] for row in moved] == ["move from", "file-path"]
+
+
+@pytest.mark.parametrize("name", ["etc/python.conf", "python/x.py"])
+def test_a_path_under_the_prefix_of_the_interpreter_is_compared(name: str) -> None:
+    """``/usr/local`` in a container image: the application's own open there can hold a request value."""
+    sensor = files("q=python")
+    path = os.path.join(sys.prefix, name)
+    assert run(sensor, "open", path.replace("python", "other"), "r", 0) == []
+    rows = run(sensor, "open", path, "r", 0)
+    assert [row["source"] for row in rows] == ["files", "security-sinks"]
+    assert rows[0]["target"].endswith("/" + name.replace("python", "{q}"))
+    assert [row["source"] for row in run(sensor, "open", path, "r", 0)] == ["files"]  # nor is it remembered
+
+
+@pytest.mark.parametrize("query", ["password=admin", "password=admin&q=quarterly"])
+def test_a_credential_adds_no_row_for_a_path_under_the_prefix(query: str) -> None:
+    """A password such as ``admin`` stands in the path of many a library's file: no sign of anything."""
+    sensor = files(query)
+    path = os.path.join(sys.prefix, "Lib", "site-packages", "shop", "templates", "admin", "index.html")
+    rows = [run(sensor, "open", path, "r", 0) for _ in range(2)]
+    assert rows == [[], []]
+    assert sensor.ignored == 2
+    assert sensor_values(sensor).gaps["notReported"] == 1  # the ledger does tell, once for the same text
+    assert "admin" not in repr(vars(sensor))
+    assert [row["target"] for row in run(sensor, "open", "/work/app/admin/a.html", "r", 0)] == ["./{password}/a.html"]
+
+
+def test_a_check_that_was_not_made_adds_no_row_for_a_path_under_the_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
+    sensor = files("q=quarterly")
+    monkeypatch.setattr(SinkMatcher, "check", lambda *_: _BUSY)
+    assert run(sensor, "open", os.path.join(sys.prefix, "etc", "app.conf"), "r", 0) == []
+    assert [row["target"] for row in run(sensor, "open", "/work/app/a.conf", "r", 0)] == [NOT_CHECKED]
 
 
 def test_no_cache_keeps_a_value_after_the_request() -> None:
@@ -261,6 +318,7 @@ def test_a_check_that_raises_keeps_the_row_and_hides_its_target() -> None:
         p_rows = run(p_sensor, "subprocess.Popen", None, ["tool", "arg"], None, None)
         assert len(p_rows) == 1
         assert p_rows[0]["target"] == NOT_CHECKED
+    assert matcher.gaps["errors"] == 1
 
     f_sensor = files("name=quarterly")
     f_matcher = cast(Any, f_sensor)._matcher
@@ -269,6 +327,7 @@ def test_a_check_that_raises_keeps_the_row_and_hides_its_target() -> None:
         f_rows = run(f_sensor, "open", "reports/quarterly.csv", "r", 0)
         assert len(f_rows) == 1
         assert f_rows[0]["target"] == NOT_CHECKED
+    assert f_matcher.gaps["errors"] == 1
 
 
 def test_unlinking_a_temp_file_without_a_request_value_leaves_an_unchanged_row() -> None:

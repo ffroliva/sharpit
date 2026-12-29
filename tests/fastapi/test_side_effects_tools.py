@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +20,7 @@ from fastapi.testclient import TestClient
 from fastapi import FastAPI, Request
 from sharpit import install
 from sharpit.engine.sensors import audit
+from sharpit.engine.testsession.runtime_gate import SINK_KIND, GateResult, evaluate
 from sharpit.fastapi.adapter import SharpitHandle
 
 LOCAL = ("127.0.0.1", 50000)
@@ -299,7 +302,8 @@ def test_a_credential_value_that_is_shown_as_it_is_is_told(tmp_path: Path, hook:
     assert "plain" in report["rows"][0]["target"]
     told = [line for line in report["limitations"] if line.startswith("Request-value matching: ")]
     assert " 1 values of a parameter named exactly like a credential were not held and can be shown" in told[0]
-    assert report["requestValueChecksSkipped"] == 0
+    assert report["requestValueGaps"] == {"credentialsNotCompared": 1}
+    assert report["requestValueChecksSkipped"] == 1
 
 
 @pytest.mark.parametrize(
@@ -351,3 +355,82 @@ def test_the_limit_argument_is_validated_and_clamped(tmp_path: Path, hook: Hook)
     handle.uninstall_capture()
     assert refused.status_code == 400
     assert long_query["matched"] == 0
+
+
+SAMPLED = {
+    "runtime_journal_sampling_enabled": True,
+    "runtime_journal_sampling_threshold_per_second": 1,
+    "runtime_journal_sampling_target_per_second": 1,
+    "runtime_journal_sampling_per_route_floor_per_second": 1,
+}
+
+
+def _gate(tmp_path: Path, hook: Hook, *paths: str, **options: Any) -> GateResult:
+    """The runtime gate over what the two tools of a running application answer."""
+    sensors = {"agent_sensors": ("processes", "files", "security-sinks"), "agent_security_sinks_request_values": True}
+    app, handle = _app(tmp_path, hook, **{**sensors, **options})
+
+    @app.get("/fixed/{name}")
+    def open_fixed(name: str) -> str:
+        hook.fire("open", "reports/monthly-summary.csv", "r", 0)
+        return "ok"
+
+    connection = sqlite3.connect(":memory:", check_same_thread=False)
+
+    @app.get("/sql/{name}")
+    def query(name: str) -> str:
+        return str(connection.execute(f"SELECT '{name}'").fetchone()[0])
+
+    @app.get("/bound/{name}")
+    def bound(name: str) -> str:
+        return str(connection.execute("SELECT ?", (name,)).fetchone()[0])
+
+    def answer(name: str, query: str) -> Any:  # None: the tool is not served
+        result = _rpc(client, "tools/call", {"name": name, "arguments": {"query": query}}).get("result", {})
+        return result.get("structuredContent")
+
+    with _client(app) as client:
+        statuses = {client.get(path).status_code for path in paths}
+        reports = answer(TOOL, "security-sinks"), answer("get_runtime_insights", SINK_KIND)
+    handle.uninstall_capture()
+    connection.close()
+    assert statuses <= {200}
+    return replace(evaluate([SINK_KIND], *reports)[0], details=())
+
+
+@pytest.mark.usefixtures("no_early_sqlite")
+def test_the_runtime_gate_finds_request_input_in_a_file_path(tmp_path: Path, hook: Hook) -> None:
+    result = _gate(tmp_path, hook, f"/read/{SEEDED}", f"/read/{SEEDED[::-1]}")
+    assert result == GateResult(SINK_KIND, "VIOLATION", "-", 2, (f"{__name__}:Hook.fire",))
+
+
+def test_the_runtime_gate_finds_request_input_in_sql_text(tmp_path: Path, hook: Hook) -> None:
+    result = _gate(tmp_path, hook, f"/sql/{SEEDED}", f"/sql/{SEEDED[::-1]}")
+    assert result.status == "VIOLATION"
+    assert result.affected == 2
+
+
+@pytest.mark.usefixtures("no_early_sqlite")
+def test_the_runtime_gate_passes_statements_that_bind_the_request_input(tmp_path: Path, hook: Hook) -> None:
+    assert _gate(tmp_path, hook, f"/bound/{SEEDED}", f"/fixed/{SEEDED}") == GateResult(SINK_KIND, "PASS")
+
+
+@pytest.mark.usefixtures("no_early_sqlite")
+@pytest.mark.parametrize(
+    ("paths", "options", "reason"),
+    [
+        ((), {}, "NO_REQUESTS"),
+        (("/bound/ab",), {}, "NO_REQUEST_VALUES"),
+        ((f"/fixed/{SEEDED}",), {"agent_security_sinks_request_values": False}, "REQUEST_VALUES_OFF"),
+        ((f"/fixed/{SEEDED}",), {"agent_sensors": ("processes", "security-sinks")}, "SENSOR_NOT_RECORDING"),
+        ((f"/fixed/{SEEDED}",), {"runtime_journal_enabled": False}, "ERROR"),
+        ((f"/fixed/{SEEDED}",) * 20, SAMPLED, "PARTIAL_CAPTURE"),
+        ((f"/sql/{SEEDED}", f"/fixed/{SEEDED}"), {"sql_trace_enabled": False}, "PARTIAL_CAPTURE"),
+        ((f"/fixed/{SEEDED}",), {}, "NO_SINK_CHECKS"),
+        ((f"/bound/{SEEDED}",), {"sql_trace_sqlite3_enabled": False}, "PARTIAL_CAPTURE"),
+    ],
+)
+def test_the_runtime_gate_does_not_assess_incomplete_evidence(
+    tmp_path: Path, hook: Hook, paths: tuple[str, ...], options: dict[str, Any], reason: str
+) -> None:
+    assert _gate(tmp_path, hook, *paths, **options) == GateResult(SINK_KIND, "NOT_ASSESSED", reason)

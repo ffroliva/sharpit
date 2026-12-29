@@ -67,7 +67,11 @@ _warned = False
 
 
 def routing_failed(exc: BaseException) -> None:
+    """A statement may have passed uncompared, and whose it was is not known: a gap for every context."""
     global _warned  # noqa: PLW0603 - one warning per process for a failure before any context is known
+    for ref in _refs:
+        if (ctx := ref()) is not None and (matcher := ctx.capture.sink_matcher) is not None:
+            matcher.failed()
     if not _warned:
         _warned = True
         logger.warning("sharpit SQL listener failed (%s); queries are unaffected", type(exc).__name__)
@@ -328,6 +332,7 @@ def _check_sql_sinks(
     try:
         matcher.check_sql(event.sql, dialect, info)
     except Exception as exc:  # noqa: BLE001
+        matcher.failed()
         _context_failed(ctx, exc, "security-sinks")
 
 
@@ -363,6 +368,8 @@ def _record(  # NOSONAR - per-statement hot path; splitting shifts call_site's f
                 continue
             text = _trace_text(recorder, event, dialect, info, thread, site)
         except Exception as exc:  # noqa: BLE001
+            if (matcher := ctx.capture.sink_matcher) is not None:
+                matcher.failed()
             _context_failed(ctx, exc)
             continue
         # the guard stays inline: a statement with no journal takes no extra call on the per-statement path

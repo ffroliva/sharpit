@@ -53,6 +53,7 @@ def sqlite3_traced(ctx: SharpitContext) -> bool:
 
 
 SQLALCHEMY, SQLITE3 = "sqlalchemy", "sqlite3"  # the two SQL sources, as ``dispatch`` names them
+WATCHED = ("SQL through SQLAlchemy", "SQL through sqlite3.connect")  # as a pass of the runtime gate names the two
 NOT_WRAPPED = "No SQLAlchemy engine is traced yet."
 # SqlCapture.NOT_RECORDED with sharpit's recorders
 NOT_RECORDED = (
@@ -205,6 +206,7 @@ __all__ = [
     "STATEMENT_EVENTS",
     "TRACING_DISABLED",
     "UNAVAILABLE",
+    "WATCHED",
     "add",
     "add_connection_listener",
     "after_cursor_execute",
