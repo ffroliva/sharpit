@@ -352,7 +352,7 @@ class SinkMatcher:
         return self._build_rows(_KIND_LABELS[kind], match, text, target, req, call_site)
 
     def holder_status(self) -> Counter[str]:
-        return self._values.status()
+        return Counter({"requestsNotSampled": 0, **self._values.status()})  # a known zero, not a missing count
 
     def request_ended(self, request_id: str) -> None:
         self._values.end(request_id)

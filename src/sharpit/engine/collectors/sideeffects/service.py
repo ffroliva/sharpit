@@ -6,7 +6,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from sharpit.engine.collectors.sideeffects import display
 from sharpit.engine.collectors.sideeffects.agent_report import (
@@ -30,6 +30,9 @@ from sharpit.engine.sensors.gaps import why
 from sharpit.engine.sensors.sinks.checks import GroupStatus
 from sharpit.engine.sensors.sinks.libraries import CHECKS_SCOPE
 from sharpit.engine.sensors.sinks.values import MEASURES
+
+if TYPE_CHECKING:
+    from sharpit.engine.sensors.lane import SensorLane
 
 SINKS_OFF_REASON = (
     "Request-value matching is off: set SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true and restart the application "
@@ -128,6 +131,11 @@ class SideEffectsService:
             else None
         )
 
+    @property
+    def _lane(self) -> SensorLane:
+        """The lane of ``capture``, which is untyped; there is one wherever there is a store."""
+        return self.capture.sensors
+
     def report(self) -> dict[str, Any]:
         if self.store is None:
             from sharpit.engine.sensors.floor import side_effects_report
@@ -152,7 +160,7 @@ class SideEffectsService:
                 cleared=store.clears() > 0,
                 unconfirmed=store.unconfirmed(),
                 holder=holder,
-                checks=self.capture.sensors.check_groups(),
+                checks=self._lane.check_groups(),
                 routes_hidden=self._routes_hidden(),
             ),
             "requestsNotSampled": self._requests_not_sampled(holder),
@@ -201,14 +209,14 @@ class SideEffectsService:
                     cleared=store.clears() > 0,
                     unconfirmed=store.unconfirmed(),
                     holder=holder,
-                    checks=self.capture.sensors.check_groups(),
+                    checks=self._lane.check_groups(),
                     routes_hidden=self._routes_hidden(),
                 ),
                 "requestsNotSampled": self._requests_not_sampled(holder),
             }
 
     def report_sensor(self, wanted: str, item: tuple[str, str, str]) -> dict[str, Any]:
-        lane = self.capture.sensors
+        lane = self._lane
         if wanted in RINGED:
             store = cast("SideEffectsStore", self.store)
             count, occurrences = store.counts(wanted)
@@ -235,7 +243,7 @@ class SideEffectsService:
         return not self._exchanges_enabled() or (accepts is not None and not accepts("http"))
 
     def _state(self, sensor_id: str) -> tuple[str, str | None]:
-        lane = self.capture.sensors
+        lane = self._lane
         if sensor_id == "security-sinks":
             return self._sinks_state()
         if lane.is_on(sensor_id):
@@ -244,7 +252,7 @@ class SideEffectsService:
 
     def _sinks_state(self) -> tuple[str, str]:
         """The checks run without request-value matching, so each half names its own state."""
-        lane = self.capture.sensors
+        lane = self._lane
         matching = lane.holder_status() is not None
         if not lane.is_on("security-sinks"):
             return "disabled", "The sensor is off." + ("" if matching else f" {SINKS_OFF_REASON}")
@@ -259,7 +267,7 @@ class SideEffectsService:
         """What was compared and the ledger as it is now; None while the setting is off (the lane then has no such
         sensor), and while the sensor has not been on since the start: what was not measured is not zero. A count above
         zero was measured, also while the sensor is being switched off."""
-        lane = self.capture.sensors
+        lane = self._lane
         status: Counter[str] | None = lane.holder_status()
         if status is None or not (lane.is_on("security-sinks") or any(status.values())):
             return None
@@ -268,13 +276,14 @@ class SideEffectsService:
 
     def _requests_not_sampled(self, holder: Mapping[str, int] | None) -> int | None:
         """The requests not checked in full because adaptive sampling did not select them. ``None``: some were not
-        selected, and the holder, which counts them, was off for all or part of the run."""
+        selected, and the holder, which counts them, was off for all or part of the run. A cleared recording, or another
+        sensor that was off, is in the ledger too and takes nothing from this count."""
         sampler = getattr(self.capture.journal, "sampler", None)
         if sampler is None or sampler.unsampled == 0:
             return 0
-        if holder is None or self.capture.sensors.interrupted:
+        if holder is None or self._lane.sinks_interrupted:
             return None
-        return holder.get("requestsNotSampled")
+        return holder.get("requestsNotSampled", 0)
 
     def limitations(
         self,
@@ -376,9 +385,9 @@ class SideEffectsService:
             if self.store is not None:
                 now = time.time_ns() // 1_000_000
                 for sensor in RINGED:
-                    self.capture.sensors.rows.clear(sensor, now)
+                    self._lane.rows.clear(sensor, now)
                 self.store.clear(now)
-                self.capture.sensors.gaps["interrupted"] += 1
+                self._lane.gaps["interrupted"] += 1
 
     def agent_report(self, query: str | None, limit: int | None) -> dict[str, Any]:
         """``SideEffectsService.agentReport``: every sensor's coverage, then the matching rows, most frequent first."""
@@ -397,9 +406,7 @@ class SideEffectsService:
                 if sensor_id in RINGED and (not by_sensor or sensor_id == asked)
                 for row in store.rows_of(sensor_id)
             ]
-            values = request_values(
-                self._holder(store), self.capture.sensors.is_on("security-sinks"), store.unconfirmed()
-            )
+            values = request_values(self._holder(store), self._lane.is_on("security-sinks"), store.unconfirmed())
         found = matching(built, asked, by_sensor)
         listed = found[: clamp(limit)]
         shown: set[str] = {str(row["sensor"]) for row in listed}

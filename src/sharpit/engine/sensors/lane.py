@@ -84,6 +84,7 @@ class SensorLane:
         self._was_on: frozenset[str] = frozenset()
         self._off_now: frozenset[str] = frozenset()  # per request: read once, never computed
         self._missed: frozenset[str] = frozenset()  # sensors off while a request ran, that have not been on yet
+        self.sinks_interrupted = False  # an "interrupted" of the ledger was the sinks sensor: its counts lack a part
         self.rows = rows or SensorRows()
         self._sync_sinks()
 
@@ -94,6 +95,7 @@ class SensorLane:
         if self.attached or self._sinks_wanted is not None:
             if self._sinks_wanted not in (None, wanted):  # BootUI counts it without a request
                 self.gaps["interrupted"] += 1
+                self.sinks_interrupted = True
             self._sinks_wanted = wanted
         now = frozenset(name for name in self._sensors if self.is_on(name))
         off, self._on, self._was_on = self._on - now, now, self._was_on | now
@@ -110,8 +112,9 @@ class SensorLane:
         """A request ran while the sensors ``names`` were off: a gap for one that is on at another time of the session.
         A lane detached and attached again with no request in between (an application started twice) missed nothing."""
         self._missed |= names
-        if self._missed & self._was_on:
+        if missed := self._missed & self._was_on:
             self.gaps["interrupted"] += 1
+            self.sinks_interrupted |= "security-sinks" in missed
             self._missed -= self._was_on
 
     @property
