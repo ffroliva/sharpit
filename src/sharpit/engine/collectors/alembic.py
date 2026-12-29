@@ -547,11 +547,17 @@ def _dialect(ctx: SharpitContext) -> Dialect:
     return Dialect.UNSUPPORTED if family is None else family
 
 
+def _is_log_line(line: str) -> bool:
+    if not line.strip():
+        return True
+    return _ALEMBIC_LOG.match(line) is not None and "'" not in line and '"' not in line and "[SQL: " not in line
+
+
 def _mask_output(ctx: SharpitContext, text: str) -> str:
     dialect = _dialect(ctx)
     lines = text.splitlines()
     split = 0
-    while split < len(lines) and (not lines[split].strip() or _ALEMBIC_LOG.match(lines[split])):
+    while split < len(lines) and _is_log_line(lines[split]):
         split += 1
     parts: list[str] = []
     for chunk in ("\n".join(lines[:split]), "\n".join(lines[split:])):

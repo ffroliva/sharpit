@@ -224,3 +224,25 @@ def test_capped_keeps_running_upgrade_and_hides_following_multiline_sql_log_line
     shown = _capped(_alembic_ctx(family), output)
     assert "bob@" not in shown, (family, shown)
     assert "Running upgrade a1 -> b2, add email" in shown, (family, shown)
+
+
+@pytest.mark.parametrize("family", [None, Dialect.POSTGRESQL, Dialect.SQLITE])
+@pytest.mark.parametrize(
+    ("case_id", "tail"),
+    [
+        ("plain-apostrophe", "RuntimeError: column can't be null\n"),
+        (
+            "db-error-apostrophe",
+            "sqlalchemy.exc.OperationalError: (sqlite3.OperationalError) can't insert 'alice@example.com'\n"
+            "[SQL: INSERT INTO users (email) VALUES ('alice@example.com')]\n",
+        ),
+    ],
+    ids=["plain-apostrophe", "db-error-apostrophe"],
+)
+def test_capped_keeps_running_upgrade_when_following_message_has_apostrophe(
+    family: Dialect | None, case_id: str, tail: str
+) -> None:
+    output = "INFO  [alembic.runtime.migration] Running upgrade a1 -> b2, add email\n" + tail
+    shown = _capped(_alembic_ctx(family), output)
+    assert "Running upgrade a1 -> b2, add email" in shown, (family, case_id, shown)
+    assert "alice@example.com" not in shown, (family, case_id, shown)
