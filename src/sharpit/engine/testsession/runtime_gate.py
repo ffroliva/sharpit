@@ -406,7 +406,7 @@ def _rows(report: object) -> Evidence:
     anything else of the report, and each by itself."""
     affected, sites, gaps = 0, set[str](), set[Reason]()
     rows = cast("dict[str, Any]", report).get("rows") if type(report) is dict else None
-    for item in cast("list[Any]", rows) if type(rows) is list else ():  # ``_counters`` tells of rows that are no list
+    for item in cast(list[Any], rows) if type(rows) is list else ():  # ``_counters`` tells of rows that are no list
         try:
             row = _dict(item)
             count, kind, site = _count(row.get("count")), row.get("kind"), row.get("callSite")
@@ -417,10 +417,11 @@ def _rows(report: object) -> Evidence:
         except _Gap as gap:
             gaps.add(gap.reason)
             continue
-        if kind in SINK_ROW_KINDS:
-            affected += count
-            if _is_site(site):
-                sites.add(site)
+        if kind not in SINK_ROW_KINDS:
+            continue
+        affected += count
+        if _is_site(site):
+            sites.add(site)
     return Evidence(tuple(sites), tuple(gaps), counts={"affected": affected})
 
 

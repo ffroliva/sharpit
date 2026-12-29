@@ -447,9 +447,10 @@ def test_a_value_that_was_not_compared_is_in_the_ledger(
         assert out["loaded"] is not gap
     if expected := gap_reason if gap else control_reason:
         _in_ledger(out["status"], out["reason"], out["gaps"], *expected.split())
+    elif scenario == "lazy-jinja2":
+        assert (out["status"], out["reason"]) == ("NOT_ASSESSED", "UNCONFIRMED")
     else:
-        seen = ("NOT_ASSESSED", "UNCONFIRMED") if scenario == "lazy-jinja2" else ("VIOLATION", "-")
-        assert (out["status"], out["reason"]) == seen
+        assert (out["status"], out["reason"]) == ("VIOLATION", "-")
 
 
 @gap_and_control
