@@ -239,6 +239,8 @@ def test_cross_thread_still_raises_programming_error(sink: Sink):
     traced = sqlite3.connect(":memory:")
     assert expected.startswith("SQLite objects created in a thread")
     assert use_from_thread(traced) == expected
+    stdlib.close()
+    traced.close()
     assert sink.events == []
 
 
@@ -327,6 +329,33 @@ def test_a_closed_connection_is_not_counted_as_opened_early():
             connection.close()
 
 
+def test_an_open_connection_that_comes_while_a_closed_one_goes_is_counted():
+    sqlite.detach_all()
+    closed = sqlite3.dbapi2.connect(":memory:")
+    closed.close()
+    sqlite.attach(HOLDER)
+    before = sqlite.preexisting_connections()
+    sqlite.detach(HOLDER)
+    del closed
+    early = sqlite3.dbapi2.connect(":memory:")
+    try:
+        sqlite.attach(HOLDER)
+        assert sqlite.preexisting_connections() == before + 1
+    finally:
+        early.close()
+
+
+def test_a_closed_connection_asks_for_no_scan_at_each_attach(monkeypatch: pytest.MonkeyPatch):
+    """FastAPI keeps the handlers of an application, and with them a connection they used, for the whole process."""
+    calls = _scan_calls(monkeypatch)
+    closed = sqlite3.dbapi2.connect(":memory:")
+    closed.close()
+    for _ in range(3):
+        sqlite.attach(HOLDER)
+        sqlite.detach(HOLDER)
+    assert len(calls) == 1
+
+
 def test_detaching_between_test_installs_reuses_the_sqlite_scan(monkeypatch: pytest.MonkeyPatch):
     calls = 0
     real_scan = sqlite._scan
@@ -338,6 +367,7 @@ def test_detaching_between_test_installs_reuses_the_sqlite_scan(monkeypatch: pyt
 
     monkeypatch.setattr(sqlite, "_scan", counting_scan)
     sqlite.detach_all()
+    gc.collect()  # as in ``_scan_calls``
     sqlite.attach(HOLDER)
     scans_before_reset = calls
     sqlite.detach_all(keep_scan=True)  # the test reset runs between separate tests that each install sharpit
@@ -355,6 +385,7 @@ def _scan_calls(monkeypatch: pytest.MonkeyPatch) -> list[None]:
 
     monkeypatch.setattr(sqlite, "_scan", counting_scan)
     sqlite.detach_all()
+    gc.collect()  # a connection that an earlier test dropped does not go in between
     return calls
 
 

@@ -76,6 +76,9 @@ _count_failed = False
 _early: list[str] = []  # early aliases, found once per attach (limitations() runs on every SQL Trace GET)
 _scanned_at: float | None = None  # monotonic time of the last heap and module scan
 _scanned_references: tuple[int, ...] = ()  # what ``_references`` answered then
+# The closed connections that the last scan left out, held: one that went while an open one came would hide it from
+# ``_references``, and a scan at each attach costs far more than these empty objects
+_closed: list[object] = []
 _passed_through = False
 # shortcut: one derived class per caller factory class, unbounded; factories are few per process
 _derived: dict[tuple[type, type], type] = {}
@@ -251,13 +254,18 @@ def _make_connect(real: Callable[..., sqlite3.Connection]) -> Callable[..., sqli
     return connect
 
 
-def _is_open(connection: Any) -> bool:
-    """Whether ``connection`` can still run a statement. Read past an override of its class, and from any thread."""
-    try:
-        sqlite3.Connection.total_changes.__get__(connection)
-    except sqlite3.ProgrammingError:  # closed, or its class never called ``Connection.__init__``
+def _is_closed(connection: Any) -> bool:
+    """Whether ``connection`` can run no statement any more; any thread may ask.
+
+    shortcut: one of a class of the application is never said to be closed, for ``_closed`` would keep alive what the
+    application stored on it; look closer when such a class is reported without a cause.
+    """
+    if type(connection) is not sqlite3.Connection:
         return False
-    return True
+    try:
+        return connection.total_changes < 0
+    except sqlite3.ProgrammingError:
+        return True
 
 
 def _count_preexisting() -> int:
@@ -266,7 +274,11 @@ def _count_preexisting() -> int:
     # never isinstance or a set of classes: a proxy's __class__, a metaclass's __hash__ would run their own code; never
     # id() for each object either: it raises an audit event, which a hook of the host would answer that often
     found = [obj for obj in cast("list[object]", gc.get_objects()) if issubclass(type(obj), connection)]
-    conns = [obj for obj in found if not issubclass(type(obj), traced) and _is_open(obj)]
+    untraced = [obj for obj in found if not issubclass(type(obj), traced)]
+    _closed.clear()
+    conns: list[object] = []
+    for obj in untraced:
+        (_closed if _is_closed(obj) else conns).append(obj)
     if not conns:  # gc.get_referrers() with no arguments would still walk the whole heap
         return 0
     owned = _owned_elsewhere(conns)
@@ -381,6 +393,7 @@ def detach_all(*, keep_scan: bool = False) -> None:
     detach("")
     if not keep_scan:
         _scanned_at = None  # the next attach scans again
+        _closed.clear()
     elif AVAILABLE:
         _scanned_references = _references()  # only what comes or goes after this asks for a new scan
 

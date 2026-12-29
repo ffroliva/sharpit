@@ -5,6 +5,7 @@ Every case is derived: BootUI wraps a JDBC ``DataSource``, so there is no BootUI
 
 from __future__ import annotations
 
+import gc
 import importlib.util
 import sqlite3
 from collections.abc import Iterator
@@ -81,6 +82,7 @@ def test_console_shows_early_connections_limitation():
 def test_console_shows_a_connection_opened_between_two_installations():
     """The second installation counts again: the first one's count is older than the connection."""
     sqlite.detach_all()
+    gc.collect()  # a connection that goes in between would hide the one that comes (``sqlite._references``)
     first = _install()
     before = sqlite.preexisting_connections()  # another test of this process may still hold one
     first.uninstall_capture()
