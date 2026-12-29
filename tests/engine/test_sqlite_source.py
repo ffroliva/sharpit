@@ -373,7 +373,8 @@ def _scanned_count() -> int:
 
 
 def _count_of_the_next_attach() -> int:
-    sqlite.attach(HOLDER)
+    """As with request values on, where a pass of the runtime gate rests on the count."""
+    sqlite.attach(HOLDER, exact=True)
     return sqlite.preexisting_connections()
 
 
@@ -700,24 +701,27 @@ def test_preexisting_count_excludes_an_owned_connection_a_hostile_object_also_ho
     del hostile
 
 
-def _referrer_walks(monkeypatch: pytest.MonkeyPatch, connections: int) -> int:
-    """How many ``gc.get_referrers`` heap walks one attach makes with ``connections`` early connections alive.
+def _heap_walks(monkeypatch: pytest.MonkeyPatch, connections: int) -> int:
+    """How many heap walks, of either function of ``gc``, one attach makes with ``connections`` early ones alive.
 
     Each connection sits in its own dict, so the ``__dict__`` level is exercised with ``connections`` dicts too.
     """
     early = [{"con": sqlite3.dbapi2.connect(":memory:")} for _ in range(connections)]
     calls = 0
-    real = gc.get_referrers
 
-    def counting(*objs: object) -> list[object]:
-        nonlocal calls
-        calls += 1
-        return real(*objs)
+    def counted(real: Callable[..., list[object]]) -> Callable[..., list[object]]:
+        def counting(*args: object) -> list[object]:
+            nonlocal calls
+            calls += 1
+            return real(*args)
+
+        return counting
 
     sqlite.detach_all()  # clears the rescan cache: this attach must scan
-    monkeypatch.setattr(gc, "get_referrers", counting)
-    sqlite.attach(HOLDER)
-    monkeypatch.setattr(gc, "get_referrers", real)
+    with monkeypatch.context() as patched:
+        for name in ("get_objects", "get_referrers"):
+            patched.setattr(gc, name, counted(getattr(gc, name)))
+        sqlite.attach(HOLDER)
     sqlite.detach_all()
     for holder in early:
         holder["con"].close()
@@ -726,7 +730,7 @@ def _referrer_walks(monkeypatch: pytest.MonkeyPatch, connections: int) -> int:
 
 def test_preexisting_count_walks_the_heap_a_fixed_number_of_times(monkeypatch: pytest.MonkeyPatch):
     """CI finding: one ``get_referrers`` heap walk per live connection made each attach cost heap x connections."""
-    assert _referrer_walks(monkeypatch, 50) <= 3  # one finds the connections, two look for their owners
+    assert _heap_walks(monkeypatch, 50) <= 3  # one finds the connections, two look for their owners
 
 
 def _calls(function: Callable[[], object]) -> int:
