@@ -121,7 +121,7 @@ def recorded_audit_hook(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[Any]]:
 @pytest.fixture
 def no_early_sqlite(monkeypatch: pytest.MonkeyPatch) -> None:
     """Attach the sqlite3 source as in a fresh process: a connection another test left open is no gap here."""
-    names = ("_preexisting", "_count_failed", "_early", "_left_out", "_used_again", "_out_of_sight")
+    names = ("_preexisting", "_count_failed", "_early", "_left_out", "_used_again", "_out_of_sight", "_kept")
     for name in (*names, "_scanned_references"):
         monkeypatch.setattr(sqlite, name, getattr(sqlite, name))  # put back what the attach under test writes
     monkeypatch.setattr(sqlite, "_scanned_at", None)

@@ -375,8 +375,6 @@ def wrong_arguments(connect: Connect) -> list[Any]:
         lambda: conn.cursor(None),
         lambda: conn.cursor(int),
         lambda: conn.cursor(factory="Cursor"),
-        lambda: connect(MEMORY, factory=None),
-        lambda: connect(MEMORY, factory=3),
         lambda: setattr(conn, "label", "mine"),
     ]
     return [_told(call)[0] for call in calls]
@@ -498,6 +496,14 @@ def test_what_cannot_be_traced_works_as_without_and_is_a_limitation(name: str, s
     assert traced == without
     assert sink.events == []
     assert (told_before, sqlite.FACTORY_PASSED_THROUGH in sqlite.limitations()) == (False, True)
+
+
+@pytest.mark.parametrize("factory", [None, 3])
+def test_a_factory_that_is_none_raises_as_without(factory: Any):
+    without = _told(lambda: sqlite3.dbapi2.connect(MEMORY, factory=factory))
+    sqlite.attach(HOLDER)
+    assert _told(lambda: sqlite3.connect(MEMORY, factory=factory)) == without
+    sqlite.detach_all(keep_scan=True)
 
 
 def test_a_dump_gives_the_same_lines_and_records_its_reads(sink: Sink):
