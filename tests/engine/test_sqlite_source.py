@@ -310,6 +310,23 @@ def test_preexisting_connections_counted():
     early.close()
 
 
+def test_a_closed_connection_is_not_counted_as_opened_early():
+    """It runs no statement any more. A failed commit of a disposed engine leaves one in the cycle of its traceback."""
+    before = sqlite._count_preexisting()
+    kept = [sqlite3.dbapi2.connect(":memory:") for _ in range(3)]
+    kept[1].close()
+    counted: list[int] = []
+    # the connections belong to this thread, and an application installs sharpit from any
+    counting = threading.Thread(target=lambda: counted.append(sqlite._count_preexisting() - before))
+    counting.start()
+    counting.join()
+    try:
+        assert counted == [2]
+    finally:
+        for connection in kept:
+            connection.close()
+
+
 def test_detaching_between_test_installs_reuses_the_sqlite_scan(monkeypatch: pytest.MonkeyPatch):
     calls = 0
     real_scan = sqlite._scan

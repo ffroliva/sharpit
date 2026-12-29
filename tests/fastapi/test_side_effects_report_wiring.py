@@ -159,3 +159,20 @@ def test_the_lifespan_startup_does_not_move_the_overview_start_time(
         started_at = client.get(f"{API}/overview").json()["run"]["startedAt"]
     assert started_at == before
     assert handle.context.capture.ready_at_ms is not None
+
+
+@pytest.mark.needs_sqlalchemy
+def test_a_connection_that_was_closed_before_the_installation_is_no_gap(
+    tmp_path: Path, recorded_audit_hook: list[Any]
+) -> None:
+    """An application checks its database at start: the statement fails, the engine is disposed, the error is kept."""
+    sa = pytest.importorskip("sqlalchemy")
+    engine = sa.create_engine(f"sqlite:///{tmp_path / 'clinic.db'}")
+    with pytest.raises(sa.exc.OperationalError) as kept, engine.begin() as connection:
+        connection.exec_driver_sql("SELECT name FROM nowhere")
+    del connection
+    engine.dispose()
+    del engine
+    _app_, handle = _app(tmp_path, agent_sensors=SINKS, agent_security_sinks_request_values=True)
+    assert _holder_line(handle) == "Request-value matching: 0 requests held values, 0 sink checks ran."
+    assert kept.value is not None

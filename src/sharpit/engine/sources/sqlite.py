@@ -251,13 +251,22 @@ def _make_connect(real: Callable[..., sqlite3.Connection]) -> Callable[..., sqli
     return connect
 
 
+def _is_open(connection: Any) -> bool:
+    """Whether ``connection`` can still run a statement. Read past an override of its class, and from any thread."""
+    try:
+        sqlite3.Connection.total_changes.__get__(connection)
+    except sqlite3.ProgrammingError:  # closed, or its class never called ``Connection.__init__``
+        return False
+    return True
+
+
 def _count_preexisting() -> int:
-    """Connections that already exist, minus those owned by coverage, pytest, aiosqlite or SQLAlchemy."""
+    """Open connections that already exist, minus those owned by coverage, pytest, aiosqlite or SQLAlchemy."""
     connection, traced = sqlite3.Connection, _TracedConnectionMixin
     # never isinstance or a set of classes: a proxy's __class__, a metaclass's __hash__ would run their own code; never
     # id() for each object either: it raises an audit event, which a hook of the host would answer that often
     found = [obj for obj in cast("list[object]", gc.get_objects()) if issubclass(type(obj), connection)]
-    conns = [obj for obj in found if not issubclass(type(obj), traced)]
+    conns = [obj for obj in found if not issubclass(type(obj), traced) and _is_open(obj)]
     if not conns:  # gc.get_referrers() with no arguments would still walk the whole heap
         return 0
     owned = _owned_elsewhere(conns)
