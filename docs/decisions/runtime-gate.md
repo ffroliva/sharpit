@@ -83,8 +83,12 @@ A signal is added where a sink could be passed by without one:
 - `raw_connection()` of an engine is seen outside a request too, because the connection can be used inside one.
 - A command that names no program, as one made only of `NAME=value`, gives no row and is counted.
 - `sqlite3.connect` is compared with sharpit's own function when a report is made: another library may have replaced it.
-- An open `sqlite3` connection from before the capture is counted; a closed one is not, because it runs no statement. A
-  closed connection of a class of the application is counted, since sharpit does not keep such an object to watch it.
+- An untraced `sqlite3` connection that exists when the capture starts is counted, also one that is still being opened,
+  unless SQLAlchemy, coverage, pytest or aiosqlite holds it. A closed one is not counted, because it runs no statement,
+  but one of a class of the application is, since a question to it could run code of the application.
+- `sqlite3.connect` is replaced before these connections are counted, so one that is opened during the count is traced.
+  A later start within a minute uses the count again only when it left no connection out and the number of references to
+  the connection classes is the same.
 - CPython drops a new audit hook without a word when an earlier hook raises an error. sharpit raises one event of its own
   after it added its hook, and counts every sensor when the hook does not hear it.
 - A text that was cut is counted also when a credential, held for redaction only, is the only value of the request.
