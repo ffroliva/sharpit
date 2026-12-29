@@ -345,6 +345,26 @@ def test_an_open_connection_that_comes_while_a_closed_one_goes_is_counted():
         early.close()
 
 
+def test_a_scan_lets_go_of_the_closed_connections_of_the_scan_before(monkeypatch: pytest.MonkeyPatch):
+    """And its number of references is that of after: one too many would hide the next open connection."""
+    sqlite.detach_all()
+    gc.collect()
+    held = len(sqlite._closed)
+    closed = [sqlite3.dbapi2.connect(":memory:") for _ in range(3)]
+    for connection in closed:
+        connection.close()
+    sqlite.attach(HOLDER)
+    sqlite.detach(HOLDER)
+    assert len(sqlite._closed) - held >= 3
+    kept = len(sqlite._closed)
+    del closed, connection
+    monkeypatch.setattr(sqlite, "_scanned_at", None)  # as a minute later
+    sqlite.attach(HOLDER)
+    sqlite.detach(HOLDER)
+    assert len(sqlite._closed) == kept - 3
+    assert sqlite._references() == sqlite._scanned_references
+
+
 def test_a_closed_connection_asks_for_no_scan_at_each_attach(monkeypatch: pytest.MonkeyPatch):
     """FastAPI keeps the handlers of an application, and with them a connection they used, for the whole process."""
     calls = _scan_calls(monkeypatch)

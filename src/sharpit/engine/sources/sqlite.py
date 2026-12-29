@@ -353,6 +353,9 @@ def attach(holder: str = "api") -> bool:
         references = _references()
         recent = _scanned_at is not None and time.monotonic() - _scanned_at < _RESCAN_SECONDS
         fresh = recent and references == _scanned_references
+        if not fresh:  # let go before the count and the walk, which would find them and hold them for good
+            _closed.clear()
+            references = _references()
     # the heap walk runs outside the lock; a re-attach right after a detach reuses the last scan
     scanned = (_preexisting, _count_failed, _early) if fresh else _scan()
     with _lock:
