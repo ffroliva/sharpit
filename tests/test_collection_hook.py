@@ -4,6 +4,9 @@ and a test that leaves a sensor on fails itself."""
 
 import os
 import sqlite3
+import subprocess
+import sys
+from fnmatch import fnmatch
 from pathlib import Path
 
 import pytest
@@ -161,15 +164,36 @@ def test_b():
 """
 
 
+SENSORS = {"watch": "security-sinks", "audit": "processes"}
+
+
+@pytest.fixture(scope="module")
+def left_on(tmp_path_factory: pytest.TempPathFactory) -> list[str]:
+    """The summary of one nested run with a module for each sensor."""
+    folder = tmp_path_factory.mktemp("left_on")
+    for name, sensor in SENSORS.items():
+        (folder / f"test_{name}.py").write_text(LEAVES_A_SENSOR_ON.replace("SENSOR", repr(sensor)), encoding="utf-8")
+    env = {name: value for name, value in os.environ.items() if name not in ("SHARPIT_SHARD", "SHARPIT_GATES_SHARD")}
+    paths = os.pathsep.join(path for path in (str(TESTS), str(folder), env.get("PYTHONPATH", "")) if path)
+    command = [sys.executable, "-m", "pytest", "-p", "conftest", "-q", "-rA", "-p", "no:cacheprovider"]
+    done = subprocess.run(
+        command, cwd=folder, env={**env, "PYTHONPATH": paths, "COLUMNS": "400"}, capture_output=True, text=True
+    )
+    return done.stdout.splitlines()
+
+
 @pytest.mark.parametrize(
-    ("sensor", "left"),
-    [("security-sinks", "SecuritySinksSensor, TemplateSink"), ("processes", "ProcessesSensor")],
+    ("module", "left"),
+    [("watch", "SecuritySinksSensor, TemplateSink"), ("audit", "ProcessesSensor")],
     ids=["watch", "audit"],
 )
 def test_a_test_that_leaves_a_sensor_on_fails_by_name_and_the_next_one_passes(
-    nested: pytest.Pytester, sensor: str, left: str
+    left_on: list[str], module: str, left: str
 ) -> None:
-    nested.makepyfile(test_planted=LEAVES_A_SENSOR_ON.replace("SENSOR", repr(sensor)))
-    result = nested.runpytest_subprocess("-p", "conftest", "-q", "-p", "no:cacheprovider")
-    assert result.parseoutcomes() == {"passed": 2, "errors": 1}
-    result.stdout.fnmatch_lines(["*ERROR at teardown of test_a*", f"*test left on *{left} (call *"])
+    mine = [line for line in left_on if f" test_{module}.py::" in line]
+    assert [line.split(" - ")[0] for line in mine] == [
+        f"PASSED test_{module}.py::test_a",
+        f"PASSED test_{module}.py::test_b",
+        f"ERROR test_{module}.py::test_a",
+    ]
+    assert fnmatch(mine[-1], f"*test left on *{left} (call *")
