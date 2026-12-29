@@ -141,12 +141,10 @@ class Run(NamedTuple):
         return [n for n in self.invocation["toolExecutionNotifications"] if n["descriptor"]["id"] == descriptor]
 
 
-def session(
-    pytester: pytest.Pytester, tests: str, *options: str, ini: str = "", own_process: bool = False, app: str = APP
-) -> Run:
+def session(pytester: pytest.Pytester, tests: str, *options: str, ini: str = "", own_process: bool = False) -> Run:
     """The run of ``tests``; ``ini`` replaces the options of the gate."""
     folder = pytester.path
-    (folder / "clinic.py").write_text(app, encoding="utf-8")
+    (folder / "clinic.py").write_text(APP, encoding="utf-8")
     (folder / "conftest.py").write_text(CONFTEST, encoding="utf-8")
     (folder / "pytest.ini").write_text(f"[pytest]\n{ini}", encoding="utf-8")
     (folder / "test_clinic.py").write_text(f"import os\nfrom clinic import VALUE, build, drive\n{tests}", "utf-8")
@@ -262,10 +260,15 @@ def test_off(tmp_path):
 
 
 def test_a_violation_in_a_worker_fails_a_session_gated_by_the_ini(pytester: pytest.Pytester) -> None:
+    """A declared secret is the name of a function that runs a statement, which a worker reads, and of a file, which the
+    controller reads. Another one holds the words that tell a baseline that cannot be read."""
+    secret = "_".join(("acme", "ledger", "key"))
     run = session(
         pytester,
         CLIENT
         + """
+import sqlalchemy as sa
+
 def test_injected(tmp_path):
     with client(build(tmp_path)) as http:
         assert http.get(f"/injected/{VALUE}").json() == [[VALUE]]
@@ -273,23 +276,43 @@ def test_injected(tmp_path):
 def test_bound(tmp_path):
     with client(build(tmp_path)) as http:
         assert http.get(f"/bound/{VALUE}").json() == [[VALUE]]
-""",
+
+def test_named(tmp_path):
+    app, engine = build(tmp_path), sa.create_engine("sqlite://")
+
+    def SECRET(statement):
+        with engine.connect() as connection:
+            return connection.execute(sa.text(statement)).scalar()
+
+    @app.get("/named/{name}")
+    def named(name: str):
+        return SECRET(f"SELECT '{name}'")
+
+    with client(app) as http:
+        assert http.get(f"/named/{VALUE}").json() == VALUE
+""".replace("SECRET", secret),
         "-n2",
-        ini=f"sharpit_runtime_gate =\n    {SINK_KIND}\n",
+        f"--sharpit-baseline={secret}.json",
+        ini=f"sharpit_runtime_gate =\n    {SINK_KIND}\n"
+        f"sharpit_canaries =\n    name={secret}\n    words=zz-unusable-zz\n",
     )
 
-    assert "2 passed" in run.terminal
+    assert "3 passed" in run.terminal
     assert run.code == 1
     assert run.data["status"] == "fail"
-    assert (run.gate["status"], run.gate["affected"]) == ("VIOLATION", 1)
-    assert run.gate["callSites"] == ["clinic:build.<locals>.rows"]
-    assert f"runtime gate {SINK_KIND}: VIOLATION (affected: 1)" in run.terminal
+    assert (run.gate["status"], run.gate["affected"]) == ("VIOLATION", 2)
+    assert run.gate["callSites"] == ["clinic:build.<locals>.rows"]  # the other one names the secret
+    assert f"runtime gate {SINK_KIND}: VIOLATION (affected: 2)" in run.terminal
     failure = run.case.find("failure")
     assert failure is not None
     assert failure.get("type") == "VIOLATION"
     assert SINK_KIND in [result["ruleId"] for result in run.sarif["runs"][0]["results"]]
     assert (pytester.path / "sent.txt").read_text(encoding="utf-8").count('"runtimeGate"') == 2
     assert "Zebulon77" not in run.everything
+    assert secret not in run.everything
+    assert run.invocation["executionSuccessful"] is False
+    (note,) = run.notes(sarif.BASELINE_UNUSABLE)
+    assert note["level"] == "error"
 
 
 def test_workers_whose_texts_held_no_request_value_pass(pytester: pytest.Pytester) -> None:
@@ -313,35 +336,6 @@ def test_bound(tmp_path):
     assert run.gate["details"][0].startswith("2 held values (4 to 256 characters) of 2 requests were compared with")
     assert (pytester.path / "sent.txt").read_text(encoding="utf-8").count('"runtimeGate"') == 2
     assert run.invocation["executionSuccessful"] is True
-
-
-def test_a_declared_secret_in_a_call_site_reaches_no_output(pytester: pytest.Pytester) -> None:
-    """The secret is the name of the function that runs the statement, which a worker reads, and of a file, which the
-    controller reads. The other one holds the words that tell a baseline that cannot be read."""
-    secret = "_".join(("acme", "ledger", "key"))
-    run = session(
-        pytester,
-        """
-def test_injected(tmp_path):
-    drive(build(tmp_path), f"/injected/{VALUE}")
-
-def test_bound(tmp_path):
-    drive(build(tmp_path), f"/bound/{VALUE}")
-""",
-        "-n2",
-        f"--sharpit-baseline={secret}.json",
-        *GATE[1:],
-        ini=f"sharpit_canaries =\n    name={secret}\n    words=zz-unusable-zz\n",
-        app=APP.replace("rows", secret),
-    )
-
-    assert run.code == 1
-    assert (run.gate["status"], run.gate["affected"], run.gate["callSites"]) == ("VIOLATION", 1, [])
-    assert (pytester.path / "sent.txt").read_text(encoding="utf-8").count('"runtimeGate"') == 2
-    assert secret not in run.everything
-    assert run.invocation["executionSuccessful"] is False
-    (note,) = run.notes(sarif.BASELINE_UNUSABLE)
-    assert note["level"] == "error"
 
 
 NO_REQUEST = "def test_nothing():\n    pass\n"
