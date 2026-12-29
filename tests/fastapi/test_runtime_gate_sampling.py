@@ -11,7 +11,9 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from test_runtime_gate_planted import API, Planted, hook, planted  # noqa: F401
+from test_runtime_gate_planted import API, Planted, _judge, hook, planted  # noqa: F401
+
+from sharpit.engine.testsession.runtime_gate import GateResult
 
 pytestmark = [pytest.mark.needs_sqlalchemy, pytest.mark.usefixtures("no_early_sqlite")]
 
@@ -114,3 +116,54 @@ def test_a_request_left_out_without_a_skipped_check_is_a_known_zero(planted: Cal
         assert journal.sampler is not None
         assert journal.sampler.unsampled > 0
         assert _not_sampled(client) == 0
+
+
+# --- the gate ---------------------------------------------------------------------------------------------------------
+
+SWITCH = "set SHARPIT_RUNTIME_JOURNAL_SAMPLING_ENABLED=false."
+
+
+def _told(result: GateResult) -> list[str]:
+    """The sentences of the result that say what to do about the sampling."""
+    return [line for line in result.details if line.endswith(SWITCH)]
+
+
+@pytest.mark.parametrize("options", [{}, {"runtime_journal_sampling_enabled": True}], ids=["off", "on, none left out"])
+def test_the_gate_passes_when_the_sampling_left_no_request_out(
+    planted: Callable[..., Planted], options: dict[str, Any]
+) -> None:
+    clinic = planted(**options)
+    with _client(clinic) as client:
+        _burst(client)
+        answers = clinic.answers(client)
+    assert answers[0].get("requestsNotSampled", "no such key") == 0
+    result = _judge(answers)
+    assert (result.status, result.reason) == ("PASS", "-"), result.details
+
+
+def test_the_gate_says_what_to_do_about_requests_that_the_sampling_left_out(planted: Callable[..., Planted]) -> None:
+    clinic = planted(**SAMPLED)
+    with _client(clinic) as client:
+        _burst(client)
+        answers = clinic.answers(client)
+    result = _judge(answers)
+    assert (result.status, result.reason) == ("NOT_ASSESSED", "PARTIAL_CAPTURE")
+    left_out = answers[0].get("requestsNotSampled", 0)
+    assert left_out > 0
+    assert _told(result) == [
+        f"requestsNotSampled: {left_out} requests that the request sampling did not select were not checked in full;"
+        f" {SWITCH}"
+    ]
+
+
+def test_the_gate_says_what_to_do_when_the_number_left_out_is_unknown(planted: Callable[..., Planted]) -> None:
+    clinic = planted(**SAMPLED)
+    with _client(clinic) as client:
+        _burst(client, "/plain")
+        _sinks_off(clinic, client)
+        answers = clinic.answers(client)
+    result = _judge(answers)
+    assert (result.status, result.reason) == ("NOT_ASSESSED", "PARTIAL_CAPTURE")
+    (told,) = _told(result) or ["nothing"]
+    assert told.startswith("samplingUnknown: ")
+    assert answers[0].get("requestsNotSampled", "no such key") is None

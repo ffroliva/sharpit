@@ -46,7 +46,7 @@ def row(kind: Any = "SQL text", count: Any = 1, site: str | None = SITE) -> dict
 
 def request_values(unconfirmed: int = 0, **counters: int) -> dict[str, Any]:
     """The request-value keys of the answer, from the holder's ``counters``; those left out are zero."""
-    return agent_report.request_values(Counter(counters), True, unconfirmed)
+    return agent_report.request_values(Counter(counters), True, unconfirmed, counters.get("requestsNotSampled", 0))
 
 
 def sinks(

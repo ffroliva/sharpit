@@ -39,6 +39,7 @@ REQUEST_VALUES_UNKNOWN: Mapping[str, Any] = {
     "requestValueSqlChecks": -1,
     "requestValuesTooShort": -1,
     "requestValueGaps": None,
+    "requestsNotSampled": None,
 }
 REQUEST_VALUE_KEYS = tuple(REQUEST_VALUES_UNKNOWN)
 DEFAULT_LIMIT, MAX_LIMIT = 20, 500  # SideEffectsAgentReport.DEFAULT_LIMIT, SideEffectsService.MAX_LIMIT
@@ -78,10 +79,17 @@ def no_match_line(asked: str) -> str:
     return f'No row matched "{asked}": call get_side_effects without a query to list them.{clause}'
 
 
-def request_values(holder: Mapping[str, int] | None, on: bool, unconfirmed: int) -> dict[str, Any]:
+def request_values(
+    holder: Mapping[str, int] | None, on: bool, unconfirmed: int, not_sampled: int | None
+) -> dict[str, Any]:
     """How far request values were matched, for a reader that must tell "nothing reached a sink" from "not checked"."""
     if holder is None:
-        return {**REQUEST_VALUES_UNKNOWN, "requestValueMatching": False, "unconfirmedSinkMatches": unconfirmed}
+        return {
+            **REQUEST_VALUES_UNKNOWN,
+            "requestValueMatching": False,
+            "unconfirmedSinkMatches": unconfirmed,
+            "requestsNotSampled": not_sampled,
+        }
     gaps = {reason: count for reason, count in holder.items() if count and reason not in MEASURES}
     return {
         "requestValueMatching": on,
@@ -93,6 +101,7 @@ def request_values(holder: Mapping[str, int] | None, on: bool, unconfirmed: int)
         "requestValueSqlChecks": holder["sqlChecks"],
         "requestValuesTooShort": holder["valuesTooShort"],
         "requestValueGaps": gaps,
+        "requestsNotSampled": not_sampled,
     }
 
 

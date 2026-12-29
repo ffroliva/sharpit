@@ -23,7 +23,7 @@ from typing import Any, Literal, NamedTuple, TypeGuard, cast, get_args
 
 from sharpit.engine import sqla
 from sharpit.engine.sensors import files, processes
-from sharpit.engine.sensors.gaps import REASONS, UNNAMED
+from sharpit.engine.sensors.gaps import REASONS, UNNAMED, why
 from sharpit.engine.sensors.sinks import MAX_LENGTH, MIN_LENGTH, clients, matcher, text
 
 type Status = Literal["PASS", "VIOLATION", "NOT_ASSESSED"]
@@ -123,7 +123,7 @@ SIDE_EFFECTS_KEYS = frozenset(
         "available", "unavailableReason", "query", "sensors", "matched", "rows", "omitted", "limitations",
         "requestValueMatching", "unconfirmedSinkMatches", "requestsWithValues", "requestValuesHeld",
         "requestValueChecksSkipped", "requestValueChecks", "requestValueSqlChecks", "requestValuesTooShort",
-        "requestValueGaps",
+        "requestValueGaps", "requestsNotSampled",
     }
 )  # fmt: skip
 INSIGHTS_KEYS = frozenset(
@@ -163,10 +163,15 @@ _MEASURES = frozenset(
         "omitted",
     }
 )  # fmt: skip
-# The ledger, and what only the view of the requests can tell
+_NOT_SAMPLED = "requestsNotSampled"
+# The ledger, and what only the other figures of the two answers can tell
 _LOST: Mapping[str, tuple[str, str]] = {
     "window": ("session windows lost, cleared or did not sample a request", "keep every request in the journal"),
     "eventsDropped": ("events were dropped by the runtime journal", "set SHARPIT_RUNTIME_JOURNAL_MAX_EVENTS higher"),
+    "samplingUnknown": (
+        "applications cannot tell how many requests the request sampling left out",
+        why(_NOT_SAMPLED)[1],
+    ),
     **REASONS,
 }
 COUNTS = _MEASURES | _LOST.keys()
@@ -447,6 +452,10 @@ def _counters(value: object) -> Evidence:
         raise _Gap("ERROR")
     lost = [_count(sensor.get("dropped")) for sensor in sensors if sensor.get("id") == SINKS_SENSOR]
     ledger["dropped"] = max(ledger["dropped"], *lost)
+    if (not_sampled := report[_NOT_SAMPLED]) is None:
+        ledger["samplingUnknown"] = 1
+    else:
+        ledger[_NOT_SAMPLED] = max(ledger[_NOT_SAMPLED], _count(not_sampled))
     return Evidence(counts=counts | ledger)
 
 

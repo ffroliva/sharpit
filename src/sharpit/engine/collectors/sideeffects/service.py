@@ -406,7 +406,12 @@ class SideEffectsService:
                 if sensor_id in RINGED and (not by_sensor or sensor_id == asked)
                 for row in store.rows_of(sensor_id)
             ]
-            values = request_values(self._holder(store), self._lane.is_on("security-sinks"), store.unconfirmed())
+            values = request_values(
+                self._holder(store),
+                self._lane.is_on("security-sinks"),
+                store.unconfirmed(),
+                report["requestsNotSampled"],
+            )
         found = matching(built, asked, by_sensor)
         listed = found[: clamp(limit)]
         shown: set[str] = {str(row["sensor"]) for row in listed}

@@ -31,6 +31,8 @@ report there too. A count only rises. It outlives a detach of the capture, a wip
 
 **One rule.** Any count above zero leaves the kind `NOT_ASSESSED` with `PARTIAL_CAPTURE`. A reason the gate does not know
 blocks as the others do. The details of the result name each reason, its count and what to do about it.
+`requestsNotSampled` of `get_side_effects` blocks in the same way when it is above zero or not known (`null`): the
+details then name `SHARPIT_RUNTIME_JOURNAL_SAMPLING_ENABLED`.
 
 **A violation stands.** A proven observation is a violation whatever else is missing, unknown or malformed beside it, in
 one report and in the sum over several applications or worker processes. What else is wrong is told in the same result.

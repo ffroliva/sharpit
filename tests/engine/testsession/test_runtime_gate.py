@@ -253,6 +253,12 @@ def test_a_request_that_was_not_sampled_is_not_assessed() -> None:
     assert _judge(_sinks(**values)) == _not_assessed("PARTIAL_CAPTURE")
 
 
+@pytest.mark.parametrize("left_out", [None, 1])
+def test_the_number_the_sampling_left_out_blocks_by_itself_unless_it_is_zero(left_out: int | None) -> None:
+    assert _judge(_sinks(requestsNotSampled=0)).status == "PASS"
+    assert _judge(_sinks(requestsNotSampled=left_out)) == _not_assessed("PARTIAL_CAPTURE")
+
+
 def test_a_counter_that_is_not_known_is_not_assessed() -> None:
     unknown = {**agent_report.REQUEST_VALUES_UNKNOWN, "requestValueMatching": True}
     assert _judge(_sinks(**unknown)) == _not_assessed("ERROR")
