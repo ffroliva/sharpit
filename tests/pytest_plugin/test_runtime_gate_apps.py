@@ -283,6 +283,29 @@ def test_an_application_of_before_that_routes_no_sql_is_seen(
     assert note is None or NOTES[note] in result.details
 
 
+@pytest.mark.parametrize(
+    ("options", "path", "status"),
+    [({}, CLEAN, "NOT_ASSESSED"), ({}, INJECTED, "VIOLATION"), ({"enabled": "OFF"}, INJECTED, "NOT_ASSESSED")],
+    ids=["compared", "violation", "sharpit off"],
+)
+def test_an_application_installed_while_the_gate_starts_is_not_passed_over(
+    session: Session, options: dict[str, Any], path: str, status: str
+) -> None:
+    """Another thread installs it after the gate looked at the register and before an install tells the gate."""
+    sink = TestSessionSink("master", runtime_gate=True)
+    between = session.app(**options)
+    dispatch.set_session_sink(sink)
+    session.sink = sink
+    session.client(between).get(path)
+    session.run(session.app(), CLEAN)  # an application that passes does not hide it
+
+    result, again = session.result(), session.result()
+
+    assert result.status == status
+    assert NOTES["installedAtStart"] in result.details
+    assert again == result
+
+
 def test_an_application_whose_capture_ended_before_the_session_is_not_assessed(session: Session) -> None:
     session.run(session.app(), CLEAN)
     session.begin()

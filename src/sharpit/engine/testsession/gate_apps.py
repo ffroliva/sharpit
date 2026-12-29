@@ -50,6 +50,8 @@ NOTES: Mapping[str, str] = {
     " uninstall_capture() from the tests.",
     "ended": "The capture of an application had ended before the session began, by its shutdown or by"
     " uninstall_capture(): start the application in a test.",
+    "installedAtStart": "An application was installed while the gate started, and what it did before is not known:"
+    " install it before pytest loads the plugin or after.",
     "captureStopped": "Another pytest run in this process took over the capture: start it in a process of its own.",
     "workerMissing": "A worker ended without sending what it recorded: find out why it stopped and run the session"
     " again.",
@@ -175,6 +177,11 @@ class RuntimeGate:
     def facts(self) -> dict[str, Any]:
         """What this process sends or judges: the sum over its applications, None without one."""
         with self._lock:
+            # installed by another thread after __init__ asked for them and before an install tells this gate
+            for ctx in dispatch.installations() if dispatch.runtime_gate() is self else ():
+                if ctx.context_id not in self._apps:
+                    self._apps[ctx.context_id] = app = _App(ctx)
+                    app.lost("PARTIAL_CAPTURE", "installedAtStart")
             for app in self._apps.values():
                 if (ctx := app.context) is not None:
                     self._guarded(ctx, lambda app, ctx=ctx: app.read(ctx))
