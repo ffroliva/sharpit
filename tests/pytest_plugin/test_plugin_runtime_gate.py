@@ -16,6 +16,7 @@ from typing import Any, NamedTuple
 import jsonschema
 import pytest
 
+from sharpit import pytest_plugin
 from sharpit.engine.masking import MASK
 from sharpit.engine.sources import dispatch
 from sharpit.engine.testsession import report, sarif
@@ -355,6 +356,20 @@ def test_bound(tmp_path):
     assert run.code == 1
     assert_not_assessed(run, "UNAVAILABLE")
     assert "SHARPIT_ENABLED=ON" in run.terminal
+
+
+def test_a_gate_that_cannot_start_fails_the_session(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_args: object) -> object:
+        raise RuntimeError("planted text")
+
+    monkeypatch.setattr(pytest_plugin, "DismissalStore", broken)
+    pytester.makepyfile("def test_nothing(): pass")
+
+    result = pytester.runpytest_inprocess(*GATE)
+
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert "sharpit: the runtime gate could not start (RuntimeError)" in result.stderr.str()
+    assert "planted text" not in result.stderr.str()
 
 
 def test_a_crashed_worker_is_not_assessed_and_shows_no_value(pytester: pytest.Pytester) -> None:

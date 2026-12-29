@@ -180,6 +180,10 @@ def pytest_configure(config: Any) -> None:
             raise
         except Exception as exc:  # noqa: BLE001
             _record_config_hook_failure(config, exc)
+            # without a state nothing judges the gate; the controller counts such a worker as missing
+            if options.runtime_gate and _state(config) is None and not hasattr(config, "workerinput"):
+                text = f"sharpit: the runtime gate could not start ({type(exc).__name__})"
+                raise secret_output.usage_error(text, options.canaries) from None
 
 
 @pytest.hookimpl(trylast=True)  # after -k, -m and --deselect: only the selected items are validated
