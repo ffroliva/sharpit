@@ -86,9 +86,7 @@ A signal is added where a sink could be passed by without one:
 - An untraced `sqlite3` connection that exists when the capture starts is counted, also one that is still being opened,
   unless SQLAlchemy, coverage, pytest or aiosqlite holds it. A closed one is not counted, because it runs no statement,
   but one of a class of the application is, since a question to it could run code of the application.
-- `sqlite3.connect` is replaced before these connections are counted, so one that is opened during the count is traced.
-  A later start within a minute uses the count again only when it left no connection out and the number of references to
-  the connection classes is the same.
+- `sqlite3.connect` is replaced before these connections are counted, so one that it opens during the count is traced.
 - CPython drops a new audit hook without a word when an earlier hook raises an error. sharpit raises one event of its own
   after it added its hook, and counts every sensor when the hook does not hear it.
 - A text that was cut is counted also when a credential, held for redaction only, is the only value of the request.
