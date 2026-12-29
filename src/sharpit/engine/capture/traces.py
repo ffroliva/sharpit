@@ -41,7 +41,14 @@ _SQL_PARAMETER_KEYS = re.compile(r"(?:^|[._])(?:parameters?|bind_?params?)(?:[._
 
 def _path(masker: Masker, key: str, value: str) -> str:
     """A path attribute as shown: never an absolute URL's scheme or authority, never the query (summary)."""
-    path = urlsplit(value).path if key in _URL_KEYS else value.partition("?")[0]
+    if key in _URL_KEYS:
+        parts = urlsplit(value)
+        if parts.scheme.lower() == "jdbc":
+            # ``urlsplit`` drops ``jdbc:`` from ``parts.path``, hiding the Oracle marker; mask first, then drop scheme
+            return urlsplit(masker.mask_path_every_matrix(value.partition("?")[0])).path
+        path = parts.path
+    else:
+        path = value.partition("?")[0]
     return masker.mask_path_every_matrix(path)
 
 

@@ -14,6 +14,7 @@ from enum import StrEnum
 from typing import Protocol
 from urllib.parse import unquote_plus
 
+from sharpit.engine.path_urls import PATH_URL_HINT, mask_path_urls, url_credential_edits
 from sharpit.engine.sqltext import MASK
 
 
@@ -527,6 +528,8 @@ def mask_shown(text: str) -> str:
 def _mask_shown(tracked: Tracked) -> None:
     if _may_hold_oracle_login(tracked.text):
         tracked.sub(_ORACLE_LOGIN, _mask_oracle_login)
+    if "%" in tracked.text and PATH_URL_HINT.search(tracked.text) is not None:
+        tracked.apply(url_credential_edits(tracked.text, _ORACLE_LOGIN, decoded=True))
     lowered = tracked.text.lower()
     if "bootui" in lowered:
         tracked.sub(_ASSESSMENT_PAIR, _PAIR_VALUE_MASKED)
@@ -882,8 +885,7 @@ class Masker:
         self._run_passes(tracked, strict=False)
         return tracked.text
 
-    def mask_path(self, path: str) -> str:
-        """Replace each URL path segment that looks like a secret (a JWT in ``/reset/<jwt>``) with the mask."""
+    def _mask_path_segments(self, path: str) -> str:
         if self._never_shown:
             path = "/".join(
                 MASK if any(secret in seg for secret in self._never_shown) else seg for seg in path.split("/")
@@ -891,6 +893,11 @@ class Masker:
         if self._exposure is Exposure.FULL or not self._mask_secrets:
             return path
         return _mask_segments(path)
+
+    def mask_path(self, path: str) -> str:
+        """Replace each URL path segment that looks like a secret (a JWT in ``/reset/<jwt>``) with the mask."""
+        path = self._mask_path_segments(path)
+        return mask_path_urls(path, _ORACLE_LOGIN) if self.hides_secrets else path
 
     def mask_request_path(self, path: str) -> str:
         """``mask_path`` plus the matrix parameters of a URL request path (BootUI ``UriMasking.maskPath``).
@@ -903,28 +910,27 @@ class Masker:
         (stricter than BootUI), with secret masking on or off; under MASKED only with secret masking on; FULL is
         untouched. Only for request paths: text and file patterns use ``mask_path``.
         """
-        path = self.mask_path(path)
-        if (";" not in path and "=" not in path) or self._exposure is Exposure.FULL:
+        path = self._mask_path_segments(path)
+        if not self.hides_secrets:
             return path
-        if self._exposure is Exposure.MASKED and not self._mask_secrets:
-            return path
-        every = self._exposure is Exposure.METADATA_ONLY
-        return "/".join(_mask_segment_matrix(_mask_named_segment(segment), every) for segment in path.split("/"))
+        if ";" in path or "=" in path:
+            every = self._exposure is Exposure.METADATA_ONLY
+            path = "/".join(_mask_segment_matrix(_mask_named_segment(segment), every) for segment in path.split("/"))
+        return mask_path_urls(path, _ORACLE_LOGIN)
 
     def mask_path_every_matrix(self, path: str) -> str:
         """``mask_path`` with every ``;name=value`` matrix parameter masked whole (traces and journal)."""
-        path = self.mask_path(path)
-        if ";" not in path and "=" not in path:
-            return path
-        shown, masked = self.mask("password", "x")
-        if shown is not None and not masked:  # the callers' former reveal probe: a console secret "x" keeps masking
-            return path
-        segments: list[str] = []
-        for segment in path.split("/"):
-            head, *params = _mask_named_segment(segment).split(";")
-            shown = [f"{p.partition('=')[0]}={MASK}" if "=" in p else MASK for p in params]
-            segments.append(";".join([head, *shown]))
-        return "/".join(segments)
+        path = self._mask_path_segments(path)
+        if ";" in path or "=" in path:
+            shown, masked = self.mask("password", "x")
+            if shown is None or masked:  # the callers' former reveal probe: a console secret "x" keeps masking
+                segments: list[str] = []
+                for segment in path.split("/"):
+                    head, *params = _mask_named_segment(segment).split(";")
+                    shown_params = [f"{p.partition('=')[0]}={MASK}" if "=" in p else MASK for p in params]
+                    segments.append(";".join([head, *shown_params]))
+                path = "/".join(segments)
+        return mask_path_urls(path, _ORACLE_LOGIN) if self.hides_secrets else path
 
     def mask_query(self, query: str) -> str | None:
         """Mask each ``name=value`` pair of a raw query string by name and by value; the raw name is kept.
