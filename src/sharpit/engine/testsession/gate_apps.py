@@ -99,7 +99,7 @@ def _latest(before: Evidence, now: Evidence) -> Evidence:
     """Both reports count from the installation, so two readings of one application are never added. The higher count
     stands: a violation seen before the recording was cleared stays one."""
     counts = {name: max(before.counts.get(name, 0), now.counts.get(name, 0)) for name in (*before.counts, *now.counts)}
-    return Evidence(tuple({*before.call_sites, *now.call_sites}), tuple({*before.gaps, *now.gaps}), counts)
+    return Evidence((*{*before.call_sites, *now.call_sites},), (*{*before.gaps, *now.gaps},), counts)
 
 
 def _reports(ctx: SharpitContext) -> tuple[object, object]:
@@ -145,7 +145,7 @@ class RuntimeGate:
                 if known is None and not new and (reason := start(*_reports(ctx))) is not None:
                     app.lost(reason)
                 action(app)
-            except Exception:  # noqa: BLE001 - a report that cannot be read is a gap, never an error of the host
+            except Exception:  # noqa: BLE001 - a report that cannot be read is a gap and no error of the host
                 app.lost("ERROR")
 
     def installed(self, ctx: SharpitContext) -> None:
@@ -212,10 +212,10 @@ def _named[Name: str](positions: object, names: tuple[Name, ...]) -> tuple[Name,
     """The names at the positions another process sent; None when one of them is no position of the list."""
     if type(positions) is not list:
         return None
-    given = cast("list[Any]", positions)
+    given = cast(list[Any], positions)
     if any(type(at) is not int or not 0 <= at < len(names) for at in given):
         return None
-    return tuple([names[at] for at in cast("list[int]", given)])
+    return tuple(names[at] for at in cast("list[int]", given))
 
 
 def _received(sent: object) -> Evidence:
@@ -224,14 +224,14 @@ def _received(sent: object) -> Evidence:
         return Evidence(gaps=("ERROR",))
     fields = cast("dict[str, Any]", sent)
     sites, sent_counts = fields.get("callSites"), fields.get("counts")
-    counts = cast("list[Any]", sent_counts if type(sent_counts) is list else [])
+    counts = cast(list[Any], sent_counts if type(sent_counts) is list else [])
     if type(sites) is not list or len(counts) != len(_COUNTS):
         return Evidence(gaps=("ERROR",))
     gaps: tuple[Reason, ...] | None = _named(fields.get("gaps"), _GAPS)
     if gaps is None:
         gaps = ("ERROR",)
     counted = {name: count for name, count in zip(_COUNTS, counts, strict=True) if count is not None}
-    return Evidence(tuple(cast("list[Any]", sites)), gaps, counted)
+    return Evidence(tuple(cast(list[Any], sites)), gaps, counted)
 
 
 def judge_session(kinds: Sequence[str], sent: Iterable[object], missing: int) -> tuple[GateResult, ...]:
