@@ -168,7 +168,8 @@ a Python `repr`. Limits of the masking:
 
 - Base64 and other encodings are not recognized.
 - A run of characters that is also part of a name or text sharpit itself writes, such as a rule id, stays visible on its
-  own. The whole value is always masked. Prefer random characters to words in a made-up value.
+  own. The whole value is always masked. Prefer random characters to words in a made-up value. The names and texts of the
+  runtime gate do not stay visible, apart from three keys of the JSON report; its result is the same when they are masked.
 - pytest itself prints a failed test's captured output and test id, and errors about its own options.
 
 ## Accepted findings and required reasons
@@ -203,13 +204,14 @@ pytest --sharpit --sharpit-runtime-gate request-input-in-sink
 | `NOT_ASSESSED` | The session cannot tell. The result names the reason and the setting to change. | 1, also with `--sharpit-allow-unknown` and `--sharpit-report-only` |
 
 The applications and the xdist workers of a session are judged together: one violation is enough, and one application or
-worker that cannot be assessed blocks a pass. An application without a database is not assessed. A baseline does not
-accept a violation.
+worker that cannot be assessed blocks a pass. An application without a database is not assessed.
 
-**A session that imports httpx cannot pass yet**, and Starlette's `TestClient` imports it. A violation is found there all
-the same. sharpit does not watch `httpx.AsyncClient.send` beside its own swallowed-exception gate, because CPython can
-stall when both watch, and reports the kind as not assessed. A session passes when it calls the application over ASGI
-without httpx.
+A baseline never accepts a violation of this gate: the result lists at most five call sites and does not identify the
+rest, so an accepted entry could hide a new one.
+
+**A session that imports aiohttp cannot pass.** A violation is found there all the same. sharpit does not watch the
+coroutine `BaseConnector.connect` beside its own swallowed-exception gate, because CPython can stall when both watch, and
+reports the kind as not assessed. A session that uses httpx, as one with Starlette's `TestClient`, can pass.
 
 The terminal, the JSON report (`runtimeGate`), the JUnit file (one test case for each kind) and the SARIF log carry the
 result. None of them holds a value of a request. The rules and the limits are in the

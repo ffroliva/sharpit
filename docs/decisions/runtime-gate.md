@@ -107,11 +107,18 @@ A signal is added where a sink could be passed by without one:
   module. Python in a container image is installed in `/usr/local`, where an application may keep data.
   A credential that is an ordinary word stands in many paths of the libraries: it adds to the ledger and gives no row.
 
-**A session that imports httpx cannot pass.** The sensor does not watch a coroutine beside a tool that listens to handled
-exceptions, because CPython 3.12 to 3.14 can stall there. The `sharpit.swallowed-exception` gate of the pytest plugin is
-such a tool, and `httpx.AsyncClient.send` is such a coroutine. Starlette's `TestClient` imports httpx. The kind is then
-not assessed, with `sinksOff` in the details, and a violation is still found. Leaving out either the sink or the other
-gate without a word would weaken one of them, so the session says what it could not watch.
+**A session that imports aiohttp cannot pass.** The sensor does not watch a coroutine beside a tool that listens to
+handled exceptions, because CPython 3.12 to 3.14 can stall there. The `sharpit.swallowed-exception` gate of the pytest
+plugin is such a tool. For the coroutine `httpx.AsyncClient.send` a plain function that each `send` calls is watched
+instead, so a session with Starlette's `TestClient` can pass. The coroutine `BaseConnector.connect` of aiohttp has no
+such function ([decision 003](003-request-values-in-memory.md)). The kind is then not assessed, with `sinksOff` in the
+details, and a violation is still found. Leaving out either the sink or the other gate without a word would weaken one of
+them, so the session says what it could not watch.
+
+**No name of the gate is exempt from masking.** A declared secret that holds a name of the gate masks it in every output,
+except the keys `runtimeGate`, `callSites` and `affected` of the report. An xdist worker sends its reasons as positions in
+closed lists, which nothing masks, and a position that names nothing is an `ERROR`. The exit code, JUnit and SARIF follow
+the number of affected rows, so a masked `VIOLATION` or `NOT_ASSESSED` still fails.
 
 ## Consequences
 

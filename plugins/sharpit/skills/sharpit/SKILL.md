@@ -351,8 +351,8 @@ Key CLI flags:
 - `--sharpit-runtime-gate=request-input-in-sink`: Fail when a path or query value of a request reached a SQL text,
   command, file path, URL, expression or template unchanged, and when the session cannot tell (`--sharpit-allow-unknown`
   does not cover that). Needs `SHARPIT_AGENT_SENSORS=processes,files,security-sinks` and
-  `SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true`. A session that imports httpx, as `TestClient` does, finds violations
-  but cannot pass yet.
+  `SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true`. No baseline accepts a violation. A session that imports aiohttp
+  finds violations but cannot pass.
 - `--sharpit-verbose` (or `-vv`): List every finding in the terminal `gate counts:`; by default only failing ones are
   listed and advisor notes below the gate are summarised in one line.
 - The terminal `swallowed exceptions:` block groups findings by `except` clause and includes a note when a test double
