@@ -15,7 +15,7 @@ import re
 import threading
 import time
 import uuid
-from collections import Counter, deque
+from collections import Counter, defaultdict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from itertools import pairwise
@@ -173,9 +173,11 @@ class _Entry:
         # ported: RequestValues.add (:561-590); a credential's value that is not held is counted on its own: it can be
         # shown in a process or file row
         vlen = len(value)
-        if vlen < MIN_LENGTH:
-            return ("credentialsTooShort" if _redact_only(name) else "valuesTooShort") if vlen else None
+        if not vlen:
+            return None
         redact_only = _redact_only(name)
+        if vlen < MIN_LENGTH:
+            return "credentialsTooShort" if redact_only else "valuesTooShort"
         if vlen > MAX_LENGTH:
             return "credentialsNotCompared" if redact_only else "valuesTooLong"
         shown = name if name is not None and valid_name(name) else fallback_name(name)
@@ -358,8 +360,7 @@ class RequestValues:
         self._requests = 0
         self._values_held = 0
         self._too_short = {"valuesTooShort": 0, "credentialsTooShort": 0}
-        self._checks = 0
-        self._sql_checks = 0
+        self._checks = defaultdict[Kind, int](int, dict.fromkeys(_KIND_SALTS, 0))  # storing in a Counter is slower
 
     def _refusal(self, info: RequestInfo, entry: _Entry) -> Match | None:
         """The answer for an entry that is not live, holds no value or was stopped; None for one to compare with. Path
@@ -396,9 +397,7 @@ class RequestValues:
                 entry.stopped = True
                 self.gaps["stopped"] += 1
                 return _STOPPED
-            self._checks += entry.matchable
-            if kind == "sql":
-                self._sql_checks += entry.matchable
+            self._checks[kind] += entry.matchable
             values, prefix = entry.values, entry.prefix
             if kind == "file" and entry.file_values is not None:
                 # ported: RequestValues.indexOfSink (:1169-1186): every length stays, so a span is one of ``text``
@@ -626,8 +625,8 @@ class RequestValues:
         measures = {
             "requests": self._requests,
             "values": self._values_held,
-            "checks": self._checks,
-            "sqlChecks": self._sql_checks,
+            "checks": sum(self._checks.values()),
+            "sqlChecks": self._checks["sql"],
             "valuesTooShort": sum(self._too_short.values()),
             "credentialsNotHeld": self._too_short["credentialsTooShort"] + self.gaps["credentialsNotCompared"],
         }

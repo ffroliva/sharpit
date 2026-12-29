@@ -471,7 +471,7 @@ def url_match_text(raw_url: str) -> str | None:
 
 
 def _parse_send_line(  # NOSONAR - per-event path under the URL sink budgets; a split adds a call per event, unmeasured
-    data: object,
+    data: Any,  # what the event carries, told apart by its type below
 ) -> str | None:
     """Validate and decode the request target from ``http.client.send`` within 8 KiB, never touching bodies."""
     if type(data) is not bytes and type(data) is not bytearray:
@@ -479,11 +479,7 @@ def _parse_send_line(  # NOSONAR - per-event path under the URL sink budgets; a 
     crlf = data.find(b"\n", 0, MAX_FIRST_LINE) - 1  # one byte is found many times faster than two in a body
     if crlf > 0 and data[crlf] != 13:
         crlf = data.find(b"\r\n", 0, MAX_FIRST_LINE) if _LONG_LINE.match(data) else -1
-    if (
-        crlf < 12
-        or not (48 <= data[crlf - 1] <= 57)  # NOSONAR - type() checked; isinstance takes subclasses, cast() is a call
-        or not data.endswith(b" HTTP/1.", 0, crlf - 1)
-    ):
+    if crlf < 12 or not (48 <= data[crlf - 1] <= 57) or not data.endswith(b" HTTP/1.", 0, crlf - 1):
         return None
     sp2 = crlf - 9
     if data.startswith(b"GET "):
