@@ -297,7 +297,7 @@ def _count_preexisting() -> int:
     # time. Never isinstance: the __class__ of a proxy would run its own code
     referrers = gc.get_referrers(*_untraced_classes(), *_originals(), _WALK)
     found = [obj for obj in referrers if issubclass(type(obj), connection)]
-    if any(_keeps_connect(obj) for obj in referrers if not issubclass(type(obj), connection)):
+    if _any_keeps_connect([obj for obj in referrers if not issubclass(type(obj), connection)]):
         _kept = True  # never False here, as below
     # No walk sees what existed at a gc.freeze(). This tuple is as old as the class, so it is missing whenever a
     # connection can be; gc.get_freeze_count() is not 0 in every process of Python 3.12
@@ -319,25 +319,29 @@ def _originals() -> tuple[object, object]:
     return dbapi2.connect, sqlite3.connect if _real is None else _real
 
 
-def _keeps_connect(obj: object) -> bool:
-    """Whether ``obj`` holds a ``connect`` without the tracing for the application, as a ``functools.partial`` or a
-    class does. What a module holds is left to ``early_aliases``, which names it.
+def _any_keeps_connect(objs: list[object]) -> bool:
+    """Whether one of ``objs`` holds a ``connect`` without the tracing for the application, as a ``functools.partial``
+    or a class does.
 
     shortcut: one that only a variable of a running function holds is not found; no walk of the memory sees it.
     """
     originals = _originals()
-    held = gc.get_referents(obj)
-    if not any(one is original for one in held for original in originals):
-        return False
-    if type(obj) is _Real or any(one is _WALK for one in held):
-        return False
+    # a library that replaced ``connect`` before keeps the one it calls: what that opens came through the tracing
+    parts = [part for real in originals for part in _parts(real)]
+    rest = [obj for obj in objs if not _is_known_holder(obj) and not any(obj is part for part in parts)]
+    # one call for all: each raises an audit event, and a process with an audit hook pays for every one
+    return any(one is original for one in gc.get_referents(*rest) for original in originals)
+
+
+def _is_known_holder(obj: object) -> bool:
+    """Whether ``obj`` is of the source or of the walk, or the namespace of a module, which ``early_aliases`` names."""
+    if type(obj) is tuple:
+        return any(one is _WALK for one in cast("tuple[object, ...]", obj))
     if type(obj) is dict:
         namespace = cast("dict[object, object]", obj)
         name = namespace.get("__name__")
-        if isinstance(name, str) and _namespace(sys.modules.get(name)) is namespace:
-            return False
-    # a library that replaced ``connect`` before keeps the one it calls: what that opens came through the tracing
-    return not any(obj is part for real in originals for part in _parts(real))
+        return isinstance(name, str) and _namespace(sys.modules.get(name)) is namespace
+    return type(obj) is _Real
 
 
 def _parts(function: object) -> tuple[object, ...]:
