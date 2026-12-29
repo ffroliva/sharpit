@@ -350,8 +350,13 @@ class WatchHub:
         """Ask for a new look at the next ``refresh``; safe inside the callback, where the lock is not taken."""
         self._recheck = True
 
-    def _gone(self, _ref: object) -> None:
-        """A watcher or a watched code object was freed, on whichever thread ran the collector."""
+    def _gone(self, _ref: object, ending: Callable[[], bool] = sys.is_finalizing) -> None:
+        """A watcher or a watched code object was freed, on whichever thread ran the collector.
+
+        Nothing is left to watch once the interpreter ends. ``ending`` is a default: this module's names, ``sys``
+        included, are None by then."""
+        if ending():
+            return
         self._recheck = True
         self._sync_unless_busy()
 

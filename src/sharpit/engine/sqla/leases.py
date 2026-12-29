@@ -73,7 +73,8 @@ class PoolMarks:
 
     def __init__(self, pool: Any) -> None:
         key = id(pool)
-        self.pool = weakref.ref(pool, lambda _: _collected(key, self))
+        collected = _collected  # held here: the module's names are None when a pool is freed as the process ends
+        self.pool = weakref.ref(pool, lambda _: collected(key, self))
         self.number = next(_numbers)  # never used again, as an ``id`` is
         self.names: dict[str, str] = {}  # the data source it is, by the id of the context that registered its engine
         self.maximum = maximum_pool_size(pool)
