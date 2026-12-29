@@ -550,16 +550,16 @@ class WatchHub:
                 return
             values: list[object] = []
             for argument in watch.arguments:
-                if argument.name in watched.parameters:
-                    value = _read(argument, local[argument.name])
-                else:
-                    value = _read_keyword(argument, local[watched.keywords])
+                value = (
+                    _read(argument, local[argument.name])
+                    if argument.name in watched.parameters
+                    else _read_keyword(argument, local[watched.keywords])
+                )
                 if value is _UNREAD:
                     watcher.unread(caller)
-                    break
+                    return
                 values.append(value)
-            else:
-                watcher.seen(watch, tuple(values), caller, request)
+            watcher.seen(watch, tuple(values), caller, request)
         finally:
             # 3.12 only; what another tool holds as well is left to it
             if type(local) is dict and sys.getrefcount(cast("object", local)) <= _UNSHARED:

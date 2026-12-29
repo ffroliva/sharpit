@@ -177,18 +177,16 @@ def write_junit(path: Path, data: dict[str, Any], *, allow_unknown: bool) -> Non
     suite = ET.Element("testsuite", name="sharpit")
     cases = 0
     failures = 0
+    report_only = data.get("mode") == "report-only"
     for finding in data["findings"]:
         case = ET.SubElement(suite, "testcase", classname=finding["advisor"], name=finding["fingerprint"])
         cases += 1
         properties = ET.SubElement(case, "properties")
         ET.SubElement(properties, "property", name="severity", value=finding["severity"])
-        if finding_fails(finding, data["gates"]["failOnSeverity"]):
-            if data.get("mode") == "report-only":
-                continue
+        if finding_fails(finding, data["gates"]["failOnSeverity"]) and not report_only:
             failure = ET.SubElement(case, "failure", type=finding["ruleId"], message=clean_text(finding["message"]))
             failure.text = clean_text(finding["target"])
             failures += 1
-    report_only = data.get("mode") == "report-only"
     for gate in data.get("runtimeGate", ()):
         cases += 1
         failures += _runtime_gate_case(suite, gate, report_only=report_only)
