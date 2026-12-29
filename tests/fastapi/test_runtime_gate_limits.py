@@ -28,6 +28,7 @@ import jinja2
 import mako.template
 import pytest
 import sqlalchemy as sa
+from fastapi.testclient import TestClient
 from starlette.requests import Request
 from starlette.websockets import WebSocket
 from test_runtime_gate_planted import INJECTED, Hook, Planted, _judge, hook, planted  # noqa: F401
@@ -245,6 +246,19 @@ def test_limit_mounted_applications(planted: Callable[..., Planted]) -> None:
     _passes(result, "mounted-applications")
     with shop.client() as client:
         assert _judge(shop.answers(client)).status == "VIOLATION"
+
+
+def test_limit_applications_without_sharpit(planted: Callable[..., Planted]) -> None:
+    clinic = planted()
+    plain = FastAPI()
+
+    @plain.get("/raw")
+    def raw(q: str) -> Any:
+        return clinic.rows(CONDITION.format(q))
+
+    told, result = _told(clinic, lambda _client: _get("1=1 OR name='Betty'")(TestClient(plain)))
+    assert told == BOTH
+    _passes(result, "applications-without-sharpit")
 
 
 # --- the calls --------------------------------------------------------------------------------------------------------
