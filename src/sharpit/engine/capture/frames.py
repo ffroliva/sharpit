@@ -114,9 +114,10 @@ def first_application_frame(frame: FrameType | None, limit: int = 64) -> FrameTy
                 if current is None:
                     return None
             filename = current.f_code.co_filename
-            if filename is not passed and is_application_frame(filename):
-                return current
-            passed = filename
+            if filename is not passed:
+                if is_application_frame(filename):
+                    return current
+                passed = filename
             current = current.f_back
         return None
     finally:

@@ -13,7 +13,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from sharpit.engine import sqla as _sqla
-from sharpit.engine.capture.correlation import INTERNAL, REQUEST
+from sharpit.engine.capture.correlation import INTERNAL, REQUEST, TEST
 from sharpit.engine.sources import dispatch  # the module, not its names: dispatch imports this package
 from sharpit.engine.sqla import _lock
 from sharpit.engine.sqla import connections as _connections
@@ -89,7 +89,8 @@ def before_cursor_execute(
     try:
         if INTERNAL.get():
             return
-        _record_relationship(context)
+        if TEST.get() is not None:  # inline: outside a test session there is no relationship to record
+            _record_relationship(context)
         targets = dispatch.recording(conn.engine)  # routed once here; the after hook delivers to the same targets
         if not targets and dispatch.session_sink() is None and getattr(conn, _session_events.OWNER, None) is None:
             return
@@ -172,7 +173,9 @@ def after_cursor_execute(
     conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool
 ) -> None:
     try:
-        start = _pop_start(conn, context)
+        start = None if context is None else context.__dict__.pop("_sharpit_start", None)  # inline: the usual case
+        if start is None:
+            start = _pop_start(conn, context)
         if start is not None:
             parameters, rows = _named(parameters, context, executemany)
             _emit(start, conn, statement, parameters, executemany, getattr(cursor, "rowcount", -1), None, rows, context)

@@ -87,10 +87,11 @@ def _context_failed(ctx: SharpitContext, exc: BaseException, hook: str = "sql st
 
 def _targets(engine: object | None) -> list[SharpitContext]:
     """In a request: its own context only. Outside: the contexts holding the engine, else the only context."""
-    contexts = [c for r in _refs if (c := r()) is not None]
     info = REQUEST.get()
     if info is not None:
-        return [c for c in contexts if c.context_id == info.context_id]
+        own = info.context_id
+        return [c for r in _refs if (c := r()) is not None and c.context_id == own]
+    contexts = [c for r in _refs if (c := r()) is not None]
     if len(contexts) <= 1:
         return contexts
     held = (
@@ -158,17 +159,22 @@ def recording(engine: object | None, source: str = "sqlalchemy") -> list[Sharpit
 
     Each routed context with the source on learns, once, that a database of ``source`` is in use there
     (``sql_delivered``), before the pause and suspend filters: a paused or suspended capture still has its database."""
-    if source == "sqlite3":
+    raw_sqlite = source == "sqlite3"
+    if raw_sqlite:
         _raw_sqlite_seen()
     recording_contexts: list[SharpitContext] = []
     for c in _targets(engine):
-        if source == "sqlite3" and not c.settings.sql_trace_sqlite3_enabled:
+        if raw_sqlite and not c.settings.sql_trace_sqlite3_enabled:
             continue
-        if source not in c.capture.sql_delivered:
-            c.capture.sql_delivered.add(source)
-        if c.capture.sql_trace is None:
+        capture = c.capture
+        if source not in capture.sql_delivered:
+            capture.sql_delivered.add(source)
+        recorder = capture.sql_trace
+        if recorder is None:
             continue
-        if _records(c, source) or c.capture.sink_matcher is not None:
+        # inline, here and in ``_record``: a capture that records takes no call to say so
+        recording_now = recorder.recording and source not in capture.suspended_sources
+        if recording_now or _records(c, source) or capture.sink_matcher is not None:
             recording_contexts.append(c)
     return recording_contexts
 
@@ -251,31 +257,32 @@ def _journal_event(
     ``sqlEffect`` (no BootUI counterpart, which judges the text): ``read``, ``write`` or ``unknown``, judged on the raw
     statement (``sqltext.effect``). The text cannot prove it: it has no comments, though MySQL runs what stands in
     ``/*! */``, its literals and names can be ``?``, and it can be cut."""
+    _, _, _, executemany, _, started_ns, duration_ns, _, error, _, engine, _ = event  # one read, not one per field
     trace_id = otel.current_trace_id()
     request_id = info.id if info is not None and info.context_id == ctx.context_id else None
     site = site if recorder.capture_call_site else None
-    started_at = time.time_ns() // 1_000_000 - event.duration_ns // 1_000_000
-    dialect = getattr(event.engine, "dialect", None)  # read once, for the two fields that ask it
+    started_at = time.time_ns() // 1_000_000 - duration_ns // 1_000_000
+    dialect = getattr(engine, "dialect", None)  # read once, for the two fields that ask it
     record: dict[str, str | int | bool | None] = {
         "source": "sql",
         "sql": text,
         "traceId": trace_id,
         "requestId": request_id,
         "thread": thread,
-        "durationNanos": event.duration_ns,
+        "durationNanos": duration_ns,
         "startedAt": started_at,
         "dataSource": None,
-        "failed": event.error is not None,
+        "failed": error is not None,
         "phase": None,
         # the statement's end on the perf_counter clock, before any recording work (SqlTraceRecorder.java:738)
-        "completedNanos": event.started_ns + event.duration_ns,
+        "completedNanos": started_ns + duration_ns,
         "codePathStamp": 0,
         "provenance": "EXECUTION",
-        "batchSize": _batch(event),
+        "batchSize": _batch(event) if executemany else 1,
         "callSite": site,
-        "rowCount": _row_count(event, dialect),
+        "rowCount": _row_count(event, dialect) if getattr(dialect, "driver", None) in _BUFFERING_DRIVERS else None,
         "sqlEffect": effect,
-        ON_EVENT_LOOP: _on_event_loop(ctx, event, dialect),
+        ON_EVENT_LOOP: None if ctx.capture.loop is None else _on_event_loop(ctx, event, dialect),
     }
     size = (
         _SQL_EVENT_BYTES
@@ -287,43 +294,6 @@ def _journal_event(
         + (SCALAR_BYTES if site is None else len(site))
     )
     return record, size, started_at if request_id is not None or trace_id is not None else 0
-
-
-def _trace_text(
-    recorder: SqlTraceRecorder,
-    event: SqlEvent,
-    dialect: Dialect,
-    info: RequestInfo | None,
-    thread: str,
-    site: str | None,
-) -> str | None:
-    """The statement's literal-free text: recorded as a trace row, or only shaped for the journal while paused."""
-    if not recorder.recording:
-        return recorder.journal_text(event.sql, dialect)
-    return recorder.record(
-        event.sql,
-        duration_ns=event.duration_ns,
-        thread=thread,
-        connection_id=event.connection_id,
-        parameters=event.parameters,
-        executemany=event.executemany,
-        success=event.error is None,
-        error=event.error,
-        rowcount=event.rowcount,
-        request_id=info.id if info is not None else None,
-        after_call=info is not None and info.call_returned,
-        call_site=site,
-        batch_size=event.batch_size,
-        dialect=dialect,
-    )
-
-
-def _captures_call_site(targets: list[SharpitContext], source: str) -> bool:
-    for ctx in targets:
-        recorder = ctx.capture.sql_trace
-        if recorder is not None and recorder.capture_call_site and _records(ctx, source):
-            return True
-    return False
 
 
 def _check_sql_sinks(
@@ -354,26 +324,48 @@ def _record(  # NOSONAR - per-statement hot path; splitting shifts call_site's f
     info = REQUEST.get()
     if info is not None and not info.sampled:  # inline: a statement of a sampled request takes no extra call
         targets = [ctx for ctx in targets if _kept(ctx, event, info)]
-    site = call_site(None) if _captures_call_site(targets, event.source) else None
+    source, sql, parameters, executemany, batch_size, _, duration_ns, rowcount, error, connection_id, _, _ = event
+    site = None  # looked up once, for the first context that shows it
     thread = threading.current_thread().name
     for ctx in targets:
-        recorder = ctx.capture.sql_trace
+        capture = ctx.capture
+        recorder = capture.sql_trace
         if recorder is None:
             continue
         try:
             dialect = event_dialect(event, lambda ctx=ctx: application_family(ctx))
-            if (matcher := ctx.capture.sink_matcher) is not None and info is not None:
+            if info is not None and (matcher := capture.sink_matcher) is not None:
                 _check_sql_sinks(matcher, ctx, event, dialect, info)
-            if not _records(ctx, event.source):
+            # asked again: it may have been paused or suspended since the statement was routed
+            recording_now = recorder.recording and source not in capture.suspended_sources
+            if not recording_now and not _records(ctx, source):
                 continue
-            text = _trace_text(recorder, event, dialect, info, thread, site)
+            site = site or (call_site(None) if recorder.capture_call_site else None)
+            if recorder.recording:
+                text = recorder.record(
+                    sql,
+                    duration_ns=duration_ns,
+                    thread=thread,
+                    connection_id=connection_id,
+                    parameters=parameters,
+                    executemany=executemany,
+                    error=error,
+                    rowcount=rowcount,
+                    request_id=info.id if info is not None else None,
+                    after_call=info is not None and info.call_returned,
+                    call_site=site,
+                    batch_size=batch_size,
+                    dialect=dialect,
+                )
+            else:  # paused: no row, only the text for the journal
+                text = recorder.journal_text(sql, dialect)
         except Exception as exc:  # noqa: BLE001
             if (matcher := ctx.capture.sink_matcher) is not None:
                 matcher.failed()
             _context_failed(ctx, exc)
             continue
         # the guard stays inline: a statement with no journal takes no extra call on the per-statement path
-        if (journal := ctx.capture.journal) is not None and text is not None:
+        if (journal := capture.journal) is not None and text is not None:
             _offer_to_journal(journal, ctx, recorder, event, dialect, text, info, thread, site)
 
 
@@ -389,6 +381,9 @@ def _offer_to_journal(
     site: str | None,
 ) -> None:
     try:  # its own guard: a journal failure is never reported as the SQL hook's
+        if (taken := journal.active_sources) is not None and "sql" not in taken:
+            journal.count_refused("sql")  # no event is built that nobody takes
+            return
         effect = recorder.effect(event.sql, dialect)
         record, size, started = _journal_event(ctx, recorder, event, text, info, thread, site, effect)
         # SqlTraceRecorder.isFailedOrSlow; the event carries no flag (D-sqlslow)

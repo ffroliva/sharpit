@@ -255,11 +255,11 @@ class SqlTraceRecorder:
         return len(self._aggregates)
 
     def _slow(self, millis: int) -> bool:
-        return self.slow_query_threshold_millis > 0 and millis >= self.slow_query_threshold_millis
+        return 0 < self.slow_query_threshold_millis <= millis
 
     def slow_held(self, nanos: int) -> bool:
         """BootUI ``isSlow(heldNanos / 1_000)`` for a connection held ``nanos``: at least the slow-query threshold."""
-        return self._slow(nanos // 1_000_000)
+        return 0 < self.slow_query_threshold_millis <= nanos // 1_000_000
 
     def checkout_cursor(self) -> int:
         """Return the rows recorded so far, at connection checkout."""
@@ -301,9 +301,7 @@ class SqlTraceRecorder:
         shown, masked = self._masker.mask(name, value)
         return _truncate(MASK if masked else repr(shown), self._max_parameter_length)
 
-    def _error_message(self, error: BaseException | None, dialect: Dialect) -> str | None:
-        if error is None:
-            return None
+    def _error_message(self, error: BaseException, dialect: Dialect) -> str | None:
         masker = self._masker
         masked = sqltext.error_text(masker, error, dialect, known=True, keep_frames=False) or masker.mask_text("")
         return _truncate(masked, self._max_sql_length) if masked is not None else None
@@ -338,7 +336,7 @@ class SqlTraceRecorder:
         # capture on shows the raw statement, but never one sharpit cannot read (owner, item 7)
         raw = masker.capture_parameters and dialect is not Dialect.UNSUPPORTED
         stored = _truncate(masker.mask_text(sql) or "", self._max_sql_length) if raw else text
-        error_message = self._error_message(error, dialect)
+        error_message = None if error is None else self._error_message(error, dialect)
         has_parameters = bool(parameters)
         millis = duration_ns // 1_000_000
         site = call_site if self.capture_call_site else None
@@ -352,11 +350,11 @@ class SqlTraceRecorder:
             "durationMillis": millis,
             "success": success and error is None,
             "errorMessage": error_message,
-            "affectedRows": known_rowcount(rowcount) if error is None else None,
+            "affectedRows": known_rowcount(rowcount) if error is None and rowcount >= 0 else None,
             "batchSize": _batch_size(parameters, batch_size) if executemany and has_parameters else 0,
             "connectionId": connection_id,
             "thread": thread,
-            "slow": self._slow(millis),
+            "slow": 0 < self.slow_query_threshold_millis <= millis,
             "parameters": self._parameters(parameters, executemany)
             if masker.capture_parameters and has_parameters
             else [],
@@ -394,27 +392,27 @@ class SqlTraceRecorder:
         self, row: dict[str, Any], dialect: Dialect, shape: Shape, category: str, millis: int, site: str | None
     ) -> None:
         row["id"] = next(self._ids)
-        self._sqlite_seen |= dialect is Dialect.SQLITE
+        if dialect is Dialect.SQLITE:
+            self._sqlite_seen = True
         self._entries.add(row, not row["success"] or row["slow"], row["inRequest"])
         self._total += 1
-        self._selects += category == "SELECT"
-        if category == "SELECT" and millis > self._slowest[0]:  # rare: only a new slowest SELECT pays to mask
-            self._new_max(millis, shape.text)
-        self._update_aggregate(shape.fingerprint, shape.text, category, millis, site)
-
-    def _update_aggregate(self, key: str | None, sql: str, category: str, millis: int, site: str | None) -> None:
+        if category == "SELECT":
+            self._selects += 1
+            if millis > self._slowest[0]:  # rare: only a new slowest SELECT pays to mask
+                self._new_max(millis, shape.text)
+        key = shape.fingerprint
         if key is None:
             return
         aggregate = self._aggregates.get(key)
         if aggregate is None:
-            aggregate = self._aggregates[key] = _Aggregate(sql, category)
+            aggregate = self._aggregates[key] = _Aggregate(shape.text, category)
             if len(self._aggregates) > MAX_AGGREGATES:
                 self._aggregates.popitem(last=False)
         else:
             try:
                 self._aggregates.move_to_end(key)
             except KeyError:  # e.g. direct dict mutation in a test hook
-                aggregate = self._aggregates[key] = _Aggregate(sql, category)
+                aggregate = self._aggregates[key] = _Aggregate(shape.text, category)
         aggregate.executions += 1
         aggregate.total_duration += millis
         aggregate.max_duration = max(aggregate.max_duration, millis)

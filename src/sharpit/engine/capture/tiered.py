@@ -39,34 +39,34 @@ class TieredBuffer[T]:
 
     def add(self, row: T, flagged: bool, request: bool = False) -> None:
         """Keep ``row``; ``flagged`` is failed or slow. A full reserve passes its oldest row on to the next tier."""
-        self._sequence += 1
-        if flagged or request:
-            self._reserve(self._sequence, flagged, request)
-        else:
-            self._routine.append(self._sequence)
-        if len(self._rows) >= self.capacity:  # before the store: a reader never sees more than the capacity
-            del self._rows[self._oldest_unreserved()]
-            self.evicted += 1
-        self._rows[self._sequence] = row
-
-    def _reserve(self, key: int, flagged: bool, request: bool) -> None:
+        self._sequence = key = self._sequence + 1
+        rows, released, routine = self._rows, self._released, self._routine
         if flagged:
-            self._flagged.append((key, request))
-            if len(self._flagged) <= self.reserved_capacity:
-                return
-            key, request = self._flagged.popleft()
-        if request:
-            if len(self._request) < self.request_reserved_capacity:
-                heappush(self._request, key)
-                return
-            key = heappushpop(self._request, key)
-        heappush(self._released, key)
+            self._reserve_flagged(key, request)
+        elif request and len(self._request) >= self.request_reserved_capacity:  # the usual case, inline
+            heappush(released, heappushpop(self._request, key))
+        elif request:
+            heappush(self._request, key)
+        else:
+            routine.append(key)
+        if len(rows) >= self.capacity:  # before the store: a reader never sees more than the capacity
+            # the oldest key outside a reserve; never the new row's, as the reserves hold at most capacity - 1
+            of_released = released and (not routine or released[0] < routine[0])
+            del rows[heappop(released) if of_released else routine.popleft()]
+            self.evicted += 1
+        rows[key] = row
 
-    def _oldest_unreserved(self) -> int:
-        """Take the oldest key outside a reserve; never the new row's, as the reserves hold at most capacity - 1."""
-        if self._released and (not self._routine or self._released[0] < self._routine[0]):
-            return heappop(self._released)
-        return self._routine.popleft()
+    def _reserve_flagged(self, key: int, request: bool) -> None:
+        self._flagged.append((key, request))
+        if len(self._flagged) <= self.reserved_capacity:
+            return
+        key, request = self._flagged.popleft()
+        if request:
+            heappush(self._request, key)
+            if len(self._request) <= self.request_reserved_capacity:
+                return
+            key = heappop(self._request)
+        heappush(self._released, key)
 
     def clear(self) -> None:
         """Drop every row; ``evicted`` stays, it counts the rows lost to the capacity since startup."""
