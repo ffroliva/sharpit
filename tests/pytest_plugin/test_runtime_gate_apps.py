@@ -5,7 +5,9 @@ Only the process audit hook is a recorder: a hook that is added to the test proc
 
 from __future__ import annotations
 
+import gc
 import json
+import weakref
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, get_args
@@ -251,6 +253,60 @@ def test_an_application_that_starts_after_its_requests_of_before_is_not_assessed
     session.run(app, CLEAN)
 
     assert session.result().reason == "PREEXISTING_EVIDENCE"
+
+
+@pytest.mark.parametrize(
+    ("options", "reason", "note"),
+    [
+        ({"enabled": "OFF"}, "UNAVAILABLE", "disabled"),
+        ({"sql_trace_enabled": False}, "PARTIAL_CAPTURE", None),
+        ({"sql_trace_enabled": False, "agent_sensors": ()}, "UNAVAILABLE", "unavailable"),
+    ],
+    ids=["sharpit off", "SQL trace off", "SQL trace and sensors off"],
+)
+def test_an_application_of_before_that_routes_no_sql_is_seen(
+    session: Session, options: dict[str, Any], reason: str, note: str | None
+) -> None:
+    """It has no lifespan, so nothing tells of it once the session has begun."""
+    earlier = session.app(**options)
+    session.begin()
+    session.client(earlier).get(INJECTED)
+    session.run(session.app(), CLEAN)  # an application that passes does not hide it
+
+    result = session.result()
+
+    assert (result.status, result.reason) == ("NOT_ASSESSED", reason)
+    assert note is None or NOTES[note] in result.details
+
+
+def test_an_application_whose_capture_ended_before_the_session_is_not_assessed(session: Session) -> None:
+    session.run(session.app(), CLEAN)
+    session.begin()
+    session.run(session.app(), CLEAN)
+
+    result = session.result()
+
+    assert (result.status, result.reason) == ("NOT_ASSESSED", "PARTIAL_CAPTURE")
+    assert NOTES["ended"] in result.details
+
+
+def test_an_application_that_ended_without_a_request_and_starts_in_the_session_passes(session: Session) -> None:
+    app = session.app()
+    session.run(app)
+    session.begin()
+    session.run(app, CLEAN)
+
+    assert session.result().status == "PASS"
+
+
+def test_an_installation_keeps_no_application_alive() -> None:
+    app = FastAPI()
+    install(app, enabled="OFF", show_banner=False)
+    known = weakref.ref(app)
+    del app
+    gc.collect()
+
+    assert known() is None
 
 
 def test_a_request_after_the_lifespan_is_not_assessed(running: Session) -> None:

@@ -60,6 +60,8 @@ class SessionSink(Protocol):
 
 _lock = threading.Lock()
 _contexts: weakref.WeakValueDictionary[str, SharpitContext] = weakref.WeakValueDictionary()
+# every installation, also one that is switched off or routes no SQL; the application alone keeps it alive
+_installations: weakref.WeakValueDictionary[str, SharpitContext] = weakref.WeakValueDictionary()
 # what emit reads per statement: a plain tuple, refreshed on every change (iterating the dict is slow)
 _refs: tuple[weakref.ref[SharpitContext], ...] = ()
 _sink: SessionSink | None = None
@@ -463,6 +465,20 @@ def contexts() -> list[SharpitContext]:
     return [ctx for ref in _refs if (ctx := ref()) is not None]
 
 
+def installed(ctx: SharpitContext) -> None:
+    """Called once by each ``install()``, whatever is switched on in it."""
+    with _lock:
+        _installations[ctx.context_id] = ctx
+    if (gate := runtime_gate()) is not None:
+        gate.installed(ctx)
+
+
+def installations() -> list[SharpitContext]:
+    """The context of every application in memory that sharpit was installed in."""
+    with _lock:
+        return list(_installations.values())
+
+
 def routes_context(ctx: SharpitContext) -> bool:
     """Whether ``ctx`` is currently receiving SQL statements routed by dispatch."""
     with _lock:
@@ -472,6 +488,7 @@ def routes_context(ctx: SharpitContext) -> bool:
 def clear_contexts() -> None:
     with _lock:
         _contexts.clear()
+        _installations.clear()
         _refresh()
 
 

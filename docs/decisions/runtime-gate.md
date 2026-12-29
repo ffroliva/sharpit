@@ -44,17 +44,20 @@ it. An application without a database therefore cannot pass.
 
 **One judgment for a session.** The pytest plugin reads the two reports of every application the session installs,
 directly and with up to 500 rows, just before the application's lifespan detaches the capture. An application without a
-lifespan is read when the session ends. What the ledger counts after a reading is added at the end. The readings of one
-application are cumulative and never added to each other; the higher count stands, so a violation outlives a clear of
-the recording. The counts of all applications and all xdist workers are added first and judged once. One violation is
-enough, and one application that cannot be assessed blocks the pass. A worker that sent nothing is an `ERROR`.
+lifespan is read when the session ends. Each installation is registered, whatever is switched on in it, so an
+application that was installed before the plugin attached, as by a module that `-p` names, is judged too. The register
+keeps no application in memory. One whose capture had already ended blocks the pass unless it starts again in the
+session. What the ledger counts after a reading is added at the end. The readings of one application are cumulative and
+never added to each other; the higher count stands, so a violation outlives a clear of the recording. The counts of all
+applications and all xdist workers are added first and judged once. One violation is enough, and one application that
+cannot be assessed blocks the pass. A worker that sent nothing is an `ERROR`.
 
 **What is not assessed fails.** A kind that was not assessed fails the exit code and the JUnit report, also in a
-report-only run. `--sharpit-allow-unknown` does not cover it, neither as an option nor as an ini setting. No application,
-an application in which sharpit is off, a sensor or request-value matching that is off, a capture that was uninstalled
-before the end, and a recording that was cleared or that began before the session are all not assessed. The result names
-the setting to change; the gate changes none itself. A session records every request, whatever the application's request
-sampling says.
+report-only run. A gate that cannot start is a usage error, and in an xdist worker an `ERROR`. `--sharpit-allow-unknown`
+does not cover it, neither as an option nor as an ini setting. No application, an application in which sharpit is off, a
+sensor or request-value matching that is off, a capture that was uninstalled before the end, and a recording that was
+cleared or that began before the session are all not assessed. The result names the setting to change; the gate changes
+none itself. A session records every request, whatever the application's request sampling says.
 
 **No baseline accepts a violation.** A result names up to five call sites and does not tell how many rows had none, so an
 accepted entry could hide a new violation behind a known one.

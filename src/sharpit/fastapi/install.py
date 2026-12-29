@@ -279,11 +279,6 @@ def _log_inactivity(activation: ActivationStatus) -> None:
         logger.warning("sharpit is inactive; %d configuration warning(s) are not shown while it is inactive.", count)
 
 
-def _tell_runtime_gate(ctx: SharpitContext) -> None:
-    if (gate := dispatch.runtime_gate()) is not None:
-        gate.installed(ctx)
-
-
 def install(
     app: Any,
     *,
@@ -331,7 +326,7 @@ def install(
         models=_models(models),
     )
     introspector.shown = ctx.masker.mask_request_path
-    _tell_runtime_gate(ctx)
+    dispatch.installed(ctx)
     handle = sharpit_handle_type(sharpit_settings, activation, ctx, original)
     idle_tracker: IdleTracker | None = None
 

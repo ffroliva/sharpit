@@ -139,10 +139,12 @@ class Run(NamedTuple):
         return [n for n in self.invocation["toolExecutionNotifications"] if n["descriptor"]["id"] == descriptor]
 
 
-def session(pytester: pytest.Pytester, tests: str, *options: str, ini: str = "", own_process: bool = False) -> Run:
+def session(
+    pytester: pytest.Pytester, tests: str, *options: str, ini: str = "", own_process: bool = False, app: str = APP
+) -> Run:
     """The run of ``tests``; ``ini`` replaces the options of the gate."""
     folder = pytester.path
-    (folder / "clinic.py").write_text(APP, encoding="utf-8")
+    (folder / "clinic.py").write_text(app, encoding="utf-8")
     (folder / "conftest.py").write_text(CONFTEST, encoding="utf-8")
     (folder / "pytest.ini").write_text(f"[pytest]\n{ini}", encoding="utf-8")
     (folder / "test_clinic.py").write_text(f"import os\nfrom clinic import VALUE, build, drive\n{tests}", "utf-8")
@@ -333,6 +335,26 @@ def test_not_assessed_fails_a_session_whose_tests_passed_by_the_ini(pytester: py
     assert run.code == 1
     assert_not_assessed(run, "NO_REQUESTS")
     assert "sharpit.install(app)" in run.terminal
+
+
+def test_an_application_a_plugin_installed_before_the_session_is_seen(pytester: pytest.Pytester) -> None:
+    pytester.syspathinsert()
+    pytester.makepyfile(early="from pathlib import Path\nfrom clinic import build\noff = build(Path(), enabled='OFF')")
+    tests = """
+import early
+
+def test_off():
+    drive(early.off, f"/injected/{VALUE}")
+
+def test_bound(tmp_path):
+    drive(build(tmp_path), f"/bound/{VALUE}")
+"""
+    run = session(pytester, tests, "-p", "early")
+
+    assert "2 passed" in run.terminal
+    assert run.code == 1
+    assert_not_assessed(run, "UNAVAILABLE")
+    assert "SHARPIT_ENABLED=ON" in run.terminal
 
 
 def test_a_crashed_worker_is_not_assessed_and_shows_no_value(pytester: pytest.Pytester) -> None:

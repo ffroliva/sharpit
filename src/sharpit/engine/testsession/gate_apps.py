@@ -48,6 +48,8 @@ NOTES: Mapping[str, str] = {
     " SHARPIT_AGENT_SENSORS=processes,files,security-sinks.",
     "uninstalled": "The capture of an application was uninstalled before the session ended: remove the call of"
     " uninstall_capture() from the tests.",
+    "ended": "The capture of an application had ended before the session began, by its shutdown or by"
+    " uninstall_capture(): start the application in a test.",
     "captureStopped": "Another pytest run in this process took over the capture: start it in a process of its own.",
     "workerMissing": "A worker ended without sending what it recorded: find out why it stopped and run the session"
     " again.",
@@ -69,6 +71,7 @@ class _App:
     notes: set[str] = field(default_factory=set[str])
     ledger: Mapping[str, int] = field(default_factory=dict[str, int])
     counted: Mapping[str, int] = field(default_factory=dict[str, int])  # the ledger at the last reading
+    ended: bool = False  # its capture had ended before the session, and it has not started since
 
     def lost(self, reason: Reason, note: str | None = None) -> None:
         self.gaps.add(reason)
@@ -119,8 +122,14 @@ class RuntimeGate:
     def __init__(self) -> None:
         self._apps: dict[str, _App] = {}
         self._lock = threading.RLock()
-        for ctx in dispatch.contexts():
-            self._guarded(ctx, lambda _app: None)
+        for ctx in dispatch.installations():
+            if not ctx.activation.enabled:
+                self.installed(ctx)
+            elif (sensors := ctx.capture.sensors) is not None and not sensors.attached:
+                app = self._apps[ctx.context_id] = _App(None, ended=True)
+                app.lost("PARTIAL_CAPTURE", "ended")
+            else:
+                self._guarded(ctx, lambda _app: None)
 
     def _guarded(self, ctx: SharpitContext, action: Callable[[_App], None], *, new: bool = False) -> None:
         """Run ``action`` on the entry of ``ctx``. One that is not known had a life before the session."""
@@ -146,7 +155,10 @@ class RuntimeGate:
         def action(app: _App) -> None:
             app.context = ctx
 
-        self._guarded(ctx, action)
+        with self._lock:
+            if (known := self._apps.get(ctx.context_id)) is not None and known.ended:
+                del self._apps[ctx.context_id]  # looked at now as one that is new to the session
+            self._guarded(ctx, action)
 
     def stopping(self, ctx: SharpitContext) -> None:
         """Before anything of the capture is detached."""

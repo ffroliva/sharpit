@@ -204,7 +204,8 @@ pytest --sharpit --sharpit-runtime-gate request-input-in-sink
 | `NOT_ASSESSED` | The session cannot tell. The result names the reason and the setting to change. | 1, also with `--sharpit-allow-unknown` and `--sharpit-report-only` |
 
 The applications and the xdist workers of a session are judged together: one violation is enough, and one application or
-worker that cannot be assessed blocks a pass. An application without a database is not assessed.
+worker that cannot be assessed blocks a pass. This includes an application that a plugin module (`-p`) installed before
+the session. An application without a database is not assessed. A gate that cannot start ends the run as a usage error.
 
 A baseline never accepts a violation of this gate: the result lists at most five call sites and does not identify the
 rest, so an accepted entry could hide a new one.
