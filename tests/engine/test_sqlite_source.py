@@ -317,6 +317,7 @@ def test_preexisting_connections_counted():
 
 def test_a_closed_connection_is_not_counted_as_opened_early():
     """It runs no statement any more. A failed commit of a disposed engine leaves one in the cycle of its traceback."""
+    gc.collect()  # garbage from earlier tests must not leave between the two counts
     before = sqlite._count_preexisting()
     kept = [sqlite3.dbapi2.connect(":memory:") for _ in range(3)]
     kept[1].close()
@@ -360,6 +361,7 @@ def test_an_open_connection_with_a_negative_number_of_changes_is_not_said_to_be_
 
 
 def test_a_connection_that_another_thread_is_opening_is_counted():
+    gc.collect()  # garbage from earlier tests must not leave between the two counts
     before = sqlite._count_preexisting()
     opening = _never_initialized()
     assert sqlite._count_preexisting() == before + 1
@@ -866,6 +868,7 @@ def test_the_count_takes_every_untraced_class_and_no_traced_one():
     traced = sqlite._traced(First, sqlite.TracedConnection)
     assert traced is not None
 
+    gc.collect()  # garbage from earlier tests must not leave between the two counts
     before = sqlite._count_preexisting()
     kinds = (sqlite3.Connection, First, Second, Both, sqlite.TracedConnection, traced)
     conns = [sqlite3.dbapi2.connect(":memory:", factory=kind) for kind in kinds]
@@ -878,6 +881,7 @@ def test_the_count_takes_every_untraced_class_and_no_traced_one():
 
 def test_a_traced_connection_that_holds_the_class_of_an_untraced_one_is_not_counted():
     """The walk looks for what refers to the class, and a connection refers to its row factory too."""
+    gc.collect()  # garbage from earlier tests must not leave between the two counts
     before = sqlite._count_preexisting()
     traced = sqlite3.dbapi2.connect(":memory:", factory=sqlite.TracedConnection)
     traced.row_factory = sqlite3.Connection

@@ -73,6 +73,8 @@ def test_suspended_sqlite_hook_stops_routing_an_open_connection():
 
 def test_console_shows_early_connections_limitation():
     """A6: a connection opened before capture started is a displayed limit."""
+    sqlite.detach_all()
+    gc.collect()  # an earlier test's cached scan or dropped connection must not hide ``early`` (``sqlite._references``)
     early = sqlite3.dbapi2.connect(":memory:")
     handle = _install()
     report = tools.sql_trace_report(handle.context)
