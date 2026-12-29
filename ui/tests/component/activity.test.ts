@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { flushSync, mount, unmount } from 'svelte';
 import { expect, it, vi } from 'vitest';
+import insightsFixtures from '../../../tests/fixtures/insights/insights_ui_responses.json';
 import Palette from '../../src/components/Palette.svelte';
 import Activity from '../../src/views/Activity.svelte';
 import { FakeEventSource, harness, json, until } from './support';
@@ -441,4 +442,227 @@ it('recovers Tab and Shift+Tab from document.body while open, and ignores Tab on
   } finally {
     rectsSpy.mockRestore();
   }
+});
+
+// ported: RequestJournalProfile.test.js "renders the timeline, GC pauses, route standing, and touched resources"
+it('renders outbound HTTP calls, ORM flushes, ORM summary, and touched hosts from the recorded request journal', async () => {
+  const recordedProfile = structuredClone(insightsFixtures.timelines.outboundAndOrmProfile);
+  const recordedJournal = structuredClone(insightsFixtures.timelines.outboundAndOrmJournal);
+  const id = recordedJournal.requestId;
+  h.route((url) => {
+    if (url === `api/activity/request/${id}`) return json(200, recordedProfile);
+    if (url === `api/activity/request/${id}/journal`) return json(200, recordedJournal);
+    return isFeed(url) ? json(200, report([])) : undefined;
+  });
+  h.mount(Activity, { request: id });
+  await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('Timeline'));
+
+  const dialog = h.target.querySelector('dialog[open]')!;
+  const text = dialog.textContent ?? '';
+  expect(h.calls('GET')).toContain(`api/activity/request/${id}/journal`);
+  expect(text).toContain('POST inventory.example.test/v1/items/{…} → 201');
+  expect(text).toContain('httpx.Client');
+  expect(text).toContain('Auto-flush before a query');
+  expect(text).toContain('Flush');
+  expect(text).toContain('at least 2 entities in context');
+  expect(text).toContain('1 session');
+  expect(text).toContain('5 statements');
+  expect(text).toContain('Hosts called');
+  expect(text).toContain('inventory.example.test');
+  expect(text).toContain(
+    'CPU time, memory, and GC pauses are not measured: the runtime journal does not record the resources source (SHARPIT_RUNTIME_JOURNAL_SOURCES).',
+  );
+  expect(text).not.toContain('Hibernate');
+});
+
+it('renders incomplete ORM sessions and unknown-origin flushes as unknown rather than zero', async () => {
+  const recordedProfile = structuredClone(insightsFixtures.timelines.outboundAndOrmProfile);
+  const incompleteJournal = structuredClone(insightsFixtures.timelines.ormIncompleteJournal);
+  const id = incompleteJournal.requestId;
+  recordedProfile.request.id = id;
+  recordedProfile.request.requestId = id;
+  h.route((url) => {
+    if (url === `api/activity/request/${id}`) return json(200, recordedProfile);
+    if (url === `api/activity/request/${id}/journal`) return json(200, incompleteJournal);
+    return isFeed(url) ? json(200, report([])) : undefined;
+  });
+  h.mount(Activity, { request: id });
+  await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('Flush of unknown origin'));
+
+  const text = h.target.querySelector('dialog[open]')?.textContent ?? '';
+  expect(text).toContain('at least 1 entity in context');
+  expect(text).toContain('statements unknown');
+  expect(text).toContain('flush time unknown');
+  expect(text).toContain('1 flush of unknown origin');
+  expect(text).not.toContain('0 statements');
+});
+
+it('renders retained and evicted GC pauses on the timeline without claiming causation', async () => {
+  const recordedProfile = structuredClone(insightsFixtures.timelines.outboundAndOrmProfile);
+  const gcJournal = structuredClone(insightsFixtures.timelines.gcPausesJournal);
+  const id = gcJournal.requestId;
+  recordedProfile.request.id = id;
+  recordedProfile.request.requestId = id;
+  h.route((url) => {
+    if (url === `api/activity/request/${id}`) return json(200, recordedProfile);
+    if (url === `api/activity/request/${id}/journal`) return json(200, gcJournal);
+    return isFeed(url) ? json(200, report([])) : undefined;
+  });
+  h.mount(Activity, { request: id });
+  await until(() =>
+    expect(h.target.querySelector('dialog[open]')?.textContent).toContain('Generation 2 #8 completed during this request'),
+  );
+
+  const text = h.target.querySelector('dialog[open]')?.textContent ?? '';
+  expect(text).toContain('allocation threshold');
+  expect(text).toContain('3 ms pause');
+  expect(text).toContain('Generation 2 #9 completed during this request');
+  expect(text).toContain('no longer retained');
+  expect(text.toLowerCase()).not.toContain('caused');
+});
+
+it('renders repeated identical outbound calls and masked log lines without colliding keys', async () => {
+  const recordedProfile = structuredClone(insightsFixtures.timelines.outboundAndOrmProfile);
+  const repeatedJournal = structuredClone(insightsFixtures.timelines.repeatedMaskedJournal);
+  const id = repeatedJournal.requestId;
+  recordedProfile.request.id = id;
+  recordedProfile.request.requestId = id;
+  h.route((url) => {
+    if (url === `api/activity/request/${id}`) return json(200, recordedProfile);
+    if (url === `api/activity/request/${id}/journal`) return json(200, repeatedJournal);
+    return isFeed(url) ? json(200, report([])) : undefined;
+  });
+  h.mount(Activity, { request: id });
+  await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('token=******'));
+
+  const rows = [...h.target.querySelectorAll('dialog[open] ol.timeline > li')];
+  const restRows = rows.filter((li) => li.textContent?.includes('GET api.example.test/v1/items/{…} → 200'));
+  const maskedRows = rows.filter((li) => li.textContent?.includes('token=******'));
+  expect(restRows).toHaveLength(3);
+  expect(maskedRows).toHaveLength(3);
+});
+
+it.each(['emptyNoWorkJournal', 'emptyPanelsDisabledJournal'] as const)(
+  'uses wording that stays true when the timeline is empty (%s) and keeps the server source-off note',
+  async (fixtureKey) => {
+    const recordedProfile = structuredClone(insightsFixtures.timelines.outboundAndOrmProfile);
+    const emptyJournal = structuredClone(insightsFixtures.timelines[fixtureKey]);
+    const id = emptyJournal.requestId;
+    recordedProfile.request.id = id;
+    recordedProfile.request.requestId = id;
+    h.route((url) => {
+      if (url === `api/activity/request/${id}`) return json(200, recordedProfile);
+      if (url === `api/activity/request/${id}/journal`) return json(200, emptyJournal);
+      return isFeed(url) ? json(200, report([])) : undefined;
+    });
+    h.mount(Activity, { request: id });
+    await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('Timeline'));
+
+    const text = h.target.querySelector('dialog[open]')?.textContent ?? '';
+    expect(text).toContain('No work of this request is available here. Work of a switched-off panel is not shown.');
+    expect(text).not.toContain('No work of this request was recorded.');
+    expect(text).toContain(
+      'CPU time, memory, and GC pauses are not measured: the runtime journal does not record the resources source (SHARPIT_RUNTIME_JOURNAL_SOURCES).',
+    );
+  },
+);
+
+it('shows the first 200 of 1,000 timeline rows including repeated and masked rows, then reveals 200 more at a time', async () => {
+  const recordedProfile = structuredClone(insightsFixtures.timelines.outboundAndOrmProfile);
+  const baseJournal = structuredClone(insightsFixtures.timelines.repeatedMaskedJournal);
+  const repeatedRest = baseJournal.timeline.find((item) => item.source === 'rest-client')!;
+  const maskedLog = baseJournal.timeline.find((item) => item.label.includes('******'))!;
+  const longTimeline = Array.from({ length: 1_000 }, (_, i) =>
+    i % 2 === 0
+      ? { ...repeatedRest, offsetMillis: Math.floor(i / 4) }
+      : { ...maskedLog, offsetMillis: Math.floor(i / 4) },
+  );
+  const longJournal = { ...baseJournal, timeline: longTimeline };
+  const id = longJournal.requestId;
+  recordedProfile.request.id = id;
+  recordedProfile.request.requestId = id;
+  h.route((url) => {
+    if (url === `api/activity/request/${id}`) return json(200, recordedProfile);
+    if (url === `api/activity/request/${id}/journal`) return json(200, longJournal);
+    return isFeed(url) ? json(200, report([])) : undefined;
+  });
+  h.mount(Activity, { request: id });
+  await until(() => expect(h.target.querySelectorAll('dialog[open] ol.timeline > li').length).toBeGreaterThan(0));
+
+  const dialog = h.target.querySelector('dialog[open]')!;
+  const moreButton = () =>
+    [...dialog.querySelectorAll<HTMLButtonElement>('button')].find((button) =>
+      /^Show \d+(?:,\d+)? more$/.test(button.textContent?.trim() ?? ''),
+    );
+
+  expect(dialog.querySelectorAll('ol.timeline > li')).toHaveLength(200);
+  expect(dialog.textContent).toContain('200 of 1,000 shown');
+  expect(moreButton()?.textContent?.trim()).toBe('Show 200 more');
+
+  for (const expectedCount of [400, 600, 800]) {
+    moreButton()!.click();
+    flushSync();
+    expect(dialog.querySelectorAll('ol.timeline > li')).toHaveLength(expectedCount);
+    expect(dialog.textContent).toContain(`${expectedCount} of 1,000 shown`);
+    expect(moreButton()?.textContent?.trim()).toBe('Show 200 more');
+  }
+
+  moreButton()!.focus();
+  moreButton()!.click();
+  await until(() => expect(dialog.querySelectorAll('ol.timeline > li')).toHaveLength(1_000));
+
+  const allRows = [...dialog.querySelectorAll('ol.timeline > li')];
+  expect(allRows).toHaveLength(1_000);
+  expect(allRows.filter((li) => li.textContent?.includes('GET api.example.test/v1/items/{…} → 200'))).toHaveLength(500);
+  expect(allRows.filter((li) => li.textContent?.includes('token=******'))).toHaveLength(500);
+  expect(moreButton()).toBeUndefined();
+  expect(dialog.textContent).not.toContain('of 1,000 shown');
+  expect(document.activeElement).toBe(allRows[800]);
+});
+
+it('includes trailing GC pauses in the 200-row count and resets the row limit when stepping to another request', async () => {
+  const recordedProfile = structuredClone(insightsFixtures.timelines.outboundAndOrmProfile);
+  const baseJournal = structuredClone(insightsFixtures.timelines.repeatedMaskedJournal);
+  const gcJournal = structuredClone(insightsFixtures.timelines.gcPausesJournal);
+  const sampleItem = baseJournal.timeline[0]!;
+  const firstJournal = {
+    ...baseJournal,
+    requestId: 'r1',
+    timeline: Array.from({ length: 205 }, (_, i) => ({ ...sampleItem, offsetMillis: i })),
+    gcPauses: gcJournal.gcPauses,
+  };
+  const secondJournal = {
+    ...baseJournal,
+    requestId: 'r2',
+    timeline: Array.from({ length: 220 }, (_, i) => ({ ...sampleItem, offsetMillis: i })),
+    gcPauses: [],
+  };
+  const secondEntry = { ...entry, id: 'r2', summary: 'GET /pets', path: '/pets' };
+  h.route((url) => {
+    if (url === 'api/activity/request/r1') return json(200, { ...recordedProfile, request: { ...recordedProfile.request, id: 'r1', requestId: 'r1' } });
+    if (url === 'api/activity/request/r1/journal') return json(200, firstJournal);
+    if (url === 'api/activity/request/r2') return json(200, { ...recordedProfile, request: { ...recordedProfile.request, id: 'r2', requestId: 'r2' } });
+    if (url === 'api/activity/request/r2/journal') return json(200, secondJournal);
+    return isFeed(url) ? json(200, report([entry, secondEntry])) : undefined;
+  });
+  h.mount(Activity);
+  await until(() => expect(h.text()).toContain('GET /pets'));
+  [...h.target.querySelectorAll<HTMLButtonElement>('button.link')].find((b) => b.textContent?.includes('GET /owners'))!.click();
+  await until(() => expect(h.target.querySelectorAll('dialog[open] ol.timeline > li')).toHaveLength(200));
+
+  const dialog = h.target.querySelector('dialog[open]')!;
+  expect(dialog.textContent).toContain('200 of 207 shown');
+  const showMoreBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(
+    (b) => b.textContent?.trim() === 'Show 7 more',
+  );
+  expect(showMoreBtn).toBeDefined();
+  showMoreBtn!.click();
+  flushSync();
+  expect(dialog.querySelectorAll('ol.timeline > li')).toHaveLength(207);
+  expect(dialog.textContent).toContain('Generation 2 #8 completed during this request');
+  expect(dialog.textContent).toContain('Generation 2 #9 completed during this request');
+
+  dialog.querySelector<HTMLButtonElement>('button[aria-label="Next profileable entry"]')!.click();
+  await until(() => expect(dialog.textContent).toContain('200 of 220 shown'));
+  expect(dialog.querySelectorAll('ol.timeline > li')).toHaveLength(200);
 });

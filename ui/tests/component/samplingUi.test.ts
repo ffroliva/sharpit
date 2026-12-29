@@ -45,6 +45,7 @@ describe('sampling off keeps requests, text, and headings identical to before', 
     const profileId = fixtures.off.profileSampled.request.id;
     h.route((url) => {
       if (url === `api/activity/request/${profileId}`) return json(200, clone(fixtures.off.profileSampled));
+      if (url === `api/activity/request/${profileId}/journal`) return json(200, clone(fixtures.off.profileSampledJournal));
       return isFeed(url) ? json(200, clone(fixtures.off.activity)) : undefined;
     });
     h.mount(Activity);
@@ -57,8 +58,12 @@ describe('sampling off keeps requests, text, and headings identical to before', 
       .findIndex((e) => e.id === profileId);
     (rowButtons[entryIndex] ?? targetBtn).click();
 
-    await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('1 executions'));
-    expect(h.calls('GET')).toEqual(['api/activity', `api/activity/request/${profileId}`]);
+    await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('Timeline'));
+    expect(h.calls('GET')).toEqual([
+      'api/activity',
+      `api/activity/request/${profileId}`,
+      `api/activity/request/${profileId}/journal`,
+    ]);
     const dialog = h.target.querySelector('dialog[open]')!;
     // Server's HttpExchangeDto has no summary key, so the drawer heading stays "Request profile".
     expect(norm(dialog.querySelector('h2')?.textContent)).toBe('Request profile');
@@ -381,6 +386,46 @@ describe('Request detail uses childrenSampled without parsing sentences and enco
     expect(dialog.textContent).toContain('Recorded failed or slow SQL');
     expect(dialog.textContent).toContain('share unknown');
     expect(dialog.textContent).not.toContain('Its SQL was not recorded.');
+  });
+
+  it('uses honest empty-timeline wording and deduplicates the unsampled note for a rescued request without recorded work', async () => {
+    const profile = clone(fixtures.underLoad.profileRescuedNoSql);
+    const journal = clone(fixtures.underLoad.profileRescuedNoSqlJournal);
+    const id = profile.request.id;
+    h.route((url) => {
+      if (url === `api/activity/request/${id}`) return json(200, profile);
+      if (url === `api/activity/request/${id}/journal`) return json(200, journal);
+      return isFeed(url) ? json(200, clone(fixtures.underLoad.activity)) : undefined;
+    });
+    h.mount(Activity, { request: id });
+    await until(() =>
+      expect(h.target.querySelector('dialog[open]')?.textContent).toContain(
+        'No failed or slow work of this request is available here. Work of a switched-off panel is not shown.',
+      ),
+    );
+    const text = h.target.querySelector('dialog[open]')?.textContent ?? '';
+    expect(text).not.toContain('No work of this request was recorded.');
+    const note = profile.notes[0]!;
+    expect(text.split(note).length - 1).toBe(1);
+  });
+
+  it('shows recorded failed work in the timeline of a rescued unsampled request without duplicating the unsampled note', async () => {
+    const profile = clone(fixtures.underLoad.profileRescuedWithSql);
+    const journal = clone(fixtures.underLoad.profileRescuedWithSqlJournal);
+    const id = profile.request.id;
+    h.route((url) => {
+      if (url === `api/activity/request/${id}`) return json(200, profile);
+      if (url === `api/activity/request/${id}/journal`) return json(200, journal);
+      return isFeed(url) ? json(200, clone(fixtures.underLoad.activity)) : undefined;
+    });
+    h.mount(Activity, { request: id });
+    await until(() => expect(h.target.querySelector('dialog[open] ol.timeline')).not.toBeNull());
+    const dialog = h.target.querySelector('dialog[open]')!;
+    const timelineText = dialog.querySelector('ol.timeline')?.textContent ?? '';
+    expect(timelineText).toContain('rolled back');
+    expect(timelineText).toContain('SELECT name FROM nowhere');
+    const note = profile.notes[0]!;
+    expect((dialog.textContent ?? '').split(note).length - 1).toBe(1);
   });
 
   it.each(['null', 'missing'] as const)(

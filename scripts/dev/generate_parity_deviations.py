@@ -148,6 +148,7 @@ FRAGMENTS_0_13_0 = [
     ("gc-inflated-latency", "0.13.0-gc-inflated-latency.tsv"),
     ("thread-names", "0.13.0-thread-names.tsv"),
     ("transaction-across-remote-call", "0.13.0-transaction-across-remote-call.tsv"),
+    ("insights-ui", "0.13.0-insights-ui.tsv"),
 ]
 SECTION_HEADING_0_7_0 = "## 0.7.0 against BootUI 2.4.0: deviations"
 SECTION_HEADING_0_8_0 = "## 0.8.0 against BootUI 2.5.0: deviations"

@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { expect, it } from 'vitest';
 import shared from '../../../tests/fixtures/insights/default_list.json';
+import insightsFixtures from '../../../tests/fixtures/insights/insights_ui_responses.json';
+import samplingFixtures from '../../../tests/fixtures/sampling_ui_responses.json';
 import type { RuntimeInsightObservation } from '../../src/lib/types';
 import { harness, json, until } from './support';
 
@@ -110,4 +112,126 @@ it('offers no toggle when every observation is a review candidate', async () => 
   const rows = await shown(report.observations);
   expect(rows()).toHaveLength(1);
   expect(toggle()).toBeUndefined();
+});
+
+// ported: RuntimeInsights.test.js "leads with review candidates by default and reveals unlisted observations via Show all observations"
+it('renders all nine new kinds, machine columns, truncation count, exemplar links, and unlisted reasons from recorded answers', async () => {
+  const views = import.meta.glob('../../src/views/*.svelte', { eager: true });
+  const component = (views['../../src/views/RuntimeInsights.svelte'] as { default: Parameters<typeof h.mount>[0] }).default;
+  const recorded = structuredClone(insightsFixtures.findings.report);
+  const evidenceById = new Map(
+    Object.values(insightsFixtures.findings.evidence).map((item) => [item.observation.id, item]),
+  );
+  h.route((url) => {
+    if (url === 'api/runtime-insights') return json(200, recorded);
+    const prefix = 'api/runtime-insights/insights/';
+    if (url.startsWith(prefix)) {
+      const id = decodeURIComponent(url.slice(prefix.length));
+      const detail = evidenceById.get(id);
+      if (detail) return json(200, structuredClone(detail));
+    }
+    return undefined;
+  });
+  h.mount(component);
+  await until(() => expect(h.text()).toContain('Blocking on event loops'));
+
+  // All 9 new kinds appear as EVALUATED in the Checks table; permanently inapplicable and insufficient checks show reasons.
+  const checkRows = new Map(
+    [...h.target.querySelectorAll('table')[1]!.querySelectorAll('tbody tr')].map((row) => [
+      row.querySelector('th')?.textContent?.trim(),
+      [...row.querySelectorAll('td')].map((cell) => cell.textContent?.trim() ?? ''),
+    ]),
+  );
+  for (const title of [
+    'Slow ORM flushes',
+    'ORM auto-flushes',
+    'Large ORM sessions',
+    'Connections re-acquired in a session',
+    'Read-write transactions that only read',
+    'Work after the response',
+    'Blocking on event loops',
+    'Transactions open across remote calls',
+    'Pauses during slow requests',
+  ]) {
+    expect(checkRows.get(title)?.[0]).toBe('EVALUATED');
+  }
+  expect(checkRows.get('Proxy bypass')?.[0]).toBe('NOT_APPLICABLE');
+  expect(checkRows.get('Proxy bypass')?.[3]).toContain('Spring-style proxy');
+  expect(checkRows.get('Large SQL result sets')?.[0]).toBe('INSUFFICIENT');
+
+  // Default list shows only listed review candidates (9 across the new kinds) and hides unlisted observations.
+  const listedButtons = () => [...h.target.querySelectorAll<HTMLButtonElement>('button.select')];
+  expect(listedButtons()).toHaveLength(9);
+  expect(h.text()).not.toContain('GET /api/gc-route');
+  expect(h.text()).not.toContain('POST /api/commit-refresh');
+
+  // Open event-loop-blocking SQL finding: machine columns use monospace, truncation count is shown, exemplars link to Live Activity.
+  listedButtons().find((b) => b.textContent?.includes('GET /api/loop-sql'))!.click();
+  await until(() => expect(h.text()).toContain('SELECT id FROM orders WHERE id = ?'));
+  const evidence = h.target.querySelector('section[aria-label="Observation evidence"]')!;
+  const stmtCell = [...evidence.querySelectorAll('tbody td')].find((td) =>
+    td.textContent?.includes('SELECT id FROM orders WHERE id = ?'),
+  );
+  expect(stmtCell?.classList.contains('mono')).toBe(true);
+  expect(evidence.textContent).toContain('1 more row not shown.');
+  const exemplarLink = evidence.querySelector<HTMLAnchorElement>('a[href="#/activity?request=0000000000000017"]');
+  expect(exemplarLink?.textContent).toBe('0000000000000017');
+
+  // Open connection-reacquisition finding: call site column uses monospace.
+  listedButtons().find((b) => b.textContent?.includes('POST /api/reacquire'))!.click();
+  await until(() => expect(h.text()).toContain('app/orders.py:35'));
+  const callSiteCell = [...h.target.querySelectorAll('section[aria-label="Observation evidence"] tbody td')].find((td) =>
+    td.textContent?.includes('app/orders.py:35'),
+  );
+  expect(callSiteCell?.classList.contains('mono')).toBe(true);
+
+  // Search by check title reveals unlisted gc-inflated-latency observations (OBSERVED and INSUFFICIENT) and shows unlistedReason.
+  const search = h.target.querySelector<HTMLInputElement>('#insights-q')!;
+  search.value = 'Pauses during slow requests';
+  search.dispatchEvent(new Event('input', { bubbles: true }));
+  await until(() => expect(listedButtons()).toHaveLength(2));
+  expect(h.text()).toContain('GET /api/gc-route');
+  expect(h.text()).toContain('GET /api/gc-few');
+  listedButtons().find((b) => b.textContent?.includes('GET /api/gc-route'))!.click();
+  await until(() =>
+    expect(h.target.querySelector('section[aria-label="Observation evidence"]')?.textContent).toContain(
+      'Garbage collection and heap rows are reached from the Memory panel rather than listed by default.',
+    ),
+  );
+});
+
+it('renders off and not-observed source reasons and omits the coverage warning when all checks are EVALUATED', async () => {
+  const views = import.meta.glob('../../src/views/*.svelte', { eager: true });
+  const component = (views['../../src/views/RuntimeInsights.svelte'] as { default: Parameters<typeof h.mount>[0] }).default;
+
+  const cases = [
+    [insightsFixtures.sources.restClientOff, 'Neither REST client nor AI calls are recorded and visible'],
+    [insightsFixtures.sources.restClientDroppedNotObserved, 'The journal dropped 2 events this observation reads'],
+    [insightsFixtures.sources.restClientUnarmed, 'whose listener is not armed here'],
+    [insightsFixtures.sources.gcFreeThreaded, 'not assessed on a free-threaded Python build'],
+    [insightsFixtures.sources.gcCallbackRemoved, 'gc.callbacks'],
+    [insightsFixtures.sources.sqlTracePanelOff, 'The sql-trace panel, whose evidence this reads, is disabled.'],
+    [samplingFixtures.underLoad.runtimeInsights, 'sqlalchemy.orm is not imported by this application.'],
+  ] as const;
+
+  for (const [fixture, expectedReason] of cases) {
+    h.route((url) => (url === 'api/runtime-insights' ? json(200, structuredClone(fixture)) : undefined));
+    const mounted = h.mount(component);
+    await until(() => expect(h.text()).toContain(expectedReason));
+    expect(h.text()).toContain('NOT_APPLICABLE');
+    expect(h.target.querySelector('.notice.warn')).not.toBeNull();
+    // Unmount between sub-cases inside the loop via harness remount cleanup.
+    const { unmount } = await import('svelte');
+    unmount(mounted);
+    h.target.innerHTML = '';
+  }
+
+  // When every check is EVALUATED and observations is empty, no false insufficient-coverage warning is shown.
+  const allEvaluated = structuredClone(insightsFixtures.findings.report);
+  allEvaluated.observations = [];
+  allEvaluated.checks = allEvaluated.checks.filter((check) => check.status === 'EVALUATED');
+  h.route((url) => (url === 'api/runtime-insights' ? json(200, allEvaluated) : undefined));
+  h.mount(component);
+  await until(() => expect(h.text()).toContain('No observations match the current filters.'));
+  expect(h.target.querySelector('.notice.warn')).toBeNull();
 });
