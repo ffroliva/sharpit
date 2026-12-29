@@ -477,6 +477,22 @@ def _a_metaclass(hook: str) -> Callable[[Connect], list[Any]]:
     return script
 
 
+def _a_metaclass_that_refuses_mro(*, cursor: bool) -> Callable[[Connect], list[Any]]:
+    def script(connect: Connect) -> list[Any]:
+        class Meta(type):
+            def __getattribute__(cls, name: str) -> Any:
+                if name == "__mro__":
+                    raise RuntimeError("host metaclass")
+                return super().__getattribute__(name)
+
+        base = sqlite3.Cursor if cursor else sqlite3.Connection
+        kind = Meta("Mine", (base,), {})
+        target = connect(MEMORY).cursor(kind) if cursor else connect(MEMORY, factory=kind)
+        return [target.execute("select 1").fetchall()]
+
+    return script
+
+
 NOT_TRACED: dict[str, Callable[[Connect], list[Any]]] = {
     "function": _a_function,
     "cursor function": _a_cursor_function,
@@ -484,6 +500,8 @@ NOT_TRACED: dict[str, Callable[[Connect], list[Any]]] = {
     "required keyword": _a_required_keyword,
     "metaclass __new__": _a_metaclass("__new__"),
     "metaclass __init__": _a_metaclass("__init__"),
+    "metaclass __mro__ error": _a_metaclass_that_refuses_mro(cursor=False),
+    "cursor metaclass __mro__ error": _a_metaclass_that_refuses_mro(cursor=True),
 }
 
 
