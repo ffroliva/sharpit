@@ -20,7 +20,7 @@ with contextlib.suppress(ImportError):  # the no-sqlalchemy CI job
     importlib.import_module("sqlalchemy.orm")
 
 # the cached scan of the sqlite source
-SCAN_CACHE = ("_preexisting", "_count_failed", "_early", "_left_out", "_used_again", "_scanned_at")
+SCAN_CACHE = ("_preexisting", "_count_failed", "_early", "_left_out", "_used_again", "_out_of_sight", "_scanned_at")
 
 
 class WithoutEarlier:

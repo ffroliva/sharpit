@@ -103,6 +103,30 @@ from fastapi.testclient import TestClient
 def client(app):
     return TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000))
 """
+# A plugin module that installs applications before the session. Two without request values use one scan for the sqlite3
+# connections that exist, and one that it left out as closed is opened again: only a new scan counts it.
+EARLY = """
+import sqlite3
+from pathlib import Path
+
+from clinic import build, drive
+from sharpit.engine.sources import sqlite
+
+
+def counted():
+    return sqlite.preexisting_connections(), sqlite.is_scan_used_again()
+
+
+held = sqlite3.dbapi2.connect(":memory:")
+held.close()
+off = build(Path(), enabled="OFF")
+drive(build(Path(), agent_security_sinks_request_values=False))
+beside = build(Path(), agent_security_sinks_request_values=False)
+held.__init__(":memory:")
+used_again = counted()
+judged = build(Path())
+scanned = counted()
+"""
 # keeps what each worker sends, which no report shows
 CONFTEST = """
 import json
@@ -385,24 +409,34 @@ def test_not_assessed_fails_a_session_whose_tests_passed_by_the_ini(pytester: py
     assert "sharpit.install(app)" in run.terminal
 
 
-def test_an_application_a_plugin_installed_before_the_session_is_seen(pytester: pytest.Pytester) -> None:
+def test_applications_a_plugin_installed_before_the_session_are_judged(pytester: pytest.Pytester) -> None:
+    """One with sharpit off is seen, and one with request values has the memory scanned for itself: a scan that another
+    application used again misses a connection. So does one that is installed in the session."""
     pytester.syspathinsert()
-    pytester.makepyfile(early="from pathlib import Path\nfrom clinic import build\noff = build(Path(), enabled='OFF')")
+    pytester.makepyfile(early=EARLY)
     tests = """
 import early
 
 def test_off():
     drive(early.off, f"/injected/{VALUE}")
 
+def test_the_scan_an_application_used_again_missed_a_connection():
+    assert early.used_again == (0, True)
+
+def test_judged():
+    assert early.scanned == (1, False)
+
 def test_bound(tmp_path):
     drive(build(tmp_path), f"/bound/{VALUE}")
+    assert early.counted() == (1, False)
 """
-    run = session(pytester, tests, "-p", "early")
+    run = session(pytester, tests, "-p", "early", own_process=True)
 
-    assert "2 passed" in run.terminal
+    assert "4 passed" in run.terminal
     assert run.code == 1
     assert_not_assessed(run, "UNAVAILABLE")
     assert "SHARPIT_ENABLED=ON" in run.terminal
+    assert "connections that are not recorded: sqlite3" in "\n".join(run.gate["details"])
 
 
 @pytest.mark.skipif(find_spec("aiohttp") is None, reason="needs aiohttp, which no extra of sharpit installs")

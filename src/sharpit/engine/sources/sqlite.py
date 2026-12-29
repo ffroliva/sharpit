@@ -79,6 +79,7 @@ _scanned_at: float | None = None  # monotonic time of the last heap and module s
 _scanned_references: tuple[int, ...] = ()  # what ``_references`` answered then
 _left_out = False  # whether that scan found a connection it did not count: no exact holder uses it again then
 _used_again = False  # whether the count in force is of such a scan, made for an earlier attach
+_out_of_sight = False  # whether a gc.freeze() hid from that scan what was opened before it
 _passed_through = False
 # shortcut: one derived class per caller factory class, unbounded; factories are few per process
 _derived: dict[tuple[type, type], type] = {}
@@ -271,11 +272,17 @@ def _is_closed(connection: Any) -> bool:
 
 def _count_preexisting() -> int:
     """Open connections that already exist, minus those owned by coverage, pytest, aiosqlite or SQLAlchemy."""
-    global _left_out  # noqa: PLW0603
+    global _left_out, _out_of_sight  # noqa: PLW0603
     connection, traced = sqlite3.Connection, _TracedConnectionMixin
     # A connection refers to its class: this walk in C finds what a loop over gc.get_objects() finds, in a third of the
     # time. Never isinstance: the __class__ of a proxy would run its own code
-    found = [obj for obj in gc.get_referrers(*_untraced_classes()) if issubclass(type(obj), connection)]
+    referrers = gc.get_referrers(*_untraced_classes())
+    found = [obj for obj in referrers if issubclass(type(obj), connection)]
+    # No walk sees what existed at a gc.freeze(). This tuple is as old as the class, so it is missing whenever a
+    # connection can be; gc.get_freeze_count() is not 0 in every process of Python 3.12
+    ancestors = connection.__mro__
+    if not [obj for obj in referrers if obj is ancestors]:
+        _out_of_sight = True
     untraced = [obj for obj in found if not issubclass(type(obj), traced)]  # one may hold such a class, as an attribute
     conns = [obj for obj in untraced if not _is_closed(obj)]
     # gc.get_referrers() with no arguments would still walk the whole heap
@@ -353,7 +360,7 @@ def attach(holder: str = "api", *, exact: bool = True) -> bool:
     walk the whole memory each time.
     """
     global _real, _patched, _preexisting, _count_failed, _early
-    global _scanned_at, _scanned_references, _left_out, _used_again
+    global _scanned_at, _scanned_references, _left_out, _used_again, _out_of_sight
     if not AVAILABLE:
         return False
     with _lock:
@@ -374,7 +381,7 @@ def attach(holder: str = "api", *, exact: bool = True) -> bool:
             _used_again = _left_out
             return True
         _preexisting, _count_failed, _early = 0, True, []  # not known until the scan ends
-        _scanned_at, _left_out, _used_again = None, False, False
+        _scanned_at, _left_out, _used_again, _out_of_sight = None, False, False, False
     scanned = _scan()  # the heap walk runs outside the lock
     with _lock:
         if _patched is patched:  # else this holder already left, and another attach may be scanning
@@ -422,6 +429,11 @@ def is_replaced() -> bool:
 def is_scan_used_again() -> bool:
     """The count is of an earlier scan that left a connection out: one that is open now may be missing in it."""
     return _used_again
+
+
+def is_scan_blind() -> bool:
+    """A ``gc.freeze()`` hid the connections opened before it from the scan: the count may miss any of them."""
+    return _out_of_sight
 
 
 def preexisting_connections() -> int:

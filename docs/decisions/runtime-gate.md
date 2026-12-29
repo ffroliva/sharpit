@@ -47,7 +47,8 @@ directly and with up to 500 rows, just before the application's lifespan detache
 lifespan is read when the session ends. Each installation is registered, whatever is switched on in it, so an
 application that was installed before the plugin attached, as by a module that `-p` names, is judged too. The register
 keeps no application in memory. One whose capture had already ended blocks the pass unless it starts again in the
-session. What the ledger counts after a reading is added at the end. The readings of one application are cumulative and
+session. One that another thread installs while the gate starts blocks the pass too: the register is compared with the
+applications of the gate at the end. Only one in which sharpit is off and that is gone from memory by then is not seen. What the ledger counts after a reading is added at the end. The readings of one application are cumulative and
 never added to each other; the higher count stands, so a violation outlives a clear of the recording. The counts of all
 applications and all xdist workers are added first and judged once. One violation is enough, and one application that
 cannot be assessed blocks the pass. A worker that sent nothing is an `ERROR`.
@@ -112,7 +113,14 @@ A signal is added where a sink could be passed by without one:
   to the connection classes and to `connect` stays the same. That number does not tell of a closed connection that is
   opened again, nor of one that comes while one of SQLAlchemy, coverage, pytest or aiosqlite goes. With request-value
   matching on, a capture therefore never takes over a count whose walk left such a connection out: it makes a new one.
+  Beside a capture that is attached it shares the count made for that one, because `sqlite3.connect` has been replaced
+  since. The pytest plugin attaches when the session begins, so the applications of a session share one count.
+  A closed connection that is opened again after that falls under the limit `sqlite3-connections`.
   A connection that comes while another reference to its class goes, such as a name bound to the class, is not noticed.
+- No walk of the memory sees what existed when `gc.freeze()` was called. A count made after that, with `sqlite3`
+  imported before it, is a `sqlite3` gap. The sign is the tuple of the ancestors of `sqlite3.Connection`, which is as
+  old as the class and is hidden with the connections. `gc.get_freeze_count()` is no sign: it is 377 in each new process
+  of Python 3.12. A freeze hides nothing from a count made before it.
 - With request-value matching off the gate cannot pass, and a capture takes over that count too. Otherwise a suite that
   installs an application for each test would walk the memory each time. When a capture with request-value matching
   joins such a one, a new count is made; a count taken over in this way is a `sqlite3` gap for as long as it is in force.
@@ -143,6 +151,7 @@ An ordinary application passes when its session does all of this:
 
 - It imports its database, HTTP and template libraries and creates its engine before the first request.
 - It runs its SQL through SQLAlchemy or `sqlite3`, and takes no raw connection.
+- It calls `gc.freeze()`, if at all, after sharpit is installed.
 - It keeps the sensors `processes`, `files` and `security-sinks`, request-value matching and SQL Trace on, and request
   sampling off, for the whole session.
 - It sends at least one path or query value of 4 to 256 characters to a route that runs a statement.
