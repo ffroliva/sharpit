@@ -28,7 +28,7 @@ from sharpit.engine.capture.frames import (
 from sharpit.engine.sensors.gaps import Gaps
 from sharpit.engine.sensors.rows import HandOver
 from sharpit.engine.sensors.sinks.libraries import CRYPTO, CRYPTODOME, CRYPTOGRAPHY, DIGESTS, XML_PARSERS
-from sharpit.engine.sensors.sinks.watch import Watch, WatchHub, find, hub, module_name
+from sharpit.engine.sensors.sinks.watch import Watch, WatchHub, hub, module_name, moved
 
 if TYPE_CHECKING:
     from sharpit.engine.sensors.sinks.drivers import DriverGroup
@@ -208,8 +208,8 @@ class CheckGroup:
     def _replaced(self) -> tuple[str, ...]:
         """The watches whose name now leads to another function than one watched before that is still alive."""
         alive = [(position, code) for (position, _), ref in self._watched.items() if (code := ref()) is not None]
-        moved = {position for position, code in alive if find(self.watches[position]) is not code}
-        return tuple(self.watches[position].name for position in sorted(moved))
+        elsewhere = {position for position, code in alive if moved(self.watches[position], code)}
+        return tuple(self.watches[position].name for position in sorted(elsewhere))
 
     def settled(
         self, reason: str | None, waiting: tuple[str, ...], codes: tuple[tuple[int, CodeType], ...] = ()

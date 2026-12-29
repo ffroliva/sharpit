@@ -520,19 +520,90 @@ def test_a_function_renamed_in_one_client_leaves_the_other_watched(host: Host, m
     assert host.targets() == ["http://up.test/{q}"]
 
 
-def test_a_refused_coroutine_leaves_the_sync_client_watched(host: Host) -> None:
+@pytest.fixture
+def beside(host: Host) -> Iterator[Host]:
+    """The host beside a tool that listens to handled exceptions, as the swallowed-exception gate of the plugin."""
     monitoring = sys.monitoring
     monitoring.use_tool_id(monitoring.DEBUGGER_ID, "debugger")
     try:
         monitoring.set_events(monitoring.DEBUGGER_ID, monitoring.events.EXCEPTION_HANDLED)
-        host.run(_get, "http://up.test/alice")
-        reasons = [str(host.status(label).reason) for label in (SYNC, ASYNC)]
+        yield host
     finally:
         monitoring.set_events(monitoring.DEBUGGER_ID, 0)
         monitoring.free_tool_id(monitoring.DEBUGGER_ID)
-    assert reasons[0] == "None"
-    assert "is a coroutine or a generator" in reasons[1]
-    assert host.targets() == ["http://up.test/{q}"]
+
+
+def test_a_coroutine_without_its_stand_in_is_a_gap_and_leaves_the_sync_client_watched(
+    beside: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "httpx", _stand_in("httpx", HTTPX, Request=httpx.Request, URL=httpx.URL))
+    beside.run(sys.modules["httpx"].Client().send, httpx.Request("GET", "http://up.test/alice"))
+    assert beside.status(SYNC).reason is None
+    assert "is a coroutine or a generator" in str(beside.status(ASYNC).reason)
+    assert beside.targets() == ["http://up.test/{q}"]
+    assert beside.lane.gaps["sinksOff"] == 1
+
+
+@pytest.mark.parametrize("call", GIVEN)
+def test_each_client_is_watched_beside_a_tool_that_handles_exceptions(beside: Host, call: str) -> None:
+    beside.run(GIVEN[call], "http://up.test/alice")
+    assert (beside.status(SYNC).reason, beside.status(ASYNC).reason) == (None, None)
+    assert beside.targets() == ["http://up.test/{q}"]
+    assert dict(beside.lane.gaps) == {}
+    assert beside.lane.holder_status()["checks"] == 1  # once, also for the client that is not async
+
+
+@pytest.mark.parametrize("change", CHANGED)
+@pytest.mark.parametrize("call", ["async get", "async stream"])
+def test_the_text_of_a_call_is_compared_beside_such_a_tool_too(beside: Host, call: str, change: str) -> None:
+    value, url, target = CHANGED[change]
+    beside.run(GIVEN[call], url, query=_query(value))
+    assert beside.targets() == [target]
+
+
+def _get_redirected(url: str) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        there = request.url.path == "/there/alice"
+        return httpx.Response(200) if there else httpx.Response(302, headers={"location": "/there/alice"})
+
+    async def get() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer), follow_redirects=True) as client:
+            assert (await client.get(url)).url.path == "/there/alice"
+
+    asyncio.run(get())
+
+
+def test_a_url_a_redirect_leads_to_is_seen_by_neither(beside: Host) -> None:
+    beside.run(_get_redirected, "http://up.test/from/alice")
+    assert beside.targets() == ["http://up.test/from/{q}"]
+
+
+def test_a_subclass_that_replaces_the_stand_in_is_a_gap(beside: Host) -> None:
+    class Inherits(httpx.AsyncClient): ...
+
+    beside.run(_get_async, "http://up.test/alice")
+    before = beside.lane.not_recorded()
+
+    class Own(Inherits):
+        def _build_request_auth(self, request: Any, auth: Any = None) -> Any: ...
+
+    assert before == []
+    assert beside.lane.not_recorded() == ["sinksOff"]
+    assert Own.__name__ == "Own"  # alive until here
+
+
+def test_a_send_replaced_while_its_stand_in_is_watched_is_a_gap(beside: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    beside.run(_get_async, "http://up.test/alice")
+    before = beside.lane.not_recorded()
+
+    async def send(*_args: Any, **_options: Any) -> httpx.Response:
+        return httpx.Response(200)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(httpx.AsyncClient, "send", send)
+        during = beside.lane.not_recorded()
+    assert before == []
+    assert during == ["sinksOff"]
 
 
 def test_httpx2_is_watched_from_the_request_after_its_import(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:

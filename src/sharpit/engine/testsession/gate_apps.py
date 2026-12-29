@@ -51,9 +51,9 @@ NOTES: Mapping[str, str] = {
     "captureStopped": "Another pytest run in this process took over the capture: start it in a process of its own.",
     "workerMissing": "A worker ended without sending what it recorded: find out why it stopped and run the session"
     " again.",
-    "sinksOff": "A known cause of sinksOff is httpx, which Starlette's TestClient imports: httpx.AsyncClient.send is a"
-    " coroutine, and none is watched beside a tool that listens to handled exceptions, as the"
-    " sharpit.swallowed-exception gate of this plugin. Such a session cannot pass.",
+    "sinksOff": "A known cause of sinksOff is aiohttp: its BaseConnector.connect is a coroutine, and none is watched"
+    " beside a tool that listens to handled exceptions, as the sharpit.swallowed-exception gate of this plugin. A"
+    " session that imports aiohttp cannot pass.",
 }
 # A process sends positions in these lists and no name: a declared secret that holds one is masked in all that is sent
 _GAPS: tuple[Reason, ...] = get_args(Reason.__value__)

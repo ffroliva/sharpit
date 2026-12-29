@@ -29,7 +29,7 @@ import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
 from types import CodeType, FrameType, FunctionType, ModuleType
-from typing import Any, Protocol, cast
+from typing import Any, NamedTuple, Protocol, cast
 
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST, RequestInfo
 from sharpit.engine.sensors.allocator import MonitoringTool, MonitoringToolAllocator, allocator
@@ -45,6 +45,7 @@ _RAISE = opcode.opmap["RAISE_VARARGS"]
 _OWN = __file__.removesuffix(os.path.join("engine", "sensors", "sinks", os.path.basename(__file__)))  # sharpit/
 _PYTHON = (os.path.dirname(os.__file__) + os.sep, "<frozen ")
 _type_name = type.__dict__["__name__"].__get__  # a metaclass may define a ``__name__`` of its own
+_mro = type.__dict__["__mro__"].__get__
 # past a ``get`` of the globals' own class
 _global = cast("Callable[[dict[str, Any], str], object]", dict.get)  # pyright: ignore[reportUnknownMemberType]
 # the type of a module that ``LazyLoader`` prepared, until its body has run; any look at an attribute runs it
@@ -77,6 +78,17 @@ class Argument:
             raise ValueError("a watch reads exact built-in types only: str, bytes, int, bool, float")
 
 
+class StandIn(NamedTuple):
+    """The plain method a watched coroutine calls with the same arguments before it can wait: watched in its place while
+    the coroutine cannot be (``_can_stall``).
+
+    The class inherits the method, so instances of the ``other`` class call it too: another watch sees those calls.
+    """
+
+    qualname: str
+    other: str
+
+
 @dataclass(frozen=True, slots=True)
 class Watch:
     """One function to watch, and the arguments its reader needs: none, one or several.
@@ -85,6 +97,7 @@ class Watch:
     the watch, not to an application: the hub holds the watcher weakly, never the watch. With ``own_calls`` off, a call
     made by the watched function's own top-level package is left out; with ``requests_only``, one made outside a request
     is, before its frame is taken. ``kind`` is what the watcher records it as, when that differs from its other watches.
+    ``stand_in`` is for a coroutine only.
     """
 
     module: str
@@ -94,6 +107,7 @@ class Watch:
     own_calls: bool = True
     kind: str | None = None
     requests_only: bool = False
+    stand_in: StandIn | None = None
 
     @property
     def name(self) -> str:
@@ -116,7 +130,8 @@ class Watcher(Protocol):
         self, reason: str | None, waiting: tuple[str, ...], codes: tuple[tuple[int, CodeType], ...] = ()
     ) -> None:
         """``reason``: why nothing of it is watched, or None; ``waiting``: its modules not imported yet; ``codes``: what
-        is watched now, each with the position of its watch, to be kept weakly if at all."""
+        is watched now, and the coroutine a stand-in is watched for, each with the position of its watch, to be kept
+        weakly if at all."""
         ...
 
     def seen(
@@ -159,23 +174,65 @@ def _keywords(code: CodeType) -> str | None:
     return code.co_varnames[len(_parameters(code)) + bool(code.co_flags & inspect.CO_VARARGS)]
 
 
-def find(watch: Watch) -> CodeType | str | None:
-    """The watched function's code object; why it cannot be watched; or None while its module has not run."""
+def find(watch: Watch, qualname: str | None = None) -> CodeType | str | None:
+    """The watched function's code object; why it cannot be watched; or None while its module has not run.
+
+    ``qualname`` names another function of the module, to be read for the same arguments."""
+    qualname = qualname or watch.qualname
+    name = f"{watch.module}.{qualname}"
     module = cast("object", sys.modules.get(watch.module))
     if module is None or type(module) is _LAZY or not issubclass(type(module), ModuleType):
         return None
-    function = _function(module, watch.qualname)
+    function = _function(module, qualname)
     if type(function) is not FunctionType:
         if getattr(inspect.getattr_static(module, "__spec__", None), "_initializing", False):
             return None  # another thread is still importing it: the function may be defined a moment later
         if function is None:
-            return f"{watch.name} was not found"
-        return f"{watch.name} is not a Python function, so its calls cannot be watched"
+            return f"{name} was not found"
+        return f"{name} is not a Python function, so its calls cannot be watched"
     code = function.__code__
     for argument in watch.arguments:
         if argument.name not in _parameters(code) and not (argument.optional and _keywords(code)):
-            return f"{watch.name} has no parameter named {argument.name}"
+            return f"{name} has no parameter named {argument.name}"
     return code
+
+
+def _overridden(module: str, qualname: str) -> bool:
+    """Whether a class below the one ``qualname`` names has another method in this place; runs no code of a class."""
+    owner, _, method = qualname.rpartition(".")
+    top = _function(sys.modules.get(module), owner)
+    kinds = [top] if isinstance(top, type) else []
+    inherited = inspect.getattr_static(top, method, None)
+    for kind in kinds:  # the list grows by the classes below each one
+        below = type.__subclasses__(kind)
+        if any(inspect.getattr_static(one, method, None) is not inherited for one in below):
+            return True
+        kinds += below
+    return False
+
+
+def _find_stand_in(watch: Watch) -> CodeType | None:
+    """The code of the stand-in, or None without one that sees every call: it is missing or a coroutine too, or a
+    subclass has a method of its own in its place."""
+    if watch.stand_in is None:
+        return None
+    found = find(watch, watch.stand_in.qualname)
+    if not isinstance(found, CodeType) or found.co_flags & _RESUMABLE:
+        return None
+    return None if _overridden(watch.module, watch.stand_in.qualname) else found
+
+
+def moved(watch: Watch, code: CodeType) -> bool:
+    """Whether the calls of ``watch`` no longer lead to ``code``, which was watched for it."""
+    return find(watch) is not code and _find_stand_in(watch) is not code
+
+
+def _is_a(value: object, kind: type | None) -> bool:
+    """``isinstance`` that runs no code of the value's class or metaclass."""
+    for base in _mro(type(value)):  # noqa: SIM110 - no generator
+        if base is kind:
+            return True
+    return False
 
 
 def library_type(module: str, name: str) -> type | None:
@@ -354,6 +411,8 @@ class WatchHub:
     ) -> None:
         """Add the watcher to what is wanted of each of its functions."""
         for position, code in codes:
+            if self._can_stall(code):  # its stand-in follows; the watcher is told of both, to notice a replaced one
+                continue
             if (entry := wanted.get(_identity(code))) is None:
                 named = frozenset(_parameters(code))
                 entry = code, _Watched(weakref.ref(code, self._gone), named, _keywords(code), [])
@@ -369,10 +428,12 @@ class WatchHub:
                 waiting.append(watch.module)
             elif isinstance(found, str):
                 return [], found, ()
-            elif self._can_stall(found):
-                return [], f"{watch.name} is a coroutine or a generator, and {_STALL}", ()
-            else:
+            elif not self._can_stall(found):
                 codes.append((position, found))
+            elif (instead := _find_stand_in(watch)) is not None:
+                codes += (position, found), (position, instead)
+            else:
+                return [], f"{watch.name} is a coroutine or a generator, and {_STALL}", ()
         return codes, None, tuple(dict.fromkeys(waiting))
 
     def _can_stall(self, code: CodeType) -> bool:
@@ -478,6 +539,10 @@ class WatchHub:
         try:
             if watch.arguments:
                 local = frame.f_locals
+            if watch.stand_in is not None and _is_a(
+                local.get("self"), library_type(watch.module, watch.stand_in.other)
+            ):
+                return
             values: list[object] = []
             for argument in watch.arguments:
                 if argument.name in watched.parameters:

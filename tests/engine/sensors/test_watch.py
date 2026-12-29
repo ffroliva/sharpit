@@ -15,6 +15,7 @@ import threading
 import weakref
 from collections import Counter
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from types import FrameType, ModuleType
 from typing import Any
 
@@ -24,7 +25,7 @@ from tests.engine.sensors.own_code import as_own
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo, internal
 from sharpit.engine.sensors.allocator import TOOL_IDS, MonitoringToolAllocator
 from sharpit.engine.sensors.audit import AuditHub
-from sharpit.engine.sensors.sinks.watch import IDS_TAKEN, Argument, Watch, WatchHub, find
+from sharpit.engine.sensors.sinks.watch import IDS_TAKEN, Argument, StandIn, Watch, WatchHub, find
 
 LIBRARY = "sharpit_test_library"
 SOURCE = """
@@ -68,6 +69,21 @@ class Cipher:
     @classmethod
     def klass(cls, name):
         return name
+
+class Base:
+    def check(self, name):
+        return name
+
+    async def wait(self, name):
+        return name
+
+class Plain(Base):
+    def run(self, name):
+        return self.check(name)
+
+class Async(Base):
+    async def run(self, name):
+        return self.check(name)
 """
 
 
@@ -896,6 +912,65 @@ def test_a_resumable_function_is_refused_only_while_another_tool_handles_excepti
     assert recorder.values == ["watched"]
     assert recorder.reason == refused
     assert plain.values == ["plain"]
+
+
+STAND_IN = StandIn("Async.check", "Plain")
+
+
+def _stood_in(stand_in: StandIn = STAND_IN) -> Watch:
+    return replace(watch("Async.run"), stand_in=stand_in)
+
+
+def _drive(made: Any) -> None:
+    with contextlib.suppress(StopIteration):
+        made.send(None)
+
+
+def test_a_refused_coroutine_is_seen_through_its_stand_in(
+    hub: WatchHub, library: ModuleType, exception_tool: Callable[[bool], None]
+) -> None:
+    recorder = Recorder(_stood_in())
+    exception_tool(True)
+    hub.enable(recorder)
+    reasons = [recorder.reason]
+    _drive(library.Async().run("beside"))
+    library.Plain().run("of the other class")
+    exception_tool(False)
+    hub.refresh()
+    reasons.append(recorder.reason)
+    _drive(library.Async().run("alone"))
+    library.Async().check("not a call of the coroutine")
+    assert reasons == [None, None]
+    assert recorder.values == ["beside", "alone"]
+
+
+def test_a_coroutine_that_can_be_watched_is_watched_itself(hub: WatchHub, library: ModuleType) -> None:
+    recorder = Recorder(_stood_in())
+    hub.enable(recorder)
+    library.Async().run("made and never run").close()
+    library.Async().check("stand-in")
+    _drive(library.Async().run("run"))
+    assert recorder.values == ["run"]
+
+
+@pytest.mark.parametrize(
+    "stand_in",
+    [StandIn("Async.absent", "Plain"), StandIn("Async.wait", "Plain"), STAND_IN],
+    ids=["missing", "a coroutine too", "overridden"],
+)
+def test_a_coroutine_without_a_usable_stand_in_stays_refused(
+    hub: WatchHub, library: ModuleType, exception_tool: Callable[[bool], None], stand_in: StandIn
+) -> None:
+    class Own(library.Async):
+        def check(self, name: str) -> str:  # its calls would not reach the function that is watched
+            return name
+
+    exception_tool(True)
+    recorder = Recorder(_stood_in(stand_in))
+    hub.enable(recorder)
+    assert recorder.reason is not None
+    assert "Async.run is a coroutine or a generator" in recorder.reason
+    assert Own.__name__ == "Own"  # alive until here
 
 
 @pytest.mark.parametrize("beside", [False, True], ids=["watched", "refused"])

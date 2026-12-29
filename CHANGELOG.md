@@ -12,7 +12,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
   template unchanged. It also fails when the session cannot tell, which `--sharpit-allow-unknown` does not cover. The
   applications and xdist workers of the session are judged together. The terminal, the JSON report, the JUnit file and
   the SARIF log name the call sites, or what was watched and every limit, and never a value of a request. A session that
-  imports httpx, as Starlette's `TestClient` does, finds violations but cannot pass yet.
+  imports aiohttp finds violations but cannot pass.
+- Beside a tool that listens to handled exceptions, as the plugin's swallowed-exception gate, the `security-sinks`
+  sensor compares the URLs of `AsyncClient` of httpx and httpx2 through a plain function that `send` calls. It did not
+  compare them there.
 - Runtime Insights displays `unlistedReason` when an unlisted observation is opened, formats machine and call-site
   evidence columns in monospace, states the omitted row count when an evidence table is truncated, links exemplar
   request ids to `#/activity?request=<id>`, matches check titles and limitations in search, and recognizes `EVALUATED`
