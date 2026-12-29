@@ -439,6 +439,7 @@ class SqlTraceRecorder:
         self._aggregates = OrderedDict()
         self._slowest = (-1, None)
         self._sqlite_seen = False
+        self._statement_output.cache_clear()
 
     def clear(self) -> None:
         with self._lock:
