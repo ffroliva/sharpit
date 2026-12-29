@@ -50,9 +50,9 @@ NOTES: Mapping[str, str] = {
     "captureStopped": "Another pytest run in this process took over the capture: start it in a process of its own.",
     "workerMissing": "A worker ended without sending what it recorded: find out why it stopped and run the session"
     " again.",
-    "sinksOff": "A function that is a coroutine, as httpx.AsyncClient.send, is not watched beside a tool that listens"
-    " to handled exceptions. The sharpit.swallowed-exception gate of this plugin is such a tool, so a session that"
-    " imports httpx, as Starlette's TestClient does, cannot pass.",
+    "sinksOff": "A known cause of sinksOff is httpx, which Starlette's TestClient imports: httpx.AsyncClient.send is a"
+    " coroutine, and none is watched beside a tool that listens to handled exceptions, as the"
+    " sharpit.swallowed-exception gate of this plugin. Such a session cannot pass.",
 }
 
 

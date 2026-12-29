@@ -81,7 +81,7 @@ _KEYS = (
     "notFound overflow topUnattributed unattributedExceptions untracedDrivers engineDrivers preexisting aliases "
     "advisorRuns exceptionsSourceOk sqliteSeen httpUnassociated deselected selection uncollected interrupted snapshot "
     "sharpit_apps sharpit_partial coverageComplete limitations autodetect detectedFrom detectedBy unbounded-read "
-    "swallowed-exceptions pytest-plugin"
+    "swallowed-exceptions pytest-plugin runtimeGate evidence callSites gaps counts notes"
 )
 
 

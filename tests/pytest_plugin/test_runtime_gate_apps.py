@@ -17,7 +17,6 @@ from fastapi.testclient import TestClient
 from fastapi import FastAPI
 from sharpit import install
 from sharpit.engine.capture.activity import clear_recording
-from sharpit.engine.sensors import audit
 from sharpit.engine.sources import dispatch
 from sharpit.engine.testsession.gate_apps import NOTES, judge_session
 from sharpit.engine.testsession.runtime_gate import SINK_KIND, GateResult
@@ -84,9 +83,7 @@ class Session:
 
 
 @pytest.fixture
-def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Session]:
-    monkeypatch.setattr(audit.hub, "_add_hook", lambda hook: None)
-    monkeypatch.setattr(audit.hub, "_installed", False)
+def session(tmp_path: Path, recorded_audit_hook: list[Any]) -> Iterator[Session]:
     dispatch.clear_contexts()
     session = Session(tmp_path)
     yield session
@@ -95,7 +92,6 @@ def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Session
         handle.uninstall_capture()
     for engine in session.engines:
         engine.dispose()
-    audit.hub.release()
 
 
 @pytest.fixture

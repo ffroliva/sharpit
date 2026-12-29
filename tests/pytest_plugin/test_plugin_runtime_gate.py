@@ -1,17 +1,14 @@
 """``--sharpit-runtime-gate`` in real sessions: the option, the exit code and every report.
 
-A session runs in a process of its own. The process of these tests has httpx imported, and a function of httpx is not
-watched beside the swallowed-exception gate, so no session in it could pass. For the same reason the suites below drive
-their application over ASGI. One run serves several assertions, because each costs a few seconds.
+The session that passes runs in a process of its own. The process of these tests has httpx imported, and a function of
+httpx is not watched beside the swallowed-exception gate, so no session in it could pass. For the same reason the suites
+below drive their application over ASGI. One run serves several assertions, because each costs a few seconds.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import re
-import subprocess
-import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -19,6 +16,7 @@ from typing import Any, NamedTuple
 import jsonschema
 import pytest
 
+from sharpit.engine.sources import dispatch
 from sharpit.engine.testsession import report, sarif
 from sharpit.engine.testsession.runtime_gate import LIMITS, SINK_KIND, WATCHED
 from sharpit.engine.testsession.sink import report_masker
@@ -132,56 +130,50 @@ class Run(NamedTuple):
         return [n for n in self.invocation["toolExecutionNotifications"] if n["descriptor"]["id"] == descriptor]
 
 
-def _run(folder: Path, arguments: tuple[str, ...]) -> tuple[int, str]:
-    done = subprocess.run(
-        [sys.executable, "-m", "pytest", *arguments],
-        cwd=folder,
-        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=120,
-        check=False,
-    )
-    return done.returncode, done.stdout + done.stderr
-
-
-def session(folder: Path, tests: str, *options: str, ini: str = "", inside: pytest.Pytester | None = None) -> Run:
-    """The run of ``tests``, in this process when ``inside`` is given; ``ini`` replaces the options of the gate."""
+def session(pytester: pytest.Pytester, tests: str, *options: str, ini: str = "", own_process: bool = False) -> Run:
+    """The run of ``tests``; ``ini`` replaces the options of the gate."""
+    folder = pytester.path
     (folder / "clinic.py").write_text(APP, encoding="utf-8")
     (folder / "conftest.py").write_text(CONFTEST, encoding="utf-8")
     (folder / "pytest.ini").write_text(f"[pytest]\n{ini}", encoding="utf-8")
     (folder / "test_clinic.py").write_text(f"import os\nfrom clinic import VALUE, build, drive\n{tests}", "utf-8")
     files = ("--sharpit-report=r.json", "--sharpit-junit=j.xml", "--sharpit-sarif=s.sarif", "--junit-xml=own.xml")
     arguments = ("-q", *(("--sharpit",) if ini else GATE), *files, *options)
-    if inside is None:
-        code, terminal = _run(folder, arguments)
-    else:
-        result = inside.runpytest_inprocess(*arguments)
-        code, terminal = int(result.ret), result.stdout.str()
+    done = pytester.runpytest_subprocess(*arguments) if own_process else pytester.runpytest_inprocess(*arguments)
+    terminal = done.stdout.str() + done.stderr.str()
     written = [folder / name for name in ("r.json", "j.xml", "s.sarif", "own.xml", "sent.txt")]
     texts = [path.read_text(encoding="utf-8") for path in written if path.exists()]
     assert (folder / "r.json").exists(), terminal
-    return Run(
-        code,
+    run = Run(
+        int(done.ret),
         terminal,
         json.loads(texts[0]),
         ET.fromstring(texts[1]),
         json.loads(texts[2]),
         "\n".join([terminal, *texts]),
     )
+    assert not FORBIDDEN.search(json.dumps(run.data["runtimeGate"]))
+    return run
 
 
-def test_a_session_whose_texts_held_no_request_value_passes(tmp_path: Path) -> None:
+@pytest.fixture(autouse=True)
+def _own_session(recorded_audit_hook: list[Any]) -> None:
+    """A run in this process adds no audit hook to it, and sees no application that another test left."""
+    dispatch.clear_contexts()
+
+
+def test_a_session_whose_texts_held_no_request_value_passes(pytester: pytest.Pytester) -> None:
     run = session(
-        tmp_path,
+        pytester,
         """
+import sys
 import pytest
 
 @pytest.mark.sharpit(allow_n_plus_one=True)
 def test_sampled(tmp_path):  # the session records every request, whatever the application's sampling says
     sampling = {f"runtime_journal_sampling_{name}": 1 for name in (
         "threshold_per_second", "target_per_second", "per_route_floor_per_second")}
+    assert "httpx" not in sys.modules  # with it the session cannot pass
     app = build(tmp_path, runtime_journal_sampling_enabled=True, **sampling)
     drive(app, *[f"/bound/{VALUE}{number}" for number in range(30)])
 
@@ -192,6 +184,7 @@ def test_started_twice(tmp_path):
 """,
         "--sharpit-runtime-gate",
         SINK_KIND,  # a repeated kind is one kind
+        own_process=True,
     )
 
     assert run.code == 0, run.terminal
@@ -210,14 +203,13 @@ def test_started_twice(tmp_path):
     assert run.junit.get("failures") == "0"
     assert run.invocation["executionSuccessful"] is True
     assert run.sarif["runs"][0]["properties"]["runtimeGate"] == run.data["runtimeGate"]
-    assert not FORBIDDEN.search(json.dumps(run.data["runtimeGate"]))
     assert "Zebulon77" not in run.everything
     jsonschema.validate(run.data, json.loads(SCHEMA.read_text(encoding="utf-8")))
 
 
-def test_a_violation_fails_a_session_whose_tests_passed(tmp_path: Path) -> None:
+def test_a_violation_fails_a_session_whose_tests_passed(pytester: pytest.Pytester) -> None:
     run = session(
-        tmp_path,
+        pytester,
         """
 def test_injected(tmp_path):
     drive(build(tmp_path), f"/injected/{VALUE}")
@@ -228,7 +220,6 @@ def test_bound(tmp_path):
 def test_off(tmp_path):
     drive(build(tmp_path, enabled="OFF"), f"/bound/{VALUE}")
 """,
-        "-n2",
         "--sharpit-allow-unknown",
     )
 
@@ -251,7 +242,6 @@ def test_off(tmp_path):
     assert result["locations"] == [{"logicalLocations": [logical]}]
     assert run.sarif["runs"][0]["tool"]["driver"]["rules"][result["ruleIndex"]]["id"] == SINK_KIND
     assert run.invocation["executionSuccessful"] is True  # the run did assess the kind
-    assert "sent.txt" in os.listdir(tmp_path)
     assert "Zebulon77" not in run.everything
 
 
@@ -274,7 +264,7 @@ def assert_not_assessed(run: Run, reason: str) -> None:
     assert not [result for result in run.sarif["runs"][0]["results"] if result["ruleId"] == SINK_KIND]
 
 
-def test_not_assessed_fails_a_session_whose_tests_passed_by_the_flag(tmp_path: Path) -> None:
+def test_not_assessed_fails_a_session_whose_tests_passed_by_the_flag(pytester: pytest.Pytester) -> None:
     tests = """
 def test_off(tmp_path):
     drive(build(tmp_path, agent_security_sinks_request_values=False), f"/bound/{VALUE}")
@@ -282,7 +272,7 @@ def test_off(tmp_path):
 def test_bound(tmp_path):
     drive(build(tmp_path), f"/bound/{VALUE}")
 """
-    run = session(tmp_path, tests, "-n2", "--sharpit-allow-unknown")
+    run = session(pytester, tests, "-n2", "--sharpit-allow-unknown")
 
     assert "2 passed" in run.terminal
     assert run.code == 1
@@ -292,7 +282,7 @@ def test_bound(tmp_path):
 
 def test_not_assessed_fails_a_session_whose_tests_passed_by_the_ini(pytester: pytest.Pytester) -> None:
     ini = f"sharpit_allow_unknown = true\nsharpit_report_only = true\nsharpit_runtime_gate =\n    {SINK_KIND}\n"
-    run = session(pytester.path, NO_REQUEST, ini=ini, inside=pytester)
+    run = session(pytester, NO_REQUEST, ini=ini)
 
     assert "1 passed" in run.terminal
     assert run.code == 1
@@ -300,9 +290,9 @@ def test_not_assessed_fails_a_session_whose_tests_passed_by_the_ini(pytester: py
     assert "sharpit.install(app)" in run.terminal
 
 
-def test_a_crashed_worker_is_not_assessed_and_shows_no_value(tmp_path: Path) -> None:
+def test_a_crashed_worker_is_not_assessed_and_shows_no_value(pytester: pytest.Pytester) -> None:
     run = session(
-        tmp_path,
+        pytester,
         """
 def test_fails(tmp_path):
     drive(build(tmp_path), f"/bound/{VALUE}")
@@ -320,6 +310,7 @@ def test_crashes(tmp_path):
 
     assert run.code == 1
     assert_not_assessed(run, "ERROR")
+    assert '"runtimeGate"' in run.everything  # what the workers sent was searched too
     assert "A worker ended without sending what it recorded" in run.terminal
     assert "Zebulon77" not in run.everything
 

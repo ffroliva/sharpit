@@ -474,6 +474,8 @@ def _session_sink() -> Iterator[None]:
 
 
 class _Sink:
+    runtime_gate = None
+
     def __getattr__(self, name: str) -> Any:
         def nothing(*_args: Any, **_kwargs: Any) -> None:
             return None
