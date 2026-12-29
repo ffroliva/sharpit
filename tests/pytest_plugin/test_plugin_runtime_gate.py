@@ -1,8 +1,8 @@
 """``--sharpit-runtime-gate`` in real sessions: the option, the exit code and every report.
 
-The session that passes runs in a process of its own. The process of these tests has httpx imported, and a function of
-httpx is not watched beside the swallowed-exception gate, so no session in it could pass. For the same reason the suites
-below drive their application over ASGI. One run serves several assertions, because each costs a few seconds.
+The session that passes runs in a process of its own, with the audit hook and the captures a real session has. It and
+the session with a violation in a worker use ``TestClient``; the others drive their application over ASGI. One run
+serves several assertions, because each costs a few seconds.
 """
 
 from __future__ import annotations
@@ -94,6 +94,13 @@ async def _drive(app, paths):
 def drive(app, *paths):
     asyncio.run(_drive(app, paths))
 """
+# an ordinary suite: TestClient is imported with the test module, before the first request
+CLIENT = """
+from fastapi.testclient import TestClient
+
+def client(app):
+    return TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000))
+"""
 # keeps what each worker sends, which no report shows
 CONFTEST = """
 import json
@@ -167,15 +174,14 @@ def _own_session(recorded_audit_hook: list[Any]) -> None:
 def test_a_session_whose_texts_held_no_request_value_passes(pytester: pytest.Pytester) -> None:
     run = session(
         pytester,
-        """
-import sys
+        CLIENT
+        + """
 import pytest
 
 @pytest.mark.sharpit(allow_n_plus_one=True)
 def test_sampled(tmp_path):  # the session records every request, whatever the application's sampling says
     sampling = {f"runtime_journal_sampling_{name}": 1 for name in (
         "threshold_per_second", "target_per_second", "per_route_floor_per_second")}
-    assert "httpx" not in sys.modules  # with it the session cannot pass
     app = build(tmp_path, runtime_journal_sampling_enabled=True, **sampling)
     drive(app, *[f"/bound/{VALUE}{number}" for number in range(30)])
 
@@ -183,6 +189,10 @@ def test_started_twice(tmp_path):
     app = build(tmp_path)
     drive(app, f"/bound/{VALUE}")
     drive(app, f"/bound/{VALUE}")
+
+def test_client(tmp_path):
+    with client(build(tmp_path)) as http:
+        assert http.get(f"/bound/{VALUE}").json() == [[VALUE]]
 """,
         "--sharpit-runtime-gate",
         SINK_KIND,  # a repeated kind is one kind
@@ -193,8 +203,8 @@ def test_started_twice(tmp_path):
     assert run.data["status"] == "pass"
     assert len(run.data["runtimeGate"]) == 1
     assert (run.gate["status"], run.gate["reason"], run.gate["affected"]) == ("PASS", "-", 0)
-    assert run.gate["details"][0].startswith("32 held values (4 to 256 characters) of 32 requests were compared with")
-    assert "32 of them SQL statements; none of the compared texts contained one as it was sent." in run.terminal
+    assert run.gate["details"][0].startswith("33 held values (4 to 256 characters) of 33 requests were compared with")
+    assert "33 of them SQL statements; none of the compared texts contained one as it was sent." in run.terminal
     for name in WATCHED:
         assert name in run.gate["details"][0]
     for detail in run.gate["details"]:
@@ -244,6 +254,43 @@ def test_off(tmp_path):
     assert result["locations"] == [{"logicalLocations": [logical]}]
     assert run.sarif["runs"][0]["tool"]["driver"]["rules"][result["ruleIndex"]]["id"] == SINK_KIND
     assert run.invocation["executionSuccessful"] is True  # the run did assess the kind
+    assert "Zebulon77" not in run.everything
+
+
+def test_a_violation_in_a_worker_fails_a_session_gated_by_the_ini(pytester: pytest.Pytester) -> None:
+    """A declared secret holds the name of a count and of a reason, and masks nothing the verdict is made of."""
+    secrets = ("one=q-requestsWithValues-q", "two=q-PARTIAL_CAPTURE-q")
+    ini = "".join(
+        f"{name} =\n" + "".join(f"    {line}\n" for line in lines)
+        for name, lines in (("sharpit_runtime_gate", (SINK_KIND,)), ("sharpit_canaries", secrets))
+    )
+    run = session(
+        pytester,
+        CLIENT
+        + """
+def test_injected(tmp_path):
+    with client(build(tmp_path)) as http:
+        assert http.get(f"/injected/{VALUE}").json() == [[VALUE]]
+
+def test_bound(tmp_path):
+    with client(build(tmp_path)) as http:
+        assert http.get(f"/bound/{VALUE}").json() == [[VALUE]]
+""",
+        "-n2",
+        ini=ini,
+    )
+
+    assert "2 passed" in run.terminal
+    assert run.code == 1
+    assert run.data["status"] == "fail"
+    assert (run.gate["status"], run.gate["affected"]) == ("VIOLATION", 1)
+    assert run.gate["callSites"] == ["clinic:build.<locals>.rows"]
+    assert f"runtime gate {SINK_KIND}: VIOLATION (affected: 1)" in run.terminal
+    failure = run.case.find("failure")
+    assert failure is not None
+    assert failure.get("type") == "VIOLATION"
+    assert SINK_KIND in [result["ruleId"] for result in run.sarif["runs"][0]["results"]]
+    assert (pytester.path / "sent.txt").read_text(encoding="utf-8").count('"runtimeGate"') == 2
     assert "Zebulon77" not in run.everything
 
 
