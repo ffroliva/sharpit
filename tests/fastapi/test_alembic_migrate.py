@@ -662,3 +662,18 @@ def test_migrate_failure_hides_pg_detail_and_masks_whole_output_before_cutting(i
     assert "b2" in body["message"]
     assert "[SQL: INSERT INTO users (note, email) VALUES (?, ?)]" in body["message"]
     assert len(body["message"].encode("utf-8")) <= alembic.MAX_ERROR_BYTES
+
+
+def test_migrate_failure_hides_multiline_literal_starting_on_alembic_log_line(ini: Path, spy: Spy):
+    output = (
+        "INFO  [alembic.runtime.migration] Running upgrade a1 -> b2, add email\n"
+        "INFO  [alembic.x] [SQL: INSERT INTO c VALUES ('first\nbob@example.com')]\n"
+    )
+    spy.result = alembic_cli.RunResult(1, output, None)
+    client = _client(ini)
+    resp = _post(client, {"beanName": _name(client), "confirm": True})
+    assert resp.status_code == 500
+    body = resp.json()
+    assert body["status"] == "failed"
+    assert "bob@" not in resp.text
+    assert "Running upgrade a1 -> b2, add email" in body["message"]
