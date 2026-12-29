@@ -482,17 +482,17 @@ class RuntimeJournal:
                     self._dropped[source] += 1  # suspended, or a source not configured: counted, never silently lost
                     return False
                 max_bytes = self.max_bytes
-                if type(started) is int and started >= 0 and size <= max_bytes and source != "http":
-                    events, stamp = self._events, time.time_ns() // 1_000_000
-                    events.append((stored, size, stamp, started, flagged is True))
-                    self._bytes = held = self._bytes + size
-                    if flagged:
-                        self._flagged += 1
-                    self._accepted[source] = self._accepted.get(source, 0) + 1
-                    if held > max_bytes or len(events) + len(self._kept) > self.max_events:
-                        self._evict(stamp)  # a full ring, as a long-running application's is: every event evicts one
-                    return True
-                return self._append((stored, size, started, flagged is True), source)
+                if type(started) is not int or started < 0 or size > max_bytes or source == "http":
+                    return self._append((stored, size, started, flagged is True), source)
+                events, stamp = self._events, time.time_ns() // 1_000_000
+                events.append((stored, size, stamp, started, flagged is True))
+                self._bytes = held = self._bytes + size
+                if flagged:
+                    self._flagged += 1
+                self._accepted[source] = self._accepted.get(source, 0) + 1
+                if held > max_bytes or len(events) + len(self._kept) > self.max_events:
+                    self._evict(stamp)  # a full ring, as a long-running application's is: every event evicts one
+                return True
             except Exception:  # noqa: BLE001 - publishing never raises into the host
                 self._dropped[FAILED] += 1
                 return False
@@ -554,8 +554,9 @@ class RuntimeJournal:
         """``EvidenceRing.add``'s loop: the new event is stored and counted first, so it competes too."""
         max_bytes, events, kept = self.max_bytes, self._events, self._kept
         over = len(events) + len(kept) - self.max_events
+        horizon = self._loss_horizon or 0
         while over > 0 or self._bytes > max_bytes:
-            self._binding_bound = "COUNT" if over > 0 else "BYTES"
+            self._binding_bound = ("BYTES", "COUNT")[over > 0]
             over -= 1
             # inline: with a routine event first and none kept apart, ``_evict_one`` takes the first in every case
             evicted_event, removed, _, lost, flagged = self._evict_one() if kept or events[0][4] else events.popleft()
@@ -565,10 +566,10 @@ class RuntimeJournal:
                 self._remember_evicted_trace(trace_id)
             self._bytes -= removed
             self._evicted += 1
-            if lost > stamp:  # EvidenceRing.lost (v2.3.0): the start the event recorded, never past now
-                lost = stamp
-            if lost > (self._loss_horizon or 0):
-                self._loss_horizon = lost
+            # EvidenceRing.lost (v2.3.0): the start the event recorded, never past now
+            capped = min(lost, stamp)
+            if capped > horizon:
+                self._loss_horizon = horizon = capped
 
     def _evict_one(self) -> _Entry:
         """``EvidenceRing.evictOne``: the oldest event while more are flagged than the reserve holds, else the oldest

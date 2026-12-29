@@ -87,12 +87,14 @@ def is_event_loop_frame(filename: str) -> bool:
     return os.path.normcase(os.path.abspath(filename)) in _EVENT_LOOP
 
 
-def _greenlet_parent() -> Any:
-    """The current greenlet's parent, or None when greenlet is not loaded or the current greenlet has none."""
-    greenlet_module = sys.modules.get("greenlet")
-    if greenlet_module is None:
-        return None
-    return getattr(greenlet_module.getcurrent(), "parent", None)
+def _next_greenlet_frame(parent: Any, checked: bool) -> tuple[FrameType | None, Any]:
+    """Continue the walk into the parent greenlet's frame chain when ``f_back`` ends."""
+    if not checked:
+        greenlet_module = sys.modules.get("greenlet")
+        parent = None if greenlet_module is None else getattr(greenlet_module.getcurrent(), "parent", None)
+    if parent is None:
+        return None, None
+    return parent.gr_frame, getattr(parent, "parent", None)
 
 
 def first_application_frame(frame: FrameType | None, limit: int = 64) -> FrameType | None:
@@ -105,12 +107,8 @@ def first_application_frame(frame: FrameType | None, limit: int = 64) -> FrameTy
     try:
         for _ in range(limit):
             if current is None:
-                if not greenlet_checked:
-                    parent = _greenlet_parent()
-                    greenlet_checked = True
-                if parent is None:
-                    return None
-                current, parent = parent.gr_frame, getattr(parent, "parent", None)
+                current, parent = _next_greenlet_frame(parent, greenlet_checked)
+                greenlet_checked = True
                 if current is None:
                     return None
             filename = current.f_code.co_filename

@@ -306,6 +306,9 @@ class SqlTraceRecorder:
         masked = sqltext.error_text(masker, error, dialect, known=True, keep_frames=False) or masker.mask_text("")
         return _truncate(masked, self._max_sql_length) if masked is not None else None
 
+    def _raw_sql(self, sql: str) -> str:
+        return _truncate(self._masker.mask_text(sql) or "", self._max_sql_length)
+
     def record(
         self,  # NOSONAR - per-statement hot path; grouping parameters allocates per statement
         sql: str,
@@ -334,8 +337,7 @@ class SqlTraceRecorder:
         masker = self._masker
         shape, text, category, _ = self._statement_output(sql, dialect)
         # capture on shows the raw statement, but never one sharpit cannot read (owner, item 7)
-        raw = masker.capture_parameters and dialect is not Dialect.UNSUPPORTED
-        stored = _truncate(masker.mask_text(sql) or "", self._max_sql_length) if raw else text
+        stored = self._raw_sql(sql) if masker.capture_parameters and dialect is not Dialect.UNSUPPORTED else text
         error_message = None if error is None else self._error_message(error, dialect)
         has_parameters = bool(parameters)
         millis = duration_ns // 1_000_000
@@ -344,7 +346,7 @@ class SqlTraceRecorder:
             "id": 0,
             "timestamp": time.time_ns(),  # epoch ns, for ordering; entry_dto converts to the contract's epoch ms
             "sql": stored,
-            "statementType": "PREPARED" if has_parameters else "STATEMENT",
+            "statementType": ("STATEMENT", "PREPARED")[has_parameters],
             "category": category,
             "durationMicros": duration_ns // 1_000,
             "durationMillis": millis,

@@ -121,16 +121,15 @@ def event_dialect(event: object, application: Callable[[], Dialect | None]) -> D
 
         _sql_event_type = SqlEvent
 
-    if type(event) is _sql_event_type:
-        sql_event: Any = event
-        if sql_event.error is None:
-            proof = sql_event.dialect
-            if type(proof) is not Dialect:
-                proof = _candidate(proof)
-            engine = sql_event.engine
-            if engine is not None and (other := engine_dialect(engine)) is not proof:
-                proof = _agreed(proof, other)
-            return proof if proof is not None else resolve(event, (), DialectContext(application))
+    sql_event: Any = event
+    if type(event) is _sql_event_type and sql_event.error is None:
+        proof = sql_event.dialect
+        if type(proof) is not Dialect:
+            proof = _candidate(proof)
+        engine = sql_event.engine
+        if engine is not None and (other := engine_dialect(engine)) is not proof:
+            proof = _agreed(proof, other)
+        return proof if proof is not None else resolve(event, (), DialectContext(application))
     if _attribute(event, "error") is not None:
         return resolve(event, _ERROR_SOURCES, DialectContext(application))
     proof = _event_proof(event)
