@@ -25,7 +25,6 @@ from sharpit.engine.sources import dispatch, sqlite
 from sharpit.engine.sources.dispatch import SqlEvent
 from sharpit.engine.sqltext import Dialect
 
-REAL_CONNECT = sqlite3.connect
 HOLDER = "test"
 
 
@@ -51,7 +50,7 @@ class Sink:
 def _stdlib_restored() -> Iterator[None]:
     yield
     sqlite.detach_all(keep_scan=True)
-    sqlite3.connect = REAL_CONNECT  # a test that re-patched on purpose
+    sqlite3.connect = sqlite3.dbapi2.connect  # a test that re-patched on purpose
     dispatch.set_session_sink(None)
     sqla.detach_session()
 
@@ -206,15 +205,15 @@ def test_detach_restores_stdlib_when_last_holder_leaves():
     assert sqlite.detach(HOLDER) is False
     assert sqlite.is_attached() is True
     assert sqlite.detach("other") is True
-    assert sqlite3.connect is REAL_CONNECT
+    assert sqlite3.connect is sqlite3.dbapi2.connect
 
 
 def test_inactive_attach_leaves_stdlib():
     """A2: nothing patched until something attaches."""
-    assert sqlite3.connect is REAL_CONNECT
+    assert sqlite3.connect is sqlite3.dbapi2.connect
     assert sqlite.is_attached() is False
     assert sqlite.detach(HOLDER) is False
-    assert sqlite3.connect is REAL_CONNECT
+    assert sqlite3.connect is sqlite3.dbapi2.connect
 
 
 def test_cross_thread_still_raises_programming_error(sink: Sink):
@@ -234,7 +233,7 @@ def test_cross_thread_still_raises_programming_error(sink: Sink):
         thread.join()
         return found[0] if found else ""
 
-    stdlib = REAL_CONNECT(":memory:")
+    stdlib = sqlite3.dbapi2.connect(":memory:")
     expected = use_from_thread(stdlib)
     sqlite.attach(HOLDER)
     traced = sqlite3.connect(":memory:")
@@ -305,7 +304,7 @@ def test_coverage_and_pytest_connections_untraced(caller: str, sink: Sink):
 
 def test_preexisting_connections_counted():
     sqlite.detach_all()
-    early = REAL_CONNECT(":memory:")
+    early = sqlite3.dbapi2.connect(":memory:")
     sqlite.attach(HOLDER)
     assert sqlite.preexisting_connections() >= 1
     early.close()
@@ -407,7 +406,7 @@ def test_preexisting_count_excludes_owned_connection_and_counts_the_app_one(modu
     """
     baseline = _fresh_count()
     owner = _owner_in(module, slots=slots)
-    app = REAL_CONNECT(":memory:")
+    app = sqlite3.dbapi2.connect(":memory:")
     assert _fresh_count() == baseline + 1
     app.close()
     owner.con.close()
@@ -439,7 +438,7 @@ def _referrer_walks(monkeypatch: pytest.MonkeyPatch, connections: int) -> int:
 
     Each connection sits in its own dict, so the ``__dict__`` level is exercised with ``connections`` dicts too.
     """
-    early = [{"con": REAL_CONNECT(":memory:")} for _ in range(connections)]
+    early = [{"con": sqlite3.dbapi2.connect(":memory:")} for _ in range(connections)]
     calls = 0
     real = gc.get_referrers
 
@@ -533,7 +532,7 @@ def test_the_count_takes_every_untraced_class_and_no_traced_one():
 
     before = sqlite._count_preexisting()
     kinds = (sqlite3.Connection, First, Second, Both, sqlite.TracedConnection, Traced)
-    conns = [REAL_CONNECT(":memory:", factory=kind) for kind in kinds]
+    conns = [sqlite3.dbapi2.connect(":memory:", factory=kind) for kind in kinds]
     try:
         assert sqlite._count_preexisting() - before == 4
     finally:
@@ -543,7 +542,7 @@ def test_the_count_takes_every_untraced_class_and_no_traced_one():
 
 def test_early_alias_detected(monkeypatch: pytest.MonkeyPatch):
     early = types.ModuleType("early_alias_module")
-    early.connect = REAL_CONNECT  # type: ignore[attr-defined]  # what `from sqlite3 import connect` binds
+    early.connect = sqlite3.connect  # type: ignore[attr-defined]  # what `from sqlite3 import connect` binds
     early.dbapi2_connect = sqlite3.dbapi2.connect  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "early_alias_module", early)
     sqlite.attach(HOLDER)
@@ -575,10 +574,10 @@ def test_attach_survives_a_hostile_heap_object():
     hostile = _Hostile()
     assert sqlite.attach(HOLDER) is True
     assert sqlite.is_attached() is True
-    assert sqlite3.connect is not REAL_CONNECT
+    assert sqlite3.connect is not sqlite3.dbapi2.connect
     assert sqlite.attach(HOLDER) is False
     assert sqlite.detach(HOLDER) is True
-    assert sqlite3.connect is REAL_CONNECT
+    assert sqlite3.connect is sqlite3.dbapi2.connect
     del hostile
 
 

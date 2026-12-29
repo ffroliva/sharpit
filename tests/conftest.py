@@ -169,6 +169,7 @@ _BLOCKED = ("connect", "create_connection", "getaddrinfo", "gethostbyname")
 _SQLALCHEMY_MODULES = {"sqlalchemy", "aiosqlite", "alembic", "greenlet"}
 NEEDS_SQLALCHEMY_MISSING = "imports {} at module level without pytestmark = pytest.mark.needs_sqlalchemy"
 SQLITE_LEFT_PATCHED = "left sqlite3.connect patched when it was collected: uninstall what it installs at import"
+SQLITE_EARLY_NAME = "binds {} to sqlite3.connect, a gap in the report of every later test: use sqlite3.dbapi2.connect"
 
 
 def sqlalchemy_imports_without_marker(source: str) -> list[str]:
@@ -204,7 +205,8 @@ def needs_sqlalchemy_marker(source: str) -> bool:
 
 class _CheckedModule(pytest.Module):
     """Checks the mark when pytest collects the module (before import), not for every sibling ``Dir.collect`` builds,
-    and that the import left ``sqlite3.connect`` as it was: a file collected later would keep the patched function."""
+    and that the import left ``sqlite3.connect`` as it was: a file collected later would keep the patched function. Nor
+    may the module keep a name for it: the scan of the sqlite3 source finds the name for as long as the process runs."""
 
     def collect(self) -> Any:
         found = sqlalchemy_imports_without_marker(self.path.read_text(encoding="utf-8"))
@@ -222,6 +224,8 @@ class _CheckedModule(pytest.Module):
                 sqlite3.connect = connect  # the files collected after this one are not the ones at fault
         if patched:
             pytest.fail(f"{self.path.name} {SQLITE_LEFT_PATCHED}", pytrace=False)
+        if early := [name for name, value in vars(module).items() if value is connect]:
+            pytest.fail(f"{self.path.name} {SQLITE_EARLY_NAME.format(', '.join(early))}", pytrace=False)
         return module
 
 

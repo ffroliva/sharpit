@@ -41,7 +41,7 @@ class _WithoutEarlier:
 def without_driver_modules(monkeypatch: pytest.MonkeyPatch) -> None:
     """An in-process run shares this process's modules: a driver another test imported would add its own reason.
 
-    So would a module holding an early ``sqlite3.connect`` alias (another test module's ``REAL_CONNECT``), and a
+    So would a module holding an early ``sqlite3.connect`` alias (``from sqlite3 import connect``), and a
     connection an earlier test left open (held or awaiting collection): the attach scan ignores every connection
     that exists when this runs, and scans afresh. The cached scan is restored when the test ends.
     """

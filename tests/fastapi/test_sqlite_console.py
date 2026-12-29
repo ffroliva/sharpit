@@ -20,7 +20,6 @@ from sharpit.engine.capture.sqltrace import MASK
 from sharpit.engine.sources import dispatch, sqlite
 from sharpit.fastapi.adapter import SharpitHandle
 
-REAL_CONNECT = sqlite3.connect
 _HANDLES: list[SharpitHandle] = []
 SECRET = "sk_live_" + "a1b2c3d4e5f6a7b8c9d0"
 
@@ -33,7 +32,7 @@ def _clean_slate() -> Iterator[None]:
         _HANDLES.pop().uninstall_capture()
     detach_sql_sources()
     sqlite.detach_all(keep_scan=True)
-    sqlite3.connect = REAL_CONNECT
+    sqlite3.connect = sqlite3.dbapi2.connect
     dispatch.set_session_sink(None)
     sqla.detach_all()
 
@@ -72,16 +71,15 @@ def test_suspended_sqlite_hook_stops_routing_an_open_connection():
 
 def test_console_shows_early_connections_limitation():
     """A6: a connection opened before capture started is a displayed limit."""
-    early = REAL_CONNECT(":memory:")
+    early = sqlite3.dbapi2.connect(":memory:")
     handle = _install()
     report = tools.sql_trace_report(handle.context)
     assert sqlite.EARLY_CONNECTIONS in report["warnings"]
     early.close()
 
 
-def test_console_shows_a_connection_opened_between_two_installations(monkeypatch: pytest.MonkeyPatch):
+def test_console_shows_a_connection_opened_between_two_installations():
     """The second installation counts again: the first one's count is older than the connection."""
-    monkeypatch.setattr(sqlite, "early_aliases", list)  # this module's REAL_CONNECT is one, and shows the same line
     sqlite.detach_all()
     first = _install()
     before = sqlite.preexisting_connections()  # another test of this process may still hold one
@@ -126,19 +124,19 @@ def test_third_party_call_site_shown_no_parameters(tmp_path: Path):
 
 def test_sqlite3_switch_off_keeps_stdlib():
     _install(sql_trace_sqlite3_enabled=False)
-    assert sqlite3.connect is REAL_CONNECT
+    assert sqlite3.connect is sqlite3.dbapi2.connect
     assert sqlite.is_attached() is False
 
 
 def test_inactive_install_leaves_stdlib():
     """A2: an inactive install attaches nothing."""
     _install(enabled="OFF")
-    assert sqlite3.connect is REAL_CONNECT
+    assert sqlite3.connect is sqlite3.dbapi2.connect
 
 
 def test_sql_trace_switch_off_keeps_stdlib():
     _install(sql_trace_enabled=False)
-    assert sqlite3.connect is REAL_CONNECT
+    assert sqlite3.connect is sqlite3.dbapi2.connect
 
 
 def test_attach_sql_sources_and_install_share_one_attachment():
@@ -146,13 +144,13 @@ def test_attach_sql_sources_and_install_share_one_attachment():
     status = attach_sql_sources(enabled="ON")
     assert status.enabled is True
     patched = sqlite3.connect
-    assert patched is not REAL_CONNECT
+    assert patched is not sqlite3.dbapi2.connect
     handle = _install()
     assert sqlite3.connect is patched
     handle.uninstall_capture()
     assert sqlite3.connect is patched
     detach_sql_sources()
-    assert sqlite3.connect is REAL_CONNECT
+    assert sqlite3.connect is sqlite3.dbapi2.connect
 
 
 def test_detach_sql_sources_idempotent():
@@ -160,7 +158,7 @@ def test_detach_sql_sources_idempotent():
     attach_sql_sources(enabled="ON")
     detach_sql_sources()
     detach_sql_sources()
-    assert sqlite3.connect is REAL_CONNECT
+    assert sqlite3.connect is sqlite3.dbapi2.connect
 
 
 def test_session_holder_survives_context_removal():
@@ -172,7 +170,7 @@ def test_session_holder_survives_context_removal():
     assert sqlite3.connect is patched
     assert sqlite.is_attached() is True
     sqlite.detach_all()
-    assert sqlite3.connect is REAL_CONNECT
+    assert sqlite3.connect is sqlite3.dbapi2.connect
 
 
 def test_attach_sql_sources_denied_under_prod_profile(monkeypatch: pytest.MonkeyPatch):
@@ -180,18 +178,18 @@ def test_attach_sql_sources_denied_under_prod_profile(monkeypatch: pytest.Monkey
     monkeypatch.setenv("APP_ENV", "production")
     status = attach_sql_sources()
     assert status.enabled is False
-    assert sqlite3.connect is REAL_CONNECT
+    assert sqlite3.connect is sqlite3.dbapi2.connect
     forced = attach_sql_sources(enabled="ON")
     assert forced.enabled is True
     assert forced.warnings
-    assert sqlite3.connect is not REAL_CONNECT
+    assert sqlite3.connect is not sqlite3.dbapi2.connect
 
 
 def test_attach_sql_sources_respects_both_switches():
     assert attach_sql_sources(enabled="ON", sql_trace_enabled=False).enabled is True
-    assert sqlite3.connect is REAL_CONNECT
+    assert sqlite3.connect is sqlite3.dbapi2.connect
     assert attach_sql_sources(enabled="ON", sql_trace_sqlite3_enabled=False).enabled is True
-    assert sqlite3.connect is REAL_CONNECT
+    assert sqlite3.connect is sqlite3.dbapi2.connect
 
 
 def test_sqlite3_switch_off_context_ignores_sqlite3_while_other_holder_attached():
