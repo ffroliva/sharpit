@@ -581,3 +581,99 @@ def test_migrate_real_alembic_logging_off_gives_null_count(tmp_path: Path):
     resp = _post(client, {"beanName": _name(client), "confirm": True})
     assert resp.status_code == 200, resp.text
     assert resp.json()["migrationsExecuted"] is None
+
+
+DATA_REV1 = '''\
+"""create users"""
+
+from alembic import op
+
+revision = "a1"
+down_revision = None
+
+
+def upgrade():
+    op.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL)")
+    op.execute("INSERT INTO users (email) VALUES ('alice.secret@example.com')")
+
+
+def downgrade():
+    op.execute("DROP TABLE users")
+'''
+
+DATA_REV2 = '''\
+"""seed duplicate user"""
+
+from alembic import op
+
+revision = "b2"
+down_revision = "a1"
+
+
+def upgrade():
+    op.execute("INSERT INTO users (email) VALUES ('alice.secret@example.com')")
+
+
+def downgrade():
+    op.execute("INSERT INTO users (email) VALUES ('bob.secret@example.com')")
+'''
+
+
+def test_migrate_real_failing_data_migration_on_sqlite_hides_values(tmp_path: Path):
+    ini = _project(tmp_path / "data_fail")
+    versions = ini.parent / "migrations" / "versions"
+    (versions / "a1_first.py").write_text(DATA_REV1, encoding="utf-8")
+    (versions / "b2_second.py").write_text(DATA_REV2, encoding="utf-8")
+    client = _client(ini)
+    resp = _post(client, {"beanName": _name(client), "confirm": True})
+    assert resp.status_code == 500
+    body = resp.json()
+    assert body["status"] == "failed"
+    assert "alice.secret@example.com" not in resp.text
+    assert "IntegrityError" in body["message"]
+    assert "UNIQUE" in body["message"]
+    assert "users.email" in body["message"]
+    assert "b2" in body["message"]
+    assert "[SQL: INSERT INTO users (email) VALUES (?)]" in body["message"]
+    assert len(body["message"].encode("utf-8")) <= alembic.MAX_ERROR_BYTES
+
+
+def test_migrate_failure_hides_pg_detail_and_masks_whole_output_before_cutting(ini: Path, spy: Spy):
+    secret = "alice.secret@example.com"
+    pg_output = (
+        "INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.\n"
+        "INFO  [alembic.runtime.migration] Running upgrade a1 -> b2, backfill emails\n"
+        "sqlalchemy.exc.IntegrityError: (psycopg2.errors.UniqueViolation) "
+        'duplicate key value violates unique constraint "users_email_key"\n'
+        f"DETAIL:  Key (email)=({secret}) already exists.\n"
+        f"[SQL: INSERT INTO users (note, email) VALUES ('{'a' * 5000}', '{secret}')]\n"
+        "(Background on this error at: https://sqlalche.me/e/20/gkpj)\n"
+    )
+    spy.result = alembic_cli.RunResult(1, pg_output, None)
+    client = _client(ini)
+    resp = _post(client, {"beanName": _name(client), "confirm": True})
+    assert resp.status_code == 500
+    body = resp.json()
+    assert body["status"] == "failed"
+    assert secret not in resp.text
+    assert "DETAIL:" not in body["message"]
+    assert "IntegrityError" in body["message"]
+    assert "UniqueViolation" in body["message"]
+    assert "b2" in body["message"]
+    assert "[SQL: INSERT INTO users (note, email) VALUES (?, ?)]" in body["message"]
+    assert len(body["message"].encode("utf-8")) <= alembic.MAX_ERROR_BYTES
+
+
+def test_migrate_failure_hides_multiline_literal_starting_on_alembic_log_line(ini: Path, spy: Spy):
+    output = (
+        "INFO  [alembic.runtime.migration] Running upgrade a1 -> b2, add email\n"
+        "INFO  [alembic.x] [SQL: INSERT INTO c VALUES ('first\nbob@example.com')]\n"
+    )
+    spy.result = alembic_cli.RunResult(1, output, None)
+    client = _client(ini)
+    resp = _post(client, {"beanName": _name(client), "confirm": True})
+    assert resp.status_code == 500
+    body = resp.json()
+    assert body["status"] == "failed"
+    assert "bob@" not in resp.text
+    assert "Running upgrade a1 -> b2, add email" in body["message"]

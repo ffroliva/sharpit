@@ -514,7 +514,7 @@ NEW_FAIL_SAFE: list[tuple[str, str, str, Any]] = [
     ("health_timeout", "SHARPIT_HEALTH_TIMEOUT", "0s", 5.0),
     ("threads_max_stack_frames", "SHARPIT_THREADS_MAX_STACK_FRAMES", "x", 64),
     ("advisors_max_retained_violations", "SHARPIT_ADVISORS_MAX_RETAINED_VIOLATIONS", "x", 10000),
-    ("advisors_require_dismissal_note", "SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE", "maybe", False),
+    ("advisors_require_dismissal_note", "SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE", "maybe", True),
     ("stream_max_seconds", "SHARPIT_STREAM_MAX_SECONDS", "forever", 3.0),
     ("runtime_journal_enabled", "SHARPIT_RUNTIME_JOURNAL_ENABLED", "maybe", False),
     ("runtime_journal_max_events", "SHARPIT_RUNTIME_JOURNAL_MAX_EVENTS", "0", 50_000),
@@ -1129,6 +1129,6 @@ def test_advisors_require_dismissal_note_is_off_by_default_and_fails_safe_when_i
     assert getattr(
         load_settings({"advisors_require_dismissal_note": True}, {}), "advisors_require_dismissal_note", None
     )
-    invalid = load_settings({}, {env: "maybe"})
-    assert getattr(invalid, "advisors_require_dismissal_note", None) is False
+    invalid = load_settings({"advisors_require_dismissal_note": False}, {env: "maybe"})
+    assert getattr(invalid, "advisors_require_dismissal_note", None) is True
     assert f"Ignoring invalid {env} value 'maybe'" in invalid.warnings

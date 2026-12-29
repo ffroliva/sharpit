@@ -494,6 +494,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
   that took fewer parameters than the one of `sqlite3` raised `TypeError`. Statements that the class sends through
   `super()` are now recorded, as they are sent. A class that runs code when it is subclassed is not traced, and SQL Trace
   says so; it also says when an object such as a `functools.partial` kept `sqlite3.connect` from before sharpit.
+- Database addresses with a password in URL paths, including percent-encoded forms whose password holds an encoded `/`,
+  `?` or `#`, are masked in HTTP exchanges, traces, logs and the runtime journal.
+- Data values in the error message of a failed Alembic upgrade or downgrade, including SQL statements and PostgreSQL
+  `DETAIL:` lines, are hidden while keeping migration log lines readable.
 
 ## [0.12.0] - 2026-12-14
 

@@ -398,6 +398,18 @@ def test_clear_empties_buffer_but_keeps_total():
     assert (report["entries"], report["topStatements"], report["totalCaptured"]) == ([], [], 1)
 
 
+def test_clear_evicts_raw_statements_from_recorder_cache():
+    recorder = _recorder()
+    other = _recorder()
+    raw = "SELECT * FROM users WHERE email = 'raw-cache-sentinel@example.com'"
+    _record(recorder, raw)
+    _record(other, raw)
+    assert recorder._statement_output.cache_info().currsize > 0  # pyright: ignore[reportPrivateUsage]
+    recorder.clear()
+    assert recorder._statement_output.cache_info().currsize == 0  # pyright: ignore[reportPrivateUsage]
+    assert other._statement_output.cache_info().currsize > 0  # pyright: ignore[reportPrivateUsage]
+
+
 def test_signals_on_record_clear_and_recording_change(monkeypatch: pytest.MonkeyPatch):
     # ported: SqlTraceRecorderTests.notifiesSubscribersOnRecordClearAndRecordingChange
     recorder = _recorder()

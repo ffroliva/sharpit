@@ -704,7 +704,7 @@ class CaptureMiddleware:
         buffer = self.ctx.capture.exchanges
         if under(path := route_path(scope), self.ctx.settings.path):  # sharpit's own traffic: counted, never captured
             try:
-                if not wiring.started:
+                if not wiring.started:  # server without lifespan: the first request still runs startup attachers once
                     wiring.on_first_request(self.ctx)
                 if buffer is not None:
                     buffer.count_hidden_self()
@@ -716,7 +716,8 @@ class CaptureMiddleware:
         try:  # setup only: the application is called outside it, once, whatever happens here
             if not wiring.started:
                 wiring.on_first_request(self.ctx)
-            ensure_mail_wrapped()  # the host's traffic only: a read of sharpit's own routes patches nothing
+            # host traffic only: sharpit's own routes never wrap mail (above only runs attachers once when unstarted)
+            ensure_mail_wrapped()
             _start_request_sensors(self.ctx)
             started_epoch_ns = time.time_ns()
             root_path = scope.get("root_path", "")

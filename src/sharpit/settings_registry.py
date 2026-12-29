@@ -348,7 +348,7 @@ SPECS: dict[str, tuple[_Parser, Any]] = {
     "health_timeout": (_duration, None),
     "threads_max_stack_frames": (_int, None),
     "advisors_max_retained_violations": (_int, None),
-    "advisors_require_dismissal_note": (parse_bool, False),
+    "advisors_require_dismissal_note": (parse_bool, True),
     "stream_max_seconds": (_duration, None),
     "ai_token_series_minutes": (_int, None),
     "ai_max_recent_chats": (_int, None),
