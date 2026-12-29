@@ -220,7 +220,8 @@ def test_a_module_the_interpreter_imports_is_left_out_and_spends_no_check() -> N
 
 
 def test_the_bytecode_file_that_a_first_import_writes_is_compared() -> None:
-    """The limit ``imports`` of the runtime gate: CPython writes ``x.cpython-313.pyc.<number>`` and renames it."""
+    """The limit ``imports`` of the runtime gate: CPython writes ``x.cpython-313.pyc.<number>`` and renames it. The name
+    it has then is not compared."""
     sensor = files("q=codec")
     cached = os.path.join(sys.prefix, "encodings", "__pycache__", "codec.cpython-313.pyc")
     assert by_the_import_system(sensor, "open", cached, "rb", 0) == []

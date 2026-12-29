@@ -58,7 +58,7 @@ it. An application without a database therefore cannot pass.
 | `mounted-applications` | a mounted application with a sharpit of its own is judged by its own reports only | Each console holds the values of the requests it captured itself. |
 | `other-arguments` | the environment, working directory and input of a command, and the headers and body of an outbound call, are not compared | The sensors compare the arguments of a command and the URL of a call. |
 | `file-calls` | a file call that is not listed, as one that lists, creates, links or removes a directory, and a file that C code opens, as a database file, are not compared | The files sensor listens to the events of the listed calls. C code that opens a file raises none of them. |
-| `imports` | the path of a module that is imported from the interpreter's own folders is not compared, except that of the bytecode file that a first import writes | An import opens many files, which would use up the checks of the request. A first import without cached bytecode also writes and renames a file whose name ends in a number, which is compared like any other write. |
+| `imports` | the path of a module that is imported from the interpreter's own folders is not compared, except the temporary name, which ends in a number, under which a first import writes its bytecode file | An import opens many files, which would use up the checks of the request. A first import without cached bytecode writes `x.pyc.<number>` and renames it to `x.pyc`: the first name is compared in both calls, the second in neither. |
 | `spawned-child` | on POSIX, a command that os.spawn* starts, or os.exec* after os.fork, is not compared: it starts in the child | The event is raised in the child process, and what the child counts ends with it. On Windows `os.spawn*` is compared. |
 | `sqlite3-connections` | a connection of sqlite3.dbapi2.connect or sqlite3.Connection is not recorded | sharpit replaces `sqlite3.connect` only. SQLAlchemy opens SQLite through `sqlite3.dbapi2.connect`, and its statements would be counted twice. |
 | `drivers-inside-sqlalchemy` | a driver called in a listener of SQLAlchemy, and a sqlite3, psycopg2 or pyodbc cursor taken out of one of its connections, are not recorded | A call below the pool, the engine or the events of SQLAlchemy is taken for its own. A cursor of these drivers is written in C and cannot be watched. |
@@ -93,7 +93,8 @@ A signal is added where a sink could be passed by without one:
   after it added its hook, and counts every sensor when the hook does not hear it.
 - A text that was cut is counted also when a credential, held for redaction only, is the only value of the request.
 - A path under the prefixes of the interpreter is compared during a request, except where its import system opens a
-  module. The bytecode file that a first import writes is compared: a request value that names the module is seen there. Python in a container image is installed in `/usr/local`, where an application may keep data.
+  module. The temporary name of the bytecode file that a first import writes is compared: a request value that names the
+  module is seen there. Python in a container image is installed in `/usr/local`, where an application may keep data.
   A credential that is an ordinary word stands in many paths of the libraries: it adds to the ledger and gives no row.
 
 ## Consequences

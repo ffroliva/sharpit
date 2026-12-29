@@ -413,12 +413,12 @@ def _handler(folder: Path, call: Callable[[Path, str], bool]) -> Callable[[str],
     return raw
 
 
-def _run(folder: Path) -> dict[str, Any]:
+def _run(folder: Path, *names: str) -> dict[str, Any]:
     (folder / "uploads").mkdir()
     clinic = Planted(folder, Hook())
     out: dict[str, Any] = {}
     with clinic.client() as client:
-        for name, value, call in REAL:
+        for name, value, call in [row for row in REAL if not names or row[0] in names]:
             clinic.app.get(f"/{name}")(_handler(folder, call))
             assert client.get("/owners?name=Davis").status_code == 200
             told = client.get(f"/{name}", params={"q": value}).json()
@@ -431,22 +431,32 @@ def _run(folder: Path) -> dict[str, Any]:
 
 
 if __name__ == "__main__":
-    print(json.dumps(_run(Path(sys.argv[1]))))
+    folder, cache, *only = sys.argv[1:]
+    if (
+        cache
+    ):  # what PYTHONPYCACHEPREFIX sets, but only now: the libraries above keep their bytecode, which saves seconds
+        sys.pycache_prefix = sys.exec_prefix = cache  # a folder of the interpreter, as the one that holds it otherwise
+    print(json.dumps(_run(Path(folder), *only)))
     sys.exit()
+
+
+def _in_a_process(folder: Path, cache: str, *names: str, **variables: str) -> dict[str, Any]:
+    """What this file prints as a script, for the calls of ``REAL`` that have one of ``names``, or for all. Bytecode is
+    looked for and written in ``cache``, or where it always is."""
+    here = Path(__file__).parent
+    paths = os.pathsep.join([str(here), str(here.parent), os.environ.get("PYTHONPATH", "")])
+    done = subprocess.run(
+        [sys.executable, __file__, str(folder), cache, *names],
+        capture_output=True, text=True, timeout=100, check=False, env={**os.environ, "PYTHONPATH": paths, **variables},
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr[-3000:]
+    return json.loads(done.stdout.splitlines()[-1])
 
 
 @pytest.fixture(scope="module")
 def real(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
-    here = Path(__file__).parent
-    paths = os.pathsep.join([str(here), str(here.parent), os.environ.get("PYTHONPATH", "")])
     # no bytecode is written: that file is compared, and only an interpreter that never imported the module writes it
-    env = {**os.environ, "PYTHONPATH": paths, "PYTHONDONTWRITEBYTECODE": "1"}
-    done = subprocess.run(
-        [sys.executable, __file__, str(tmp_path_factory.mktemp("limits"))],
-        capture_output=True, text=True, timeout=100, check=False, env=env,
-    )  # fmt: skip
-    assert done.returncode == 0, done.stderr[-3000:]
-    return json.loads(done.stdout.splitlines()[-1])
+    return _in_a_process(tmp_path_factory.mktemp("limits"), "", PYTHONDONTWRITEBYTECODE="1")
 
 
 def _really(real: dict[str, Any], name: str, limit: str) -> None:
@@ -463,6 +473,19 @@ def test_limit_file_calls(real: dict[str, Any], name: str) -> None:
 
 def test_limit_imports(real: dict[str, Any]) -> None:
     _really(real, "import", "imports")
+
+
+def test_the_bytecode_file_of_a_first_import_is_outside_the_limit(tmp_path: Path) -> None:
+    """A real first import, which finds no bytecode and writes it. The second process finds it, and is the control."""
+    results: list[str] = []
+    for run in ("first", "second"):
+        (tmp_path / run).mkdir()
+        cache = str(tmp_path / "cache")
+        told, (status, *_) = _in_a_process(tmp_path / run, cache, "import", PYTHONDONTWRITEBYTECODE="")["import"]
+        assert told is True
+        assert len(list((tmp_path / "cache").rglob("cp1250.*.pyc"))) == 1
+        results.append(status)
+    assert results == ["VIOLATION", "PASS"]
 
 
 @pytest.mark.parametrize("name", ["template", "loader"])

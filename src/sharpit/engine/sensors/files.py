@@ -6,7 +6,8 @@ a stack walk per event exceeds the sensor overhead budget). The target is a patt
 long hex run and number collapsed (``report-{n}.csv``). File content and file descriptors are never read. The origin is
 ``unknown``: sharpit does not walk the stack on a file event (BootUI's frame summary has no cheap port). A path under
 the interpreter's own prefixes or sharpit's own state is left out and counted in ``ignored``, unless it holds a value of
-its request that is no credential; a module the interpreter imports is not compared, but a bytecode file it writes is.
+its request that is no credential. The path of a module the interpreter imports from there is not compared, but the
+temporary name ``x.pyc.<number>`` of a bytecode file it writes is, also as it is renamed to ``x.pyc``.
 """
 
 from __future__ import annotations

@@ -90,8 +90,8 @@ LIMITS = (
     ),
     Limit(
         "imports",
-        "the path of a module that is imported from the interpreter's own folders is not compared, except that of the"
-        " bytecode file that a first import writes",
+        "the path of a module that is imported from the interpreter's own folders is not compared, except the"
+        " temporary name, which ends in a number, under which a first import writes its bytecode file",
     ),
     Limit(
         "spawned-child",
