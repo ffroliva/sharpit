@@ -11,6 +11,7 @@ _BUDGETS = {
     "test_plugin_identity.py": 6,
     "test_plugin_inert.py": 3,
     "test_plugin_report_only.py": 0,
+    "test_plugin_runtime_gate.py": 1,
     "test_plugin_reports.py": 1,
     "test_plugin_swallowed.py": 5,
     "test_plugin_swallowed_baseline.py": 2,

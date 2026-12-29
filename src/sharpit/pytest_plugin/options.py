@@ -19,6 +19,7 @@ from sharpit.pytest_plugin import secret_output
 
 HEADER_OPTION = "--sharpit-required-response-header"
 STATUS_OPTION = "--sharpit-expected-status"
+RUNTIME_GATE_OPTION = "--sharpit-runtime-gate"
 
 
 def pytest_addoption(parser: Any) -> None:
@@ -89,6 +90,15 @@ def pytest_addoption(parser: Any) -> None:
         default=None,
         help="require a reason for accepted findings",
     )
+    group.addoption(
+        RUNTIME_GATE_OPTION,
+        action="append",
+        default=None,
+        dest="sharpit_runtime_gate",
+        metavar="KIND",
+        help="fail when this kind of runtime observation is recorded or cannot be assessed: request-input-in-sink"
+        " (repeatable; replaces the ini lines)",
+    )
     _add_ini(parser)
 
 
@@ -115,6 +125,7 @@ def _add_ini(parser: Any) -> None:
     parser.addini("sharpit_expected_statuses", "METHOD ROUTE=STATUS[,STATUS...] lines", type="linelist", default=[])
     parser.addini(secret_output.INI, "label=value lines: made-up secrets to look for", type="linelist", default=[])
     parser.addini("sharpit_require_reason", "Require a reason for accepted findings", type="bool", default=False)
+    parser.addini("sharpit_runtime_gate", "Kinds of the runtime gate, one per line", type="linelist", default=[])
 
 
 @dataclass(frozen=True)
@@ -139,6 +150,7 @@ class PluginOptions:
     http_expected_statuses: tuple[StatusExpectation, ...] = ()
     require_reason: bool = False
     canaries: tuple[tuple[str, str], ...] = field(default=(), repr=False)
+    runtime_gate: tuple[str, ...] = ()
 
 
 def _value(config: Any, option: Any, name: str, default: Any) -> Any:
@@ -186,6 +198,21 @@ def _http_security(
             "--sharpit-http-security expectations conflict with --sharpit-no-advisors (sharpit_advisors = false)"
         )
     return observe, headers, statuses
+
+
+def _runtime_gate(config: Any, option: Any, enabled: bool) -> tuple[str, ...]:
+    if not enabled:
+        if getattr(option, "sharpit_runtime_gate", None):
+            raise ValueError(f"{RUNTIME_GATE_OPTION} requires --sharpit")
+        return ()  # the ini setting only applies to a run with --sharpit
+    kinds = tuple(dict.fromkeys(_lines(config, option, "sharpit_runtime_gate", "sharpit_runtime_gate")))
+    if kinds:
+        from sharpit.engine.testsession.runtime_gate import kind_problem  # only for a session that asked for it
+
+        for kind in kinds:
+            if (problem := kind_problem(kind)) is not None:
+                raise ValueError(f"{RUNTIME_GATE_OPTION}: {problem}")
+    return kinds
 
 
 def declared(config: Any, option: Any) -> tuple[tuple[str, str], ...]:
@@ -256,4 +283,5 @@ def _resolve(config: Any) -> PluginOptions:
         expected_statuses,
         bool(_value(config, option, "require_reason", False)),
         declared(config, option) if enabled else (),
+        _runtime_gate(config, option, enabled),
     )

@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from tests.pytest_plugin.inprocess import without_driver_modules
 
 from fastapi import FastAPI
 from sharpit import install
@@ -62,6 +63,7 @@ def _sink_sensor(handle: SharpitHandle) -> dict[str, Any]:
     return next(sensor for sensor in _report(handle)["sensors"] if sensor["id"] == "security-sinks")
 
 
+@pytest.mark.usefixtures("no_early_sqlite")
 def test_the_holder_line_is_emitted_with_zero_counts_whenever_the_setting_is_on(
     tmp_path: Path, recorded_audit_hook: list[Any]
 ) -> None:
@@ -163,10 +165,11 @@ def test_the_lifespan_startup_does_not_move_the_overview_start_time(
 
 @pytest.mark.needs_sqlalchemy
 def test_a_connection_that_was_closed_before_the_installation_is_no_gap(
-    tmp_path: Path, recorded_audit_hook: list[Any]
+    tmp_path: Path, recorded_audit_hook: list[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An application checks its database at start: the statement fails, the engine is disposed, the error is kept."""
     sa = pytest.importorskip("sqlalchemy")
+    without_driver_modules(monkeypatch)  # the memory is scanned, without the connections of other tests
     engine = sa.create_engine(f"sqlite:///{tmp_path / 'clinic.db'}")
     with pytest.raises(sa.exc.OperationalError) as kept, engine.begin() as connection:
         connection.exec_driver_sql("SELECT name FROM nowhere")

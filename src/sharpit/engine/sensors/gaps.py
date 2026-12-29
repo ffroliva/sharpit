@@ -57,8 +57,8 @@ REASONS: Mapping[str, tuple[str, str]] = {
     "sqlalchemy": ("SQL source is not recorded: SQLAlchemy", "import 2.0 or later before any request, keep capture on"),
     "sqlite3": (
         "SQL source may have connections that are not recorded: sqlite3",
-        "set SHARPIT_SQL_TRACE_SQLITE3_ENABLED=true, and install sharpit before a connection is opened or"
-        " sqlite3.connect is imported by name or replaced",
+        "set SHARPIT_SQL_TRACE_SQLITE3_ENABLED=true, and install sharpit before a connection is opened,"
+        " sqlite3.connect is imported by name or replaced, or gc.freeze() is called",
     ),
     "sqlalchemy-raw-connection": ("connections were taken out of SQLAlchemy", "use no raw_connection()"),
     **dict.fromkeys(

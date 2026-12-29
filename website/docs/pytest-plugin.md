@@ -44,6 +44,7 @@ continue to use `SHARPIT_*` environment variables.
 | `--sharpit-no-advisors` | `sharpit_advisors = false` | advisors on | Run count gates only and skip advisor scans |
 | `--sharpit-max-unattributed=PCT` | `sharpit_max_unattributed` | `10` | Maximum percentage of non-filtered statements allowed unattributed before run is `unknown` |
 | `--sharpit-report-only` | `sharpit_report_only = true` | off | Report findings without letting them change pytest's exit status (unknown still fails) |
+| `--sharpit-runtime-gate=KIND` | `sharpit_runtime_gate` (one kind per line) | off | Fail when a path or query value of a request reached a sink unchanged, or when the session cannot tell. The kind is `request-input-in-sink`. `--sharpit-allow-unknown` does not cover a kind that was not assessed. No baseline accepts a violation. A session that imports aiohttp finds violations but cannot pass |
 | `--sharpit-baseline=PATH` | `sharpit_baseline` | none | Compare findings with a baseline: existing findings do not fail, new ones do |
 | `--sharpit-write-baseline=PATH` | none | none | Write a baseline after a complete run; refused for a partial or `unknown` run |
 | none | `sharpit_canaries` | none | `label=value` lines declaring made-up secrets that no test output may hold; enables `sharpit.secret-output` |
@@ -184,6 +185,7 @@ never accepts a finding that meets the gate.
 | `0` | `pass` | `0` |
 | `0` | `fail` | `1` |
 | `0` | `unknown` | `1`, or `0` with `--sharpit-allow-unknown` |
+| `0` | `unknown`, a kind of `--sharpit-runtime-gate` was not assessed | `1`, also with `--sharpit-allow-unknown` |
 | non-zero (failed tests, interrupted, internal or usage error, no tests collected, `pytest.exit(returncode=N)`) | any | pytest's own, unchanged |
 | any | `--sharpit-write-baseline` refused (partial or `unknown` run) | `4` (usage error); the report is still written, the baseline is not |
 

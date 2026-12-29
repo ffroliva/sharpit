@@ -348,6 +348,11 @@ Key CLI flags:
 - `--sharpit-require-app`: No application found (or several, or one without routes) makes the run `unknown`, as in
   0.3.0. Without it, the `rest-api` advisor is `SKIPPED` and a clean suite passes.
 - `--sharpit-require-reason`: Require a reason for accepted findings (`@pytest.mark.sharpit(allow_swallowed=True, reason=...)`). An accept without a reason fails the session.
+- `--sharpit-runtime-gate=request-input-in-sink`: Fail when a path or query value of a request reached a SQL text,
+  command, file path, URL, expression or template unchanged, and when the session cannot tell (`--sharpit-allow-unknown`
+  does not cover that). Needs `SHARPIT_AGENT_SENSORS=processes,files,security-sinks` and
+  `SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true`. No baseline accepts a violation. A session that imports aiohttp
+  finds violations but cannot pass.
 - `--sharpit-verbose` (or `-vv`): List every finding in the terminal `gate counts:`; by default only failing ones are
   listed and advisor notes below the gate are summarised in one line.
 - The terminal `swallowed exceptions:` block groups findings by `except` clause and includes a note when a test double

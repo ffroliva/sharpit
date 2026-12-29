@@ -80,7 +80,12 @@ class _Registration:
 class TestSessionSink:
     __test__ = False  # not a pytest test class
 
-    def __init__(self, worker: str, masker: Masker | None = None) -> None:
+    def __init__(self, worker: str, masker: Masker | None = None, *, runtime_gate: bool = False) -> None:
+        self.runtime_gate = None
+        if runtime_gate:  # imported only for a session that asked for it
+            from sharpit.engine.testsession.gate_apps import RuntimeGate
+
+            self.runtime_gate = RuntimeGate()
         self.facts = SessionFacts(worker)
         self.current_test: TestFacts | None = None  # the test last begun (its window is open until ``end_test``)
         self._masker = masker or report_masker()

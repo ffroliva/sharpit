@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from sharpit.engine.context import SharpitContext
     from sharpit.engine.sensors.sinks.matcher import SinkMatcher
     from sharpit.engine.sqltext import Effect
+    from sharpit.engine.testsession.gate_apps import RuntimeGate
 
 
 class SqlEvent(NamedTuple):
@@ -59,6 +60,9 @@ class SessionSink(Protocol):
 
 _lock = threading.Lock()
 _contexts: weakref.WeakValueDictionary[str, SharpitContext] = weakref.WeakValueDictionary()
+# every installation, also one that is switched off or routes no SQL; the application alone keeps it alive
+_installations: weakref.WeakValueDictionary[str, SharpitContext] = weakref.WeakValueDictionary()
+_installs = 0
 # what emit reads per statement: a plain tuple, refreshed on every change (iterating the dict is slow)
 _refs: tuple[weakref.ref[SharpitContext], ...] = ()
 _sink: SessionSink | None = None
@@ -434,6 +438,11 @@ def session_sink() -> SessionSink | None:
     return _sink
 
 
+def runtime_gate() -> RuntimeGate | None:
+    """The collector of a test session that asked for the runtime gate; asked at an install, a start and a stop."""
+    return getattr(_sink, "runtime_gate", None)
+
+
 def _refresh() -> None:
     # swapped whole under the lock, read lock-free
     global _refs  # noqa: PLW0603
@@ -452,6 +461,32 @@ def remove_context(ctx: SharpitContext) -> None:
         _refresh()
 
 
+def contexts() -> list[SharpitContext]:
+    """Every context that receives statements now."""
+    return [ctx for ref in _refs if (ctx := ref()) is not None]
+
+
+def installed(ctx: SharpitContext) -> None:
+    """Called once by each ``install()``, whatever is switched on in it."""
+    global _installs  # noqa: PLW0603
+    with _lock:
+        _installations[ctx.context_id] = ctx
+        _installs += 1
+    if (gate := runtime_gate()) is not None:
+        gate.installed(ctx)
+
+
+def installations() -> list[SharpitContext]:
+    """The context of every application in memory that sharpit was installed in."""
+    with _lock:
+        return list(_installations.values())
+
+
+def installs() -> int:
+    """How often sharpit was installed in this process, also in an application that is gone by now."""
+    return _installs
+
+
 def routes_context(ctx: SharpitContext) -> bool:
     """Whether ``ctx`` is currently receiving SQL statements routed by dispatch."""
     with _lock:
@@ -461,6 +496,7 @@ def routes_context(ctx: SharpitContext) -> bool:
 def clear_contexts() -> None:
     with _lock:
         _contexts.clear()
+        _installations.clear()
         _refresh()
 
 

@@ -85,6 +85,7 @@ def _write_summary(terminalreporter: Any, config: Any, state: Any, plugin: Any, 
         ]
     )
     _write_swallowed(terminalreporter, swallowed_to_show, owners_of(tests))
+    _write_runtime_gate(terminalreporter, data)
     path = config.option.sharpit_report or config.getini("sharpit_report")
     terminalreporter.write_line(f"report: {path}")
     if notes and not state.options.verbose:
@@ -94,6 +95,15 @@ def _write_summary(terminalreporter: Any, config: Any, state: Any, plugin: Any, 
     if would_fail is not None:
         terminalreporter.write_line(f"sharpit report-only: {would_fail} tests would fail, status {data['status']}")
     _write_coverage(terminalreporter, data, capture_note=_swallowed_capture_note(parts, len(state.missing_workers)))
+
+
+def _write_runtime_gate(terminalreporter: Any, data: dict[str, Any]) -> None:
+    """Each gated kind with all its details: a pass is never shown without what it does not cover."""
+    for gate in data.get("runtimeGate", ()):
+        told = {"VIOLATION": f" (affected: {gate['affected']})", "NOT_ASSESSED": f" ({gate['reason']})"}
+        terminalreporter.write_line(f"runtime gate {gate['kind']}: {gate['status']}{told.get(gate['status'], '')}")
+        for line in [*gate["callSites"], *gate["details"]]:
+            terminalreporter.write_line(f"  {line}")
 
 
 def _write_swallowed(

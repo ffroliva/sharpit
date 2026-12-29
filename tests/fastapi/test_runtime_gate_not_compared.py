@@ -122,6 +122,21 @@ def test_a_count_that_was_used_again_is_in_the_ledger(
 
 
 @gap_and_control
+def test_a_count_made_after_a_freeze_of_the_memory_is_in_the_ledger(
+    planted: Callable[..., Planted], monkeypatch: pytest.MonkeyPatch, gap: bool
+) -> None:
+    clinic = planted()
+    with clinic.client() as client:
+        assert client.get("/owners?name=Davis").status_code == 200
+        monkeypatch.setattr(sqlite, "_out_of_sight", gap)
+        answers = clinic.answers(client)
+    if gap:
+        _refused(*answers, "sqlite3")
+    else:
+        assert _judge(answers).status == "PASS"
+
+
+@gap_and_control
 @pytest.mark.parametrize(
     ("event", "args", "reason"),
     [

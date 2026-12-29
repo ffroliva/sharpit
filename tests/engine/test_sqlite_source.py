@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import logging
+import os
 import re
 import sqlite3
 import subprocess
@@ -761,6 +762,38 @@ def test_an_attach_makes_no_call_for_each_object_or_global(monkeypatch: pytest.M
     del held
     gc.collect()
     assert with_list - _calls(sqlite._count_preexisting) < 5_000
+
+
+@pytest.mark.parametrize(
+    ("steps", "count", "blind"),
+    [
+        (("opened", "frozen"), 0, True),
+        (("frozen", "opened"), 1, False),
+        (("opened",), 1, False),
+        (("opened", "frozen", "unfrozen"), 1, False),
+    ],
+    ids=["after", "before sqlite3 is imported", "never", "taken back"],
+)
+def test_a_scan_that_a_freeze_of_the_memory_blinds_is_told(steps: tuple[str, ...], count: int, blind: bool):
+    """No walk sees what existed at a ``gc.freeze()``. The number of frozen objects does not tell of it: Python 3.12
+    starts with some. The process is its own, for the tests run on a memory that may be frozen, and it starts
+    without ``site``, through which coverage imports sqlite3 first."""
+    code = {
+        "opened": "import sqlite3; early = sqlite3.dbapi2.connect(':memory:')",
+        "frozen": "gc.freeze()",
+        "unfrozen": "gc.unfreeze()",
+    }
+    lines = [
+        "import gc",
+        *(code[step] for step in steps),
+        "from sharpit.engine.sources import sqlite",
+        "sqlite.attach('test')",
+        "print(sqlite.preexisting_connections(), sqlite.is_scan_blind())",
+    ]
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(path for path in sys.path if path)}
+    command = [sys.executable, "-S", "-c", "\n".join(lines)]
+    done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=60)
+    assert done.stdout.split() == [str(count), str(blind)], done.stderr
 
 
 def test_a_scan_raises_no_audit_event_for_each_object_or_global():

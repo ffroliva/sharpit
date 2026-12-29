@@ -455,6 +455,8 @@ class CaptureWiring:
         self._attach_logging()  # after the host's startup: its basicConfig()/dictConfig() has run
         self._attach_sql(ctx)  # the lifespan may have imported SQLAlchemy, or a shutdown removed the listeners
         self._run_attachers(ctx)  # likewise for the lanes' hooks
+        if (gate := dispatch.runtime_gate()) is not None:
+            gate.started(ctx)
 
     def on_first_request(self, ctx: SharpitContext) -> None:
         self._first_run(ctx)
@@ -463,6 +465,8 @@ class CaptureWiring:
         self._run_attachers(ctx)
 
     def detach(self, ctx: SharpitContext) -> None:
+        if not self.detached and (gate := dispatch.runtime_gate()) is not None:
+            gate.stopping(ctx)  # its reports say "disabled" once the sensors are detached
         _keep_sql_sources(ctx)
         sqla.remove(ctx)
         sqlite.detach(sqlite_holder(ctx))

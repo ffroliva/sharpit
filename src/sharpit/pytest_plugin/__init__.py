@@ -180,6 +180,10 @@ def pytest_configure(config: Any) -> None:
             raise
         except Exception as exc:  # noqa: BLE001
             _record_config_hook_failure(config, exc)
+            # without a state nothing judges the gate; the controller counts such a worker as missing
+            if options.runtime_gate and _state(config) is None and not hasattr(config, "workerinput"):
+                text = f"sharpit: the runtime gate could not start ({type(exc).__name__})"
+                raise secret_output.usage_error(text, options.canaries) from None
 
 
 @pytest.hookimpl(trylast=True)  # after -k, -m and --deselect: only the selected items are validated
@@ -273,17 +277,17 @@ def _attach(config: Any) -> None:
     except ValueError as exc:
         raise secret_output.usage_error(str(exc), options.canaries) from exc
     worker = getattr(config, "workerinput", {}).get("workerid", "master")
-    sink = TestSessionSink(worker)
+    sink = TestSessionSink(worker, runtime_gate=bool(options.runtime_gate))
     sink.configure_http(options.http_required_headers, options.http_expected_statuses)
     settings = load_settings({}, os.environ)
     loaded_baseline = None
-    try:
-        from sharpit.engine.testsession import baseline as baseline_io
+    from sharpit.engine.testsession import baseline as baseline_io
 
+    try:
         loaded_baseline = baseline_io.read(options.baseline) if options.baseline else None
     except (OSError, ValueError, RecursionError) as exc:
         # fails closed: the session runs and the unusable baseline is an unknown reason (never sharpit off)
-        reason = f"--sharpit-baseline unusable: {exc}"
+        reason = f"{baseline_io.UNUSABLE}: {exc}"
         sink.facts.sources.append({"name": "baseline", "attached": False, "reason": reason, "limitations": []})
     sink.facts.warnings.extend(warnings)
     sink.facts.warnings.extend(report_masker_warnings(os.environ))

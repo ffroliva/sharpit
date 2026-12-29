@@ -78,6 +78,7 @@ LIMITS = (
         "work without the context of its request, or after the application was shut down, is not compared",
     ),
     Limit("mounted-applications", "a mounted application with a sharpit of its own is judged by its own reports only"),
+    Limit("applications-without-sharpit", "an application without sharpit is not seen, whatever its requests do"),
     Limit(
         "other-arguments",
         "the environment, working directory and input of a command, and the headers and body of an outbound call, are"

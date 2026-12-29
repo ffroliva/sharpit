@@ -20,20 +20,26 @@ with contextlib.suppress(ImportError):  # the no-sqlalchemy CI job
     importlib.import_module("sqlalchemy.orm")
 
 # the cached scan of the sqlite source
-SCAN_CACHE = ("_preexisting", "_count_failed", "_early", "_left_out", "_used_again", "_scanned_at")
+SCAN_CACHE = ("_preexisting", "_count_failed", "_early", "_left_out", "_used_again", "_out_of_sight", "_scanned_at")
 
 
 class WithoutEarlier:
     """``gc`` as the attach scan sees it, minus the connections that existed when the helper ran.
 
-    It holds them, so no id is reused by a connection the inner run opens.
+    It holds them, so no id is reused by a connection the inner run opens. The suite freezes its memory after the
+    collection, which hides nothing but these: the ancestors of the class are given back, whose absence tells the scan
+    of a freeze.
     """
 
     def __init__(self) -> None:
         self._earlier = {id(o): o for o in gc.get_objects() if issubclass(type(o), sqlite3.Connection)}
 
     def get_referrers(self, *objs: Any) -> list[Any]:
-        return [o for o in gc.get_referrers(*objs) if id(o) not in self._earlier]
+        found = [o for o in gc.get_referrers(*objs) if id(o) not in self._earlier]
+        ancestors = sqlite3.Connection.__mro__
+        if sqlite3.Connection in objs and not [o for o in found if o is ancestors]:
+            found.append(ancestors)
+        return found
 
     def __getattr__(self, name: str) -> Any:
         return getattr(gc, name)

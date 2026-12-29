@@ -493,6 +493,7 @@ def capture_scenarios(tmp_path: Path) -> dict[str, Any]:
     }
 
 
+@pytest.mark.usefixtures("no_early_sqlite")
 def test_the_sampling_pages_are_tested_with_the_answers_of_the_server(
     tmp_path: Path, recorded_audit_hook: list[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

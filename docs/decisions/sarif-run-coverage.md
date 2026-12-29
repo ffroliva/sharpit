@@ -3,7 +3,7 @@
 ## Status
 
 Implemented in the pytest SARIF writer (`--sharpit-sarif PATH`). BootUI 2.8.0 has a SARIF writer (`CiSarif`) whose
-notification ids start with `BOOTUI-`. sharpit keeps its own names and its level `note`: a code host tracks an alert by
+notification ids start with `BOOTUI-`. sharpit keeps its own names, and the level `note` for a gap of a completed run: a code host tracks an alert by
 its id, so a renamed id closes every open alert and opens it again.
 
 The runtime counts (`SHARPIT-RUNTIME-COVERAGE` below) are part of the format. A pytest session does not measure them
@@ -27,18 +27,28 @@ A SARIF log carries what the run did not check, without adding a result or chang
 - `runs[0].properties.baseline`, only when the run used a baseline: `baselineSha256` (the digest of the file read), and
   the counts `new`, `present`, `fixed` and `inconclusive`, with BootUI's names. A count the run cannot give is `null`:
   `fixed` and `inconclusive` in a partial run, `fixed` when an advisor did not assess the whole application.
-- `runs[0].invocations`: one invocation with `executionSuccessful: true` and a `toolExecutionNotifications` list of
-  `note`-level notifications:
+- `runs[0].properties.runtimeGate`, only when the run asked for the runtime gate: the entries of the report's
+  `runtimeGate`, with the whole text of a pass.
+- `runs[0].invocations`: one invocation with `executionSuccessful` and a `toolExecutionNotifications` list.
+  `executionSuccessful` is `false` when the run could not do what it was told to: a kind of the runtime gate was not
+  assessed, or the baseline could not be read. It is `true` otherwise. Both are decided from what masking leaves alone,
+  so a declared secret that holds the words of a reason or a status does not change them. The notifications are of level
+  `note`, except the last two:
   - `SHARPIT-ADVISOR-NOT-CHECKED` for each advisor not checked whose report entry is `UNKNOWN` or `SKIPPED`;
   - `SHARPIT-ADVISOR-PARTIAL` for each advisor assessed in part;
   - `SHARPIT-RUNTIME-COVERAGE`, once, when the report has a `runtimeCoverage` and one of its counts is above zero or
     unknown. The note gives all four and writes `unknown` for a missing one;
-  - `SHARPIT-BASELINE-INCONCLUSIVE`, once, when the comparison left entries inconclusive.
+  - `SHARPIT-BASELINE-INCONCLUSIVE`, once, when the comparison left entries inconclusive;
+  - `SHARPIT-BASELINE-UNUSABLE`, level `error`, when the baseline could not be read, with the reason;
+  - `SHARPIT-RUNTIME-GATE-NOT-ASSESSED`, level `warning`, for each kind that was not assessed, with the reason.
 
   Not-checked notes come first, in registry order, then partial notes, in report order, then the runtime coverage note,
-  then the baseline note.
+  then the baseline notes, then those of the runtime gate.
   Warnings produce no notification. An advisor that assessed one application is checked, so it gets no not-checked note even when another
   application's entry is `UNKNOWN`.
+
+A violation of the runtime gate is a result of level `error`, as in BootUI, with one logical location for each call site
+and no file: a call site names a module and a function. It has no fingerprint, because no baseline accepts it.
 
 The driver lists each rule once, by id, with BootUI's fields: `name`, `shortDescription`, `defaultConfiguration.level`
 and the advisor as a tag. Each result points at its rule with `ruleIndex`. A rule takes the level of its most severe
@@ -65,15 +75,16 @@ the SARIF file has no other place to learn it. Notifications fire only for gaps 
 none: the advisors that never run under pytest and the standing source limitations are listed in the properties but
 raise no note. One engine function (`unchecked_advisors` in `sharpit.engine.testsession.outcome`) feeds both the
 terminal line and the SARIF list, so the two cannot drift. `note` matches #328 and jdubois/boot-ui#1794; the gate
-outcome is unchanged, so these are not warnings or errors. `executionSuccessful` is always `true`: the run completed,
-and its gaps are reported, not failed.
+outcome is unchanged, so these are not warnings or errors, and they leave `executionSuccessful` at `true`: the run
+completed, and its gaps are reported, not failed. A gate that was asked for and not assessed, and a named baseline that
+could not be read, do change the outcome. A reader that sees only the results would take their absence for a pass.
 
 A session that measured no runtime coverage raises no note for it, as the standing source limitations raise none: the
 `null` counts in the properties say that nothing was measured.
 
 ## Consequences
 
-The names are sharpit-namespaced and stay as they are. The JSON report (`sharpit-report/1`) is unchanged: SARIF derives everything from it. How a code
+The names are sharpit-namespaced and stay as they are. SARIF derives everything from it. How a code
 host shows `toolExecutionNotifications` and run properties is not verified.
 
 ## Enforced by

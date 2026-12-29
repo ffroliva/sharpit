@@ -283,6 +283,7 @@ def test_a_credential_value_is_redacted_wherever_the_request_runs_its_code(
     assert sinks["rows"] == []
 
 
+@pytest.mark.usefixtures("no_early_sqlite")
 @pytest.mark.parametrize(
     "query",
     ["token=" + "plain-" * 50, "&".join(f"p{i}=value{i:02d}" for i in range(32)) + "&token=plainword"],
@@ -306,6 +307,7 @@ def test_a_credential_value_that_is_shown_as_it_is_is_told(tmp_path: Path, hook:
     assert report["requestValueChecksSkipped"] == 1
 
 
+@pytest.mark.usefixtures("no_early_sqlite")
 @pytest.mark.parametrize(
     "query",
     [
@@ -333,6 +335,7 @@ def test_a_credential_value_that_was_not_read_is_a_skipped_check(tmp_path: Path,
     assert report["requestValueChecksSkipped"] == 1
 
 
+@pytest.mark.usefixtures("no_early_sqlite")
 def test_a_short_value_that_reaches_a_file_is_in_no_figure(tmp_path: Path, hook: Hook) -> None:
     app, handle = _sinks_app(tmp_path, hook)
     with _client(app) as client:

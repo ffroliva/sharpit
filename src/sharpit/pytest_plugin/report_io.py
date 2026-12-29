@@ -21,6 +21,7 @@ from sharpit.engine.testsession.facts import TestFacts, finding_from
 from sharpit.engine.testsession.finish import HOOK_FAILURE_PREFIX, GateOptions, finish, masked_report
 from sharpit.engine.testsession.sink import report_masker
 from sharpit.pytest_plugin import secret_output
+from sharpit.pytest_plugin.session import record_runtime_gate
 
 
 def write_report(state: Any, session: Any, exitstatus: int) -> None:
@@ -58,6 +59,7 @@ def write_report(state: Any, session: Any, exitstatus: int) -> None:
                 partial_run=state.partial,
                 baseline=None if state.baseline_observed is None else frozenset(state.baseline_observed),
                 secret_output=bool(state.options.canaries),
+                runtime_gate=state.options.runtime_gate,
             ),
             version=__version__,
             now_ms=time.time_ns() // 1_000_000,
@@ -104,6 +106,7 @@ def write_report_files(state: Any, data: dict[str, Any]) -> None:
 def _report_parts(plugin: Any, session: Any, state: Any, facts: Any) -> list[Any]:
     if plugin._xdist_controller(session.config, state):
         return state.parts
+    record_runtime_gate(facts, state.sink)
     plugin._advisors(state)
     return [facts]
 
@@ -187,21 +190,26 @@ def _apply_baseline(state: Any, data: dict[str, Any], tests: Sequence[TestFacts]
     }
 
 
-def _baseline_failures(sources: Sequence[Mapping[str, Any]]) -> list[str]:
-    return [source["reason"] for source in sources if source["name"] == "baseline" and not source["attached"]]
+def _unusable_baselines(state: Any, data: Mapping[str, Any]) -> list[str]:
+    """Why a process could not read the baseline. Under xdist the controller's own sources are not in the report."""
+    sources = [*state.sink.facts.sources, *data["sources"]]
+    found = [source["reason"] for source in sources if source["name"] == "baseline" and not source["attached"]]
+    return list(dict.fromkeys(found))
 
 
 def _record_baseline_failure(state: Any, data: dict[str, Any]) -> None:
-    """The run says why it failed. Under xdist the controller's own sources are not in the report."""
-    for reason in dict.fromkeys(_baseline_failures([*state.sink.facts.sources, *data["sources"]])):
+    """The run says why it failed."""
+    for reason in _unusable_baselines(state, data):
         _unknown(data, reason)
 
 
 def _allows_unknown(state: Any, data: Mapping[str, Any]) -> bool:
     """``--sharpit-allow-unknown``, except for a named baseline that some process of the run could not read: without
-    it every accepted finding is neither accepted nor new, so the run ends as an error."""
-    failed = _baseline_failures([*state.sink.facts.sources, *data["sources"]])
-    return state.options.allow_unknown and not failed
+    it every accepted finding is neither accepted nor new, so the run ends as an error. Nor does it cover a runtime gate
+    that was not assessed: the run was told to fail on what the gate could not tell."""
+    failed = _unusable_baselines(state, data)
+    not_assessed = any(gate["status"] == "NOT_ASSESSED" for gate in data.get("runtimeGate", ()))
+    return state.options.allow_unknown and not failed and not not_assessed
 
 
 _ENDED = (pytest.ExitCode.OK, pytest.ExitCode.TESTS_FAILED)
@@ -223,7 +231,8 @@ def _write_sarif(state: Any, data: dict[str, Any], masker: Any) -> None:
     if not state.options.sarif:
         return
     try:
-        sarif.write_sarif(state.options.sarif, secret_output.shown(state, data), masker)
+        shown, unusable = secret_output.shown(state, (data, _unusable_baselines(state, data)))
+        sarif.write_sarif(state.options.sarif, shown, masker, unusable)
     except OSError as exc:
         _unknown(data, f"SARIF write failed: {exc}")
 

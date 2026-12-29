@@ -5,6 +5,11 @@ resolved. aiohttp puts the final URL together inside ``ClientSession``, and ``Ba
 function given it, once for each redirect. Every client is a watcher of its own: one that was renamed, or a coroutine
 that cannot be watched beside another tool, leaves the others on.
 
+``AsyncClient.send`` is such a coroutine. It calls the plain ``_build_request_auth`` with the same request, once and
+before it sends anything, so that method is its stand-in. ``_transport_for_url`` is none: respx replaces it, and the
+text a call was given is out of reach there. aiohttp has none for ``connect``: ``ClientRequest.update_host`` is called
+before a client middleware can change the request, and for a proxy's request too.
+
 A request is read only when it is exactly of the library's own type, and from its stored fields: no property, method or
 ``str()`` of it runs. The user name and password of a URL are left out before it is compared.
 """
@@ -16,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from sharpit.engine.sensors.sinks.checks import CheckGroup, GroupSpec
 from sharpit.engine.sensors.sinks.url import MAX_FIRST_LINE, SEPARATOR, Url, bounded_parts, match_text_from_parts
-from sharpit.engine.sensors.sinks.watch import Argument, Watch, WatchHub, hub, library_argument, library_type
+from sharpit.engine.sensors.sinks.watch import Argument, StandIn, Watch, WatchHub, hub, library_argument, library_type
 
 if TYPE_CHECKING:
     from types import FrameType
@@ -93,7 +98,9 @@ def _client(name: str, watch: Watch) -> GroupSpec:
 def _httpx(library: str, client: str) -> GroupSpec:
     request = (Argument("request", library=(library, "Request")),)
     read = partial(_httpx_url, library)
-    return _client(f"{library}.{client}", Watch(library, f"{client}.send", read, request, requests_only=True))
+    stand_in = StandIn(f"{client}._build_request_auth", "Client") if client == "AsyncClient" else None
+    watch = Watch(library, f"{client}.send", read, request, requests_only=True, stand_in=stand_in)
+    return _client(f"{library}.{client}", watch)
 
 
 CLIENTS = (
