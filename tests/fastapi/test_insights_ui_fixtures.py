@@ -622,6 +622,11 @@ def _capture_sources_off_and_unobserved(tmp_path: Path, monkeypatch: pytest.Monk
     }
 
 
+def _without_column_labels(sql: str) -> str:
+    """SQLAlchemy 2.0 labels the columns when it loads an expired object again (``items.id AS items_id``), not 2.1."""
+    return re.sub(r"\b(\w+)\.(\w+) AS \1_\2\b", r"\1.\2", sql)
+
+
 def _normalize_timeline_item(raw: dict[str, Any], idx: int) -> dict[str, Any]:
     item = dict(raw)
     item["offsetMillis"] = idx + 1
@@ -631,6 +636,8 @@ def _normalize_timeline_item(raw: dict[str, Any], idx: int) -> dict[str, Any]:
         item["thread"] = "MainThread"
     if item.get("source") == "transaction" and isinstance(item.get("label"), str):
         item["label"] = re.sub(r":\d+\b", ":1", item["label"])
+    if item.get("source") == "sql" and isinstance(item.get("label"), str):
+        item["label"] = _without_column_labels(item["label"])
     return item
 
 
@@ -730,7 +737,13 @@ def _capture_timelines(tmp_path: Path) -> dict[str, Any]:
     ]
     live_profile["sql"] = []
     live_profile["sqlGroups"] = [
-        {**g, "totalDurationMillis": 2 * g["executions"], "maxDurationMillis": 2, "callSites": ["app.py:1"]}
+        {
+            **g,
+            "sql": _without_column_labels(g["sql"]),
+            "totalDurationMillis": 2 * g["executions"],
+            "maxDurationMillis": 2,
+            "callSites": ["app.py:1"],
+        }
         for g in live_profile["sqlGroups"]
     ]
     live_profile["timing"] = {
