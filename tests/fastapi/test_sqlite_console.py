@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.pytest_plugin.inprocess import WithoutEarlier
 
 from fastapi import FastAPI
 from sharpit import attach_sql_sources, detach_sql_sources, install
@@ -91,6 +92,73 @@ def test_console_shows_a_connection_opened_between_two_installations():
     assert sqlite.preexisting_connections() == before + 1
     assert sqlite.EARLY_CONNECTIONS in tools.sql_trace_report(second.context)["warnings"]
     early.close()
+
+
+REQUEST_VALUES = {"agent_security_sinks_request_values": True}  # without a sensor: no audit hook is added
+
+
+@pytest.fixture
+def scans(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[None]]:
+    """The scans made. Each finds a connection in the pool of an engine and a closed one, and counts neither."""
+    sa = pytest.importorskip("sqlalchemy")
+    monkeypatch.setattr(sqlite, "gc", WithoutEarlier())  # those of other tests may go in between
+    sqlite.detach_all()
+    engine = sa.create_engine("sqlite://")
+    engine.connect().close()
+    closed = sqlite3.dbapi2.connect(":memory:")
+    closed.close()
+    made: list[None] = []
+    real = sqlite._scan
+
+    def scan() -> tuple[int, bool, list[str]]:
+        made.append(None)
+        return real()
+
+    monkeypatch.setattr(sqlite, "_scan", scan)
+    yield made
+    engine.dispose()
+    closed.close()
+
+
+@pytest.mark.needs_sqlalchemy
+@pytest.mark.parametrize(("options", "expected"), [({}, 1), (REQUEST_VALUES, 4)], ids=["off", "request-values"])
+def test_only_installations_with_request_values_scan_each_time(
+    scans: list[None], options: dict[str, Any], expected: int
+):
+    """An application installed for each test of a suite, beside an engine on SQLite, pays for one walk."""
+    for _ in range(4):
+        _install(**options).uninstall_capture()
+    assert len(scans) == expected
+
+
+@pytest.mark.needs_sqlalchemy
+@pytest.mark.parametrize(("options", "expected"), [({}, 1), (REQUEST_VALUES, 4)], ids=["off", "request-values"])
+def test_only_an_early_attach_with_request_values_scans_each_time(
+    scans: list[None], options: dict[str, Any], expected: int
+):
+    for _ in range(4):
+        attach_sql_sources(enabled="ON", **options)
+        detach_sql_sources()
+    assert len(scans) == expected
+
+
+@pytest.mark.needs_sqlalchemy
+@pytest.mark.usefixtures("scans")
+@pytest.mark.parametrize("beside", [False, True])
+def test_an_installation_with_request_values_counts_what_one_without_them_did_not_notice(beside: bool):
+    closed = sqlite3.dbapi2.connect(":memory:")
+    closed.close()
+    _install().uninstall_capture()
+    closed.__init__(":memory:")  # open again: the number of references stays as it is
+    other = _install()
+    not_noticed = sqlite.preexisting_connections()
+    if not beside:
+        other.uninstall_capture()
+    _install(**REQUEST_VALUES)
+    noticed = sqlite.preexisting_connections()
+    closed.close()
+    assert not_noticed == 0
+    assert noticed == 1
 
 
 def test_console_positional_secret_masked_when_capture_on():

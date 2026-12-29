@@ -471,20 +471,96 @@ def test_an_attach_that_is_undone_while_the_memory_is_walked_leaves_nothing(monk
     assert len(calls) == 2
 
 
+def _left_out(owned: bool) -> Any:
+    """A holder of a connection that a scan sees and does not count: one of an owner, or a closed one."""
+    if owned:
+        return _owner_in("aiosqlite.core")
+    closed = sqlite3.dbapi2.connect(":memory:")
+    closed.close()
+    return types.SimpleNamespace(con=closed)
+
+
 @pytest.mark.usefixtures("no_leftovers")
 @pytest.mark.parametrize("owned", [False, True])
-def test_a_scan_that_left_a_connection_out_is_not_used_again(owned: bool, monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize(("exact", "scans"), [(True, 3), (False, 1)])
+def test_only_an_exact_attach_does_not_use_a_scan_again_that_left_a_connection_out(
+    exact: bool, scans: int, owned: bool, monkeypatch: pytest.MonkeyPatch
+):
     """The closed one can be opened again, and that of an owner can go while one of the application comes: neither
-    changes the number of references."""
+    changes the number of references. A walk for each attach is the price, which only the runtime gate needs."""
     calls = _scan_calls(monkeypatch)
-    holder = _owner_in("aiosqlite.core") if owned else types.SimpleNamespace(con=sqlite3.dbapi2.connect(":memory:"))
-    if not owned:
-        holder.con.close()
+    holder = _left_out(owned)
     for _ in range(3):
-        sqlite.attach(HOLDER)
+        sqlite.attach(HOLDER, exact=exact)
         sqlite.detach(HOLDER)
     holder.con.close()
-    assert len(calls) == 3
+    assert len(calls) == scans
+
+
+def _come_unnoticed(holder: Any, owned: bool) -> sqlite3.Connection:
+    """An open connection of the application comes, and the number of references stays as it is."""
+    if owned:
+        holder.con.close()
+        del holder.con
+        return sqlite3.dbapi2.connect(":memory:")
+    holder.con.__init__(":memory:")
+    return holder.con
+
+
+@pytest.mark.usefixtures("no_leftovers")
+@pytest.mark.parametrize("owned", [False, True])
+@pytest.mark.parametrize("beside", [False, True])
+def test_an_exact_attach_after_a_scan_was_used_again_counts_every_connection(beside: bool, owned: bool):
+    """Also ``beside`` the holder that used the scan again and is still attached."""
+    sqlite.detach_all()
+    holder = _left_out(owned)
+    sqlite.attach("other", exact=False)
+    before = sqlite.preexisting_connections()
+    sqlite.detach("other")
+    early = _come_unnoticed(holder, owned)
+    sqlite.attach("other", exact=False)
+    not_noticed = sqlite.preexisting_connections(), sqlite.is_scan_used_again()
+    if not beside:
+        sqlite.detach("other")
+    sqlite.attach(HOLDER)
+    noticed = sqlite.preexisting_connections(), sqlite.is_scan_used_again()
+    early.close()
+    assert not_noticed == (before, True)
+    assert noticed == (before + 1, False)
+
+
+@pytest.mark.usefixtures("no_leftovers")
+def test_an_exact_holder_beside_another_uses_the_scan_made_for_that_one(monkeypatch: pytest.MonkeyPatch):
+    """It was made after the patch, so it is as exact as one of its own; and a holder attaches more than once."""
+    calls = _scan_calls(monkeypatch)
+    holder = _left_out(owned=False)
+    sqlite.attach("other", exact=False)
+    sqlite.attach(HOLDER)
+    sqlite.attach(HOLDER)
+    assert len(calls) == 1
+    assert sqlite.is_scan_used_again() is False
+    del holder
+
+
+@pytest.mark.usefixtures("no_leftovers")
+def test_the_count_is_a_gap_while_an_exact_holder_beside_another_has_it_made(monkeypatch: pytest.MonkeyPatch):
+    sqlite.detach_all()
+    holder = _left_out(owned=False)
+    for _ in range(2):
+        sqlite.detach("other")
+        sqlite.attach("other", exact=False)
+    told: list[list[str]] = []
+    real = sqlite._scan
+
+    def scan() -> tuple[int, bool, list[str]]:
+        told.append(sqlite.limitations())
+        return real()
+
+    monkeypatch.setattr(sqlite, "_scan", scan)
+    sqlite.attach(HOLDER)
+    assert told == [[sqlite.COUNT_FAILED]]
+    assert sqlite.limitations() == []
+    del holder
 
 
 def test_a_scan_keeps_nothing_of_a_closed_connection_alive():

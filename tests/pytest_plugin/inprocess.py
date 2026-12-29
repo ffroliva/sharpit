@@ -19,7 +19,8 @@ from sharpit.engine.testsession import outcome
 with contextlib.suppress(ImportError):  # the no-sqlalchemy CI job
     importlib.import_module("sqlalchemy.orm")
 
-SCAN_CACHE = ("_preexisting", "_count_failed", "_early", "_scanned_at")  # the sqlite source's cached scan
+# the cached scan of the sqlite source
+SCAN_CACHE = ("_preexisting", "_count_failed", "_early", "_left_out", "_used_again", "_scanned_at")
 
 
 class WithoutEarlier:

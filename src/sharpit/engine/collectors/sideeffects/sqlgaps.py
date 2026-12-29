@@ -21,7 +21,9 @@ def sources_not_recorded(ctx: SharpitContext) -> list[str]:
     found: list[str] = []
     if sqla.SQLALCHEMY in sys.modules and (sqla.SQLALCHEMY in suspended or not sqla.following_statements(ctx)):
         found.append(sqla.SQLALCHEMY)
-    untraced = not sqla.sqlite3_traced(ctx) or sqlite.is_replaced() or sqlite.limitations()
+    # a count that was used again may miss a connection, whoever attached the source: never the ground of a pass
+    uncounted = sqlite.is_scan_used_again() or sqlite.limitations()
+    untraced = not sqla.sqlite3_traced(ctx) or sqlite.is_replaced() or uncounted
     if sqlite.AVAILABLE and (sqla.SQLITE3 in suspended or untraced):
         found.append(sqla.SQLITE3)
     # only a new connection can be seen, or not even that: without an engine that uses it, nothing vouches for it
