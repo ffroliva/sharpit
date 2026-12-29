@@ -7,6 +7,15 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Runtime Insights displays `unlistedReason` when an unlisted observation is opened, formats machine and call-site
+  evidence columns in monospace, states the omitted row count when an evidence table is truncated, links exemplar
+  request ids to `#/activity?request=<id>`, matches check titles and limitations in search, and recognizes `EVALUATED`
+  and `NOT_APPLICABLE` check statuses in styling and empty-list coverage notices.
+- Live Activity fetches `GET /sharpit/api/activity/request/{id}/journal` in the request profile drawer and renders
+  route standing, a null-safe SQLAlchemy ORM session summary, the ordered request timeline (outbound HTTP calls, ORM
+  flushes, SQL, connections, transactions, logs, and GC pauses worded as completed during the request), touched
+  resources, and deduplicated notes, with incomplete-timeline wording when adaptive sampling did not select the
+  request's children.
 - The `transaction-across-remote-call` Runtime Insights check, ported from BootUI, reports a transaction that was still
   open when an outbound HTTP or AI call of 20 ms or more started: the line that opened it, the call, how long the
   connection was held and, when the pool size is known, the request rate at which the route alone would use every

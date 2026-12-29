@@ -6,6 +6,18 @@
   import { trapTab } from '../lib/focusTrap';
   import { loader } from '../lib/load.svelte';
   import {
+    emptyTimelineMessage,
+    extraJournalNotes,
+    gcPauseLabel,
+    gcPauseTiming,
+    isJournalProfile,
+    ormSummary,
+    routeStanding,
+    timelineBar,
+    timelineTiming,
+    touchedGroups,
+  } from '../lib/requestTimeline';
+  import {
     NOT_SELECTED_PROFILE_WARNING,
     UNKNOWN_SAMPLED_PROFILE_WARNING,
     encodeRequestIdPath,
@@ -17,7 +29,7 @@
   import { scrollable } from '../lib/scrollable';
   import { openStream } from '../lib/sse';
   import { clock } from '../lib/status';
-  import type { ActivityEntry, ActivityReport, RequestProfile } from '../lib/types';
+  import type { ActivityEntry, ActivityReport, RequestJournalProfile, RequestProfile } from '../lib/types';
 
   let { q = '', request = '' }: { q?: string; request?: string } = $props();
 
@@ -29,6 +41,8 @@
   let profileError = $state<string | null>(null);
   let profileId = $state<string | null>(null);
   let profileLoading = $state(false);
+  let journal = $state<RequestJournalProfile | null>(null);
+  let journalLoading = $state(false);
   let drawer = $state<HTMLDialogElement>();
   let opener: HTMLElement | null = null;
   let pointerStartedOnBackdrop = false;
@@ -69,6 +83,8 @@
     profileLoading = true;
     profile = null;
     profileError = null;
+    journal = null;
+    journalLoading = false;
     if (!wasOpen && drawer) {
       showDialog(drawer);
       drawer.focus();
@@ -77,6 +93,7 @@
       const next = await get<RequestProfile>(`activity/request/${encodeRequestIdPath(id)}`);
       if (seq !== profileSeq || profileId === null) return;
       profile = next;
+      if (next.available) void loadJournal(next.request?.requestId ?? id, seq);
     } catch (e) {
       if (seq !== profileSeq || profileId === null) return;
       profileError = errorText(e);
@@ -85,6 +102,19 @@
         profileLoading = false;
         drawer?.focus(); // BootUI's focusDrawer(): focus moves to the drawer after every load, stepping included
       }
+    }
+  }
+
+  async function loadJournal(id: string, seq: number) {
+    journalLoading = true;
+    try {
+      const loaded = await get<unknown>(`activity/request/${encodeRequestIdPath(id)}/journal`);
+      if (seq !== profileSeq || profileId === null) return;
+      if (isJournalProfile(loaded)) journal = loaded;
+    } catch {
+      // Older or journal-disabled servers degrade cleanly: the base request profile remains visible.
+    } finally {
+      if (seq === profileSeq && profileId !== null) journalLoading = false;
     }
   }
 
@@ -103,6 +133,8 @@
     profileLoading = false;
     profile = null;
     profileError = null;
+    journal = null;
+    journalLoading = false;
     if (drawer) hideDialog(drawer);
     const target = opener;
     opener = null;
@@ -130,6 +162,16 @@
   const notSelected = $derived(report.data !== null && hasNotSelectedRequests(report.data.sampling));
   const lookupId = $derived(isRequestIdCandidate(query) ? query.trim() : null);
   const sampleState = $derived(requestSamplingState(profile));
+  const orm = $derived(ormSummary(journal?.orm));
+  const standing = $derived(routeStanding(journal?.routeComparison));
+  const touched = $derived(touchedGroups(journal?.touched));
+  const extraNotes = $derived(extraJournalNotes(profile?.notes ?? [], journal?.notes ?? []));
+  const barTone = (sev: string) => {
+    const upper = sev.toUpperCase();
+    if (upper === 'ERROR') return 'danger';
+    if (upper === 'WARN' || upper === 'SLOW') return 'warn';
+    return 'ok';
+  };
 </script>
 
 <svelte:window onkeydown={profileId !== null ? onWindowKeydown : undefined} />
@@ -289,7 +331,92 @@
         </div>
       {/if}
       {#each profile.exceptions as x}<p class="danger sm">{x.exceptionClassName}: {x.message}</p>{/each}
+      {#if journalLoading && !journal}
+        <p class="sm muted" role="status">Loading timeline…</p>
+      {:else if journal}
+        {#if !journal.available}
+          <p class="sm muted">{journal.unavailableReason ?? 'Runtime journal timeline unavailable.'}</p>
+        {:else}
+          {#if standing || orm}
+            <dl class="facts sm journal-facts">
+              {#if standing}
+                <dt>Against its route</dt>
+                <dd><span class:warn={standing.slow}>{standing.standing}</span> <span class="muted">· {standing.figures}</span></dd>
+              {/if}
+              {#if orm}
+                <dt>ORM</dt>
+                <dd><span class:warn={orm.warn}>{orm.sessions}</span> <span class="muted">· {orm.details}</span></dd>
+              {/if}
+            </dl>
+          {/if}
+          <section class="journal-section" aria-label="Request timeline">
+            <h2>Timeline</h2>
+            {#if journal.timeline.length === 0 && journal.gcPauses.length === 0}
+              <p class="sm muted journal-pad">{emptyTimelineMessage(sampleState)}</p>
+            {:else}
+              <ol class="timeline sm">
+                {#each journal.timeline as item}
+                  {@const bar = timelineBar(item.offsetMillis, item.durationMicros, journal.durationMicros)}
+                  <li class="timeline-row">
+                    <span class="tag mono timeline-source">{item.source}</span>
+                    <span class="timeline-work">
+                      <code class="timeline-label">{item.label}</code>
+                      {#if item.detail}<span class="muted"> · {item.detail}</span>{/if}
+                    </span>
+                    <span class="timeline-track" aria-hidden="true">
+                      {#if bar}
+                        <span
+                          class={`timeline-bar ${barTone(item.severity)}`}
+                          class:instant={bar.width === null}
+                          style:left={`${bar.left}%`}
+                          style:width={bar.width === null ? undefined : `${bar.width}%`}
+                        ></span>
+                      {/if}
+                    </span>
+                    <span class="timeline-when num muted">{timelineTiming(item)}</span>
+                  </li>
+                {/each}
+                {#each journal.gcPauses as pause}
+                  {@const bar = pause.retained ? timelineBar(pause.offsetMillis, pause.pauseMillis == null ? null : pause.pauseMillis * 1_000, journal.durationMicros) : null}
+                  <li class="timeline-row">
+                    <span class="tag mono timeline-source">gc</span>
+                    <span class="timeline-work">
+                      <span class="timeline-label">{gcPauseLabel(pause)}</span>
+                      {#if pause.cause}<span class="muted"> · {pause.cause}</span>{/if}
+                    </span>
+                    <span class="timeline-track" aria-hidden="true">
+                      {#if bar}
+                        <span
+                          class="timeline-bar gc"
+                          class:instant={bar.width === null}
+                          style:left={`${bar.left}%`}
+                          style:width={bar.width === null ? undefined : `${bar.width}%`}
+                        ></span>
+                      {/if}
+                    </span>
+                    <span class="timeline-when num muted">{gcPauseTiming(pause)}</span>
+                  </li>
+                {/each}
+              </ol>
+            {/if}
+          </section>
+          {#if touched.length}
+            <section class="journal-section" aria-label="Touched resources">
+              <h2>Touched</h2>
+              <dl class="facts sm journal-facts">
+                {#each touched as group}
+                  <dt>{group.label}</dt>
+                  <dd class="touched-values">
+                    {#each group.values as val}<code class="touched-item">{val}</code>{/each}
+                  </dd>
+                {/each}
+              </dl>
+            </section>
+          {/if}
+        {/if}
+      {/if}
       {#each profile.notes as n}<p class="sm muted">{n}</p>{/each}
+      {#each extraNotes as n}<p class="sm muted">{n}</p>{/each}
     {/if}
     </div>
   {/if}
@@ -312,4 +439,41 @@
   .bar { height: 6px; margin: 0 var(--s4) var(--s2); background: var(--line); border-radius: 2px; overflow: hidden; }
   .bar span { display: block; height: 100%; background: var(--accent); }
   .profile-nav { display: inline-flex; gap: var(--s2); }
+  .journal-section { border-top: 1px solid var(--line); padding-bottom: var(--s2); }
+  .journal-facts { padding: var(--s2) var(--s4); }
+  .journal-pad { margin: 0; padding: 0 var(--s4) var(--s2); }
+  .timeline { list-style: none; margin: 0; padding: 0; }
+  .timeline-row {
+    display: grid;
+    grid-template-columns: 6.5rem minmax(0, 1.4fr) minmax(80px, 1fr) auto;
+    gap: var(--s2);
+    align-items: center;
+    padding: var(--s1) var(--s4);
+    border-top: 1px solid var(--line);
+  }
+  .timeline-source { justify-self: start; color: var(--muted); }
+  .timeline-work { min-width: 0; overflow-wrap: anywhere; }
+  .timeline-label { overflow-wrap: anywhere; }
+  .timeline-track { position: relative; height: 12px; background: var(--rail); border-radius: 2px; }
+  .timeline-bar { position: absolute; top: 2px; bottom: 2px; min-width: 2px; border-radius: 2px; } /* optical inset inside track */
+  .timeline-bar.ok { background: var(--ok); }
+  .timeline-bar.warn { background: var(--warn); }
+  .timeline-bar.danger { background: var(--danger); }
+  .timeline-bar.gc { background: var(--muted); }
+  .timeline-bar.instant { width: 2px; }
+  .timeline-when { white-space: nowrap; }
+  .touched-values { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s2); }
+  .touched-item { overflow-wrap: anywhere; }
+  @media (max-width: 720px) {
+    .journal-facts { padding: var(--s2); grid-template-columns: 1fr; gap: var(--s1); }
+    .journal-pad { padding: 0 var(--s2) var(--s2); }
+    .timeline-row {
+      grid-template-columns: auto 1fr;
+      padding: var(--s2);
+      gap: var(--s1) var(--s2);
+    }
+    .timeline-when { grid-row: 1; grid-column: 2; justify-self: end; }
+    .timeline-work { grid-column: 1 / -1; }
+    .timeline-track { grid-column: 1 / -1; }
+  }
 </style>
