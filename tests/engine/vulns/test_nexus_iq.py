@@ -12,6 +12,7 @@ import json
 import secrets
 import threading
 import time
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
@@ -558,20 +559,23 @@ def test_references_are_twenty_distinct_web_addresses(serve: Serve, scan: Scan) 
 
 
 def test_a_long_answer_is_read_in_linear_time() -> None:
+    from tests.masking.test_masking_scales_linearly import _assert_linear
+
     from sharpit.engine.collectors.vulns.nexus_iq_wire import read_components, read_detail
 
-    def seconds(count: int) -> float:
-        listed = [component("lib", "1.0.0", *(issue(f"A-{n}") for n in range(count)))]
-        names = detail("A-1", vulnIds=[f"N-{n}" for n in range(count)], severityScores=[{"vector": CVSS3}] * count)
-        best = 60.0
-        for _ in range(5):
-            started = time.perf_counter()
-            read_components({"componentDetails": listed}, [coordinate("lib", "1.0.0")])
-            read_detail(names, "A-1")
-            best = min(best, time.perf_counter() - started)
-        return best
+    asked = [coordinate("lib", "1.0.0")]
 
-    assert seconds(16_000) < 10 * seconds(4_000)  # four times the size; quadratic is sixteen
+    def entry_at(count: int) -> Callable[[str], object]:
+        listed = {"componentDetails": [component("lib", "1.0.0", *(issue(f"A-{n}") for n in range(count)))]}
+        names = detail("A-1", vulnIds=[f"N-{n}" for n in range(count)], severityScores=[{"vector": CVSS3}] * count)
+
+        def run(_text: str) -> None:
+            read_components(listed, asked)
+            read_detail(names, "A-1")
+
+        return run
+
+    _assert_linear(entry_at, lambda _size: "", (8_000, 16_000))
 
 
 # BootUI VulnerabilityProvider.publicNetworkDefault: a private server is no consent to send identifiers to FIRST
