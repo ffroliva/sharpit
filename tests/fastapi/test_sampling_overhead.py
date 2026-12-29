@@ -29,9 +29,9 @@ from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSetti
 from sharpit.fastapi.adapter import SharpitHandle
 from sharpit.fastapi.capture import _sampled, wiring_of  # pyright: ignore[reportPrivateUsage]
 
-DECISION_BUDGET_US: float | None = None
-UNSAMPLED_REQUEST_BUDGET_US: float | None = None
-UNSAMPLED_SQL_REQUEST_BUDGET_US: float | None = None
+DECISION_BUDGET_US = 8.6  # twice the highest quiet-machine base (4.32 µs), rounded down; overhead-budgets.md
+UNSAMPLED_REQUEST_BUDGET_US = 150.0  # twice the highest quiet-machine base (76.78 µs), rounded down
+UNSAMPLED_SQL_REQUEST_BUDGET_US = 770.0  # twice the highest quiet-machine base (385.12 µs), rounded down
 
 DEFAULT_SETTINGS = SamplingSettings()
 SECOND_NS = 1_000_000_000
@@ -168,8 +168,7 @@ def _decision_round_ns(journal: RuntimeJournal, scope: dict[str, Any], calls: in
     return (time.perf_counter_ns() - started) / calls
 
 
-def _enforce_budget(name: str, result: Paired, budget_us: float | None) -> None:
-    assert budget_us is not None, "budget not measured"
+def _enforce_budget(name: str, result: Paired, budget_us: float) -> None:
     check_budget(name, result, budget_us * 1_000, "µs", 1_000)
 
 

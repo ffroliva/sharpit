@@ -142,7 +142,9 @@ class SharpitSettings:
     runtime_journal_max_bytes: int = 32 * 1024 * 1024
     runtime_journal_queue_capacity: int = 10_000
     runtime_journal_sources: tuple[str, ...] = _JOURNAL_SOURCES
-    # BootUI RequestSamplingSettings; BootUI's default is on
+    # BootUI RequestSamplingSettings defaults to on. Off by default: an unsampled 10-statement request still costs
+    # more than half of a sampled one (0.56 to 0.66 of total request time in best rounds, 0.48 to 0.74 median;
+    # 0.35 to 0.47 of capture overhead alone, 0.31 to 0.52 median), and sampling skips request-value checks.
     runtime_journal_sampling_enabled: bool = False
     runtime_journal_sampling_threshold_per_second: int = 100
     runtime_journal_sampling_target_per_second: int = 50
