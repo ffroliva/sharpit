@@ -209,9 +209,15 @@ def _partial_facts(state: Any, session: Any) -> dict[str, Any]:
     }
 
 
+def record_runtime_gate(facts: Any, sink: Any) -> None:
+    """What the runtime gate read in this process, for a session that asked for it."""
+    if sink.runtime_gate is not None:
+        facts.runtime_gate = sink.runtime_gate.facts()
+
+
 def _finish_worker(plugin: Any, state: Any, session: Any, local_partial: dict[str, Any]) -> None:
     try:
-        plugin._final_facts(state)
+        record_runtime_gate(plugin._final_facts(state), state.sink)
     except Exception as exc:  # noqa: BLE001
         plugin._record_hook_failure(state.sink, exc)
     plugin._advisors(state)

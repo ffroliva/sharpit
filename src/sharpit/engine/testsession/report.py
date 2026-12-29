@@ -150,6 +150,19 @@ def finding_fails(finding: dict[str, Any], fail_on: str) -> bool:
     return finding["advisor"] == TEST_RUNTIME or severity_rank(finding["severity"]) <= severity_rank(fail_on)
 
 
+def _runtime_gate_case(suite: ET.Element, gate: dict[str, Any], *, report_only: bool) -> bool:
+    """One testcase for a gated kind; whether it fails. A kind that was not assessed fails in every mode."""
+    case = ET.SubElement(suite, "testcase", classname="sharpit.runtime-gate", name=gate["kind"])
+    text = clean_text("\n".join([*gate["callSites"], *gate["details"]]))
+    violation = gate["status"] == "VIOLATION"
+    if gate["status"] == "PASS" or (violation and report_only):
+        ET.SubElement(case, "system-out").text = text
+        return False
+    told = f"affected: {gate['affected']}" if violation else gate["reason"]
+    ET.SubElement(case, "failure", type=gate["status"], message=clean_text(told)).text = text
+    return True
+
+
 def write_junit(path: Path, data: dict[str, Any], *, allow_unknown: bool) -> None:
     """Spec §7.2: one testcase per finding plus ``sharpit.status``; reads only ``data``."""
     suite = ET.Element("testsuite", name="sharpit")
@@ -166,11 +179,14 @@ def write_junit(path: Path, data: dict[str, Any], *, allow_unknown: bool) -> Non
             failure = ET.SubElement(case, "failure", type=finding["ruleId"], message=clean_text(finding["message"]))
             failure.text = clean_text(finding["target"])
             failures += 1
+    report_only = data.get("mode") == "report-only"
+    for gate in data.get("runtimeGate", ()):
+        cases += 1
+        failures += _runtime_gate_case(suite, gate, report_only=report_only)
     status = data["status"]
     case = ET.SubElement(suite, "testcase", classname="sharpit", name="sharpit.status")
     cases += 1
     unknown = data.get("unknownReasons", data["statusReasons"] if status == "unknown" else [])
-    report_only = data.get("mode") == "report-only"
     if (report_only and unknown and not allow_unknown) or (
         not report_only and (status == "fail" or (status == "unknown" and not allow_unknown))
     ):

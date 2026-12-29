@@ -21,6 +21,7 @@ from sharpit.engine.testsession.facts import TestFacts, finding_from
 from sharpit.engine.testsession.finish import HOOK_FAILURE_PREFIX, GateOptions, finish, masked_report
 from sharpit.engine.testsession.sink import report_masker
 from sharpit.pytest_plugin import secret_output
+from sharpit.pytest_plugin.session import record_runtime_gate
 
 
 def write_report(state: Any, session: Any, exitstatus: int) -> None:
@@ -58,6 +59,7 @@ def write_report(state: Any, session: Any, exitstatus: int) -> None:
                 partial_run=state.partial,
                 baseline=None if state.baseline_observed is None else frozenset(state.baseline_observed),
                 secret_output=bool(state.options.canaries),
+                runtime_gate=state.options.runtime_gate,
             ),
             version=__version__,
             now_ms=time.time_ns() // 1_000_000,
@@ -104,6 +106,7 @@ def write_report_files(state: Any, data: dict[str, Any]) -> None:
 def _report_parts(plugin: Any, session: Any, state: Any, facts: Any) -> list[Any]:
     if plugin._xdist_controller(session.config, state):
         return state.parts
+    record_runtime_gate(facts, state.sink)
     plugin._advisors(state)
     return [facts]
 
@@ -199,9 +202,11 @@ def _record_baseline_failure(state: Any, data: dict[str, Any]) -> None:
 
 def _allows_unknown(state: Any, data: Mapping[str, Any]) -> bool:
     """``--sharpit-allow-unknown``, except for a named baseline that some process of the run could not read: without
-    it every accepted finding is neither accepted nor new, so the run ends as an error."""
+    it every accepted finding is neither accepted nor new, so the run ends as an error. Nor does it cover a runtime gate
+    that was not assessed: the run was told to fail on what the gate could not tell."""
     failed = _baseline_failures([*state.sink.facts.sources, *data["sources"]])
-    return state.options.allow_unknown and not failed
+    not_assessed = any(gate["status"] == "NOT_ASSESSED" for gate in data.get("runtimeGate", ()))
+    return state.options.allow_unknown and not failed and not not_assessed
 
 
 _ENDED = (pytest.ExitCode.OK, pytest.ExitCode.TESTS_FAILED)

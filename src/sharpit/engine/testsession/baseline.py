@@ -25,6 +25,7 @@ MAX_ENTRIES = 10_000
 _TOO_LARGE = "baseline must be at most 1 MiB"
 _TOO_MANY = f"baseline holds more than {MAX_ENTRIES:,} entries"
 TEST_RUNTIME_PREFIX = "test-runtime:"
+UNUSABLE = "--sharpit-baseline unusable"  # starts the unknown reason of a baseline that could not be read
 
 
 def owner_of(node_id: str | None) -> str | None:

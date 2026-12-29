@@ -1,0 +1,411 @@
+"""``--sharpit-runtime-gate`` in real sessions: the option, the exit code and every report.
+
+A session runs in a process of its own. The process of these tests has httpx imported, and a function of httpx is not
+watched beside the swallowed-exception gate, so no session in it could pass. For the same reason the suites below drive
+their application over ASGI. One run serves several assertions, because each costs a few seconds.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Any, NamedTuple
+
+import jsonschema
+import pytest
+
+from sharpit.engine.testsession import report, sarif
+from sharpit.engine.testsession.runtime_gate import LIMITS, SINK_KIND, WATCHED
+from sharpit.engine.testsession.sink import report_masker
+
+pytestmark = pytest.mark.needs_sqlalchemy
+
+GATE = ("--sharpit", "--sharpit-runtime-gate", SINK_KIND)
+SCHEMA = Path(report.__file__).with_name("report.schema.json")
+FORBIDDEN = re.compile(r"\b(?:safe|clean|secure)\b", re.IGNORECASE)
+APP = """
+import asyncio
+
+import sqlalchemy as sa
+from fastapi import FastAPI
+
+from sharpit import install
+
+SENSORS = {"agent_sensors": ("processes", "files", "security-sinks"), "agent_security_sinks_request_values": True}
+VALUE = "".join(("Zeb", "ulon", "77"))  # never written as one word, so an output that shows it took it from a request
+
+
+def build(folder, **options):
+    engine = sa.create_engine(f"sqlite:///{folder / 'clinic.db'}")
+    app = FastAPI()
+    settings = {"enabled": "ON", "show_banner": False, "config_scan": False, "state_dir": str(folder), **SENSORS}
+    install(app, **{**settings, **options})
+
+    def rows(statement, **values):
+        with engine.connect() as connection:
+            return [list(row) for row in connection.execute(sa.text(statement), values)]
+
+    @app.get("/bound/{name}")
+    def bound(name: str):
+        return rows("SELECT :name", name=name)
+
+    @app.get("/injected/{name}")
+    def injected(name: str):
+        return rows(f"SELECT '{name}'")
+
+    return app
+
+
+async def _drive(app, paths):
+    told = asyncio.Queue()
+    started = asyncio.Event()
+
+    async def lifespan_send(message):
+        started.set()
+
+    lifespan = asyncio.create_task(app({"type": "lifespan", "asgi": {"version": "3.0"}}, told.get, lifespan_send))
+    await told.put({"type": "lifespan.startup"})
+    await started.wait()
+    for path in paths:
+        answers = []
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            answers.append(message)
+
+        scope = {
+            "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http",
+            "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
+            "headers": [(b"host", b"localhost")], "client": ("127.0.0.1", 50000), "server": ("localhost", 80),
+        }
+        await app(scope, receive, send)
+        assert answers[0]["status"] == 200
+    await told.put({"type": "lifespan.shutdown"})
+    await lifespan
+
+
+def drive(app, *paths):
+    asyncio.run(_drive(app, paths))
+"""
+# keeps what each worker sends, which no report shows
+CONFTEST = """
+import json
+import pytest
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node, error):
+    with open("sent.txt", "a", encoding="utf-8") as sent:
+        sent.write(json.dumps(getattr(node, "workeroutput", {})) + "\\n")
+"""
+
+
+class Run(NamedTuple):
+    code: int
+    terminal: str
+    data: dict[str, Any]
+    junit: ET.Element
+    sarif: dict[str, Any]
+    everything: str  # each text the run wrote or sent
+
+    @property
+    def gate(self) -> dict[str, Any]:
+        return self.data["runtimeGate"][0]
+
+    @property
+    def case(self) -> ET.Element:
+        case = self.junit.find("testcase[@classname='sharpit.runtime-gate']")
+        assert case is not None
+        return case
+
+    @property
+    def invocation(self) -> dict[str, Any]:
+        return self.sarif["runs"][0]["invocations"][0]
+
+    def notes(self, descriptor: str) -> list[dict[str, Any]]:
+        return [n for n in self.invocation["toolExecutionNotifications"] if n["descriptor"]["id"] == descriptor]
+
+
+def _run(folder: Path, arguments: tuple[str, ...]) -> tuple[int, str]:
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", *arguments],
+        cwd=folder,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+        check=False,
+    )
+    return done.returncode, done.stdout + done.stderr
+
+
+def session(folder: Path, tests: str, *options: str, ini: str = "", inside: pytest.Pytester | None = None) -> Run:
+    """The run of ``tests``, in this process when ``inside`` is given; ``ini`` replaces the options of the gate."""
+    (folder / "clinic.py").write_text(APP, encoding="utf-8")
+    (folder / "conftest.py").write_text(CONFTEST, encoding="utf-8")
+    (folder / "pytest.ini").write_text(f"[pytest]\n{ini}", encoding="utf-8")
+    (folder / "test_clinic.py").write_text(f"import os\nfrom clinic import VALUE, build, drive\n{tests}", "utf-8")
+    files = ("--sharpit-report=r.json", "--sharpit-junit=j.xml", "--sharpit-sarif=s.sarif", "--junit-xml=own.xml")
+    arguments = ("-q", *(("--sharpit",) if ini else GATE), *files, *options)
+    if inside is None:
+        code, terminal = _run(folder, arguments)
+    else:
+        result = inside.runpytest_inprocess(*arguments)
+        code, terminal = int(result.ret), result.stdout.str()
+    written = [folder / name for name in ("r.json", "j.xml", "s.sarif", "own.xml", "sent.txt")]
+    texts = [path.read_text(encoding="utf-8") for path in written if path.exists()]
+    assert (folder / "r.json").exists(), terminal
+    return Run(
+        code,
+        terminal,
+        json.loads(texts[0]),
+        ET.fromstring(texts[1]),
+        json.loads(texts[2]),
+        "\n".join([terminal, *texts]),
+    )
+
+
+def test_a_session_whose_texts_held_no_request_value_passes(tmp_path: Path) -> None:
+    run = session(
+        tmp_path,
+        """
+import pytest
+
+@pytest.mark.sharpit(allow_n_plus_one=True)
+def test_sampled(tmp_path):  # the session records every request, whatever the application's sampling says
+    sampling = {f"runtime_journal_sampling_{name}": 1 for name in (
+        "threshold_per_second", "target_per_second", "per_route_floor_per_second")}
+    app = build(tmp_path, runtime_journal_sampling_enabled=True, **sampling)
+    drive(app, *[f"/bound/{VALUE}{number}" for number in range(30)])
+
+def test_started_twice(tmp_path):
+    app = build(tmp_path)
+    drive(app, f"/bound/{VALUE}")
+    drive(app, f"/bound/{VALUE}")
+""",
+        "--sharpit-runtime-gate",
+        SINK_KIND,  # a repeated kind is one kind
+    )
+
+    assert run.code == 0, run.terminal
+    assert run.data["status"] == "pass"
+    assert len(run.data["runtimeGate"]) == 1
+    assert (run.gate["status"], run.gate["reason"], run.gate["affected"]) == ("PASS", "-", 0)
+    assert run.gate["details"][0].startswith("32 held values (4 to 256 characters) of 32 requests were compared with")
+    assert "32 of them SQL statements; none of the compared texts contained one as it was sent." in run.terminal
+    for name in WATCHED:
+        assert name in run.gate["details"][0]
+    for detail in run.gate["details"]:
+        assert f"  {detail}\n" in run.terminal.replace("\r\n", "\n")
+        assert detail in (run.case.findtext("system-out") or "")
+    assert [detail.partition(":")[0] for detail in run.gate["details"][1:]] == [f"Limit {item.id}" for item in LIMITS]
+    assert run.case.find("failure") is None
+    assert run.junit.get("failures") == "0"
+    assert run.invocation["executionSuccessful"] is True
+    assert run.sarif["runs"][0]["properties"]["runtimeGate"] == run.data["runtimeGate"]
+    assert not FORBIDDEN.search(json.dumps(run.data["runtimeGate"]))
+    assert "Zebulon77" not in run.everything
+    jsonschema.validate(run.data, json.loads(SCHEMA.read_text(encoding="utf-8")))
+
+
+def test_a_violation_fails_a_session_whose_tests_passed(tmp_path: Path) -> None:
+    run = session(
+        tmp_path,
+        """
+def test_injected(tmp_path):
+    drive(build(tmp_path), f"/injected/{VALUE}")
+
+def test_bound(tmp_path):
+    drive(build(tmp_path), f"/bound/{VALUE}")
+
+def test_off(tmp_path):
+    drive(build(tmp_path, enabled="OFF"), f"/bound/{VALUE}")
+""",
+        "-n2",
+        "--sharpit-allow-unknown",
+    )
+
+    assert "3 passed" in run.terminal
+    assert run.code == 1
+    assert run.data["status"] == "fail"
+    assert f"runtime gate '{SINK_KIND}': request input reached a sink (affected: 1)" in run.data["statusReasons"]
+    assert (run.gate["status"], run.gate["affected"]) == ("VIOLATION", 1)
+    (site,) = run.gate["callSites"]
+    assert site == "clinic:build.<locals>.rows"
+    assert f"runtime gate {SINK_KIND}: VIOLATION (affected: 1)" in run.terminal
+    assert f"  {site}" in run.terminal
+    failure = run.case.find("failure")
+    assert failure is not None
+    assert failure.get("type") == "VIOLATION"
+    assert site in (failure.text or "")
+    (result,) = [r for r in run.sarif["runs"][0]["results"] if r["ruleId"] == SINK_KIND]
+    assert result["level"] == "error"
+    logical = {"name": site.partition(":")[2], "fullyQualifiedName": site, "kind": "function"}
+    assert result["locations"] == [{"logicalLocations": [logical]}]
+    assert run.sarif["runs"][0]["tool"]["driver"]["rules"][result["ruleIndex"]]["id"] == SINK_KIND
+    assert run.invocation["executionSuccessful"] is True  # the run did assess the kind
+    assert "sent.txt" in os.listdir(tmp_path)
+    assert "Zebulon77" not in run.everything
+
+
+NO_REQUEST = "def test_nothing():\n    pass\n"
+
+
+def assert_not_assessed(run: Run, reason: str) -> None:
+    assert (run.gate["status"], run.gate["reason"]) == ("NOT_ASSESSED", reason)
+    assert f"runtime gate '{SINK_KIND}' was not assessed ({reason})" in run.data["unknownReasons"]
+    assert f"runtime gate {SINK_KIND}: NOT_ASSESSED ({reason})" in run.terminal
+    failure = run.case.find("failure")
+    assert failure is not None
+    assert failure.get("type") == "NOT_ASSESSED"
+    status = run.junit.find("testcase[@name='sharpit.status']/failure")
+    assert status is not None
+    (note,) = run.notes("SHARPIT-RUNTIME-GATE-NOT-ASSESSED")
+    assert note["level"] == "warning"
+    assert reason in note["message"]["text"]
+    assert run.invocation["executionSuccessful"] is False
+    assert not [result for result in run.sarif["runs"][0]["results"] if result["ruleId"] == SINK_KIND]
+
+
+def test_not_assessed_fails_a_session_whose_tests_passed_by_the_flag(tmp_path: Path) -> None:
+    tests = """
+def test_off(tmp_path):
+    drive(build(tmp_path, agent_security_sinks_request_values=False), f"/bound/{VALUE}")
+
+def test_bound(tmp_path):
+    drive(build(tmp_path), f"/bound/{VALUE}")
+"""
+    run = session(tmp_path, tests, "-n2", "--sharpit-allow-unknown")
+
+    assert "2 passed" in run.terminal
+    assert run.code == 1
+    assert_not_assessed(run, "REQUEST_VALUES_OFF")
+    assert "SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true" in run.terminal
+
+
+def test_not_assessed_fails_a_session_whose_tests_passed_by_the_ini(pytester: pytest.Pytester) -> None:
+    ini = f"sharpit_allow_unknown = true\nsharpit_report_only = true\nsharpit_runtime_gate =\n    {SINK_KIND}\n"
+    run = session(pytester.path, NO_REQUEST, ini=ini, inside=pytester)
+
+    assert "1 passed" in run.terminal
+    assert run.code == 1
+    assert_not_assessed(run, "NO_REQUESTS")
+    assert "sharpit.install(app)" in run.terminal
+
+
+def test_a_crashed_worker_is_not_assessed_and_shows_no_value(tmp_path: Path) -> None:
+    run = session(
+        tmp_path,
+        """
+def test_fails(tmp_path):
+    drive(build(tmp_path), f"/bound/{VALUE}")
+    raise AssertionError("planned")
+
+def test_crashes(tmp_path):
+    drive(build(tmp_path), f"/bound/{VALUE}")
+    os._exit(3)
+""",
+        "-n2",
+        "--max-worker-restart=0",
+        "--tb=line",
+        "--sharpit-allow-unknown",
+    )
+
+    assert run.code == 1
+    assert_not_assessed(run, "ERROR")
+    assert "A worker ended without sending what it recorded" in run.terminal
+    assert "Zebulon77" not in run.everything
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        (("--sharpit", "--sharpit-runtime-gate=other"), "cannot gate on other; supported kinds: request-input-in-sink"),
+        (("--sharpit", "--sharpit-runtime-gate="), "supported kinds: request-input-in-sink"),
+        (
+            ("--sharpit", "--sharpit-runtime-gate=anonymous-data-reach"),
+            "cannot gate on anonymous-data-reach: sharpit observes no authorization decision",
+        ),
+        (("--sharpit", "-osharpit_runtime_gate=other"), "cannot gate on other"),
+        ((f"--sharpit-runtime-gate={SINK_KIND}",), "--sharpit-runtime-gate requires --sharpit"),
+    ],
+    ids=["unknown", "empty", "refused", "ini", "without sharpit"],
+)
+def test_a_kind_that_cannot_be_gated_is_a_usage_error_before_any_test(
+    pytester: pytest.Pytester, options: tuple[str, ...], message: str
+) -> None:
+    pytester.makepyfile("open('ran', 'w').close()\ndef test_nothing(): pass")
+
+    result = pytester.runpytest_inprocess(*options)
+
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert message in result.stderr.str()
+    assert not (pytester.path / "ran").exists()
+
+
+def test_the_ini_kind_is_ignored_without_sharpit(pytester: pytest.Pytester) -> None:
+    pytester.makeini("[pytest]\nsharpit_runtime_gate = other\n")
+    pytester.makepyfile("def test_nothing(): pass")
+
+    assert pytester.runpytest_inprocess().ret == 0
+
+
+def test_without_the_option_no_output_mentions_the_gate(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile("def test_nothing(): pass")
+
+    result = pytester.runpytest_inprocess(
+        "--sharpit", "--sharpit-report=r.json", "--sharpit-junit=j.xml", "--sharpit-sarif=s.sarif"
+    )
+
+    written = [(pytester.path / name).read_text(encoding="utf-8") for name in ("r.json", "j.xml", "s.sarif")]
+    assert not re.search(r"runtime.?gate(?!s)", "\n".join([result.stdout.str(), *written]), re.IGNORECASE)
+
+
+def _violation(mode: str) -> dict[str, Any]:
+    gate = {
+        "kind": SINK_KIND, "status": "VIOLATION", "reason": "-", "affected": 2, "callSites": ["clinic:find"],
+        "details": ["Request input reached a sink."],
+    }  # fmt: skip
+    return {
+        "tool": {"version": "0"}, "mode": mode, "status": "fail", "statusReasons": ["a"], "unknownReasons": [],
+        "gates": {"failOnSeverity": "HIGH"}, "advisors": [], "findings": [], "warnings": [], "runtimeGate": [gate],
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize(("mode", "failures"), [("gate", "2"), ("report-only", "0")])
+def test_a_violation_is_listed_and_does_not_fail_a_report_only_run(tmp_path: Path, mode: str, failures: str) -> None:
+    report.write_junit(tmp_path / "j.xml", _violation(mode), allow_unknown=False)
+
+    suite = ET.parse(tmp_path / "j.xml").getroot()
+    assert suite.get("failures") == failures
+    assert "clinic:find" in ET.tostring(suite, encoding="unicode")
+
+
+def test_a_baseline_that_cannot_be_read_is_a_failed_execution(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile("def test_nothing(): pass")
+    (pytester.path / "baseline.json").write_text("{", encoding="utf-8")
+
+    pytester.runpytest_inprocess("--sharpit", "--sharpit-baseline=baseline.json", "--sharpit-sarif=s.sarif")
+
+    log = json.loads((pytester.path / "s.sarif").read_text(encoding="utf-8"))
+    invocation = log["runs"][0]["invocations"][0]
+    assert invocation["executionSuccessful"] is False
+    notes = [n for n in invocation["toolExecutionNotifications"] if n["descriptor"]["id"] == sarif.BASELINE_UNUSABLE]
+    assert [note["level"] for note in notes] == ["error"]
+    assert "--sharpit-baseline unusable" in notes[0]["message"]["text"]
+
+
+def test_a_run_with_gaps_and_no_gate_stays_a_successful_execution() -> None:
+    data = {**_violation("gate"), "unknownReasons": ["no SQL source attached"]}
+    del data["runtimeGate"]
+
+    log = sarif.to_sarif(data, report_masker())
+
+    assert log["runs"][0]["invocations"][0]["executionSuccessful"] is True
