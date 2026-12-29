@@ -623,7 +623,10 @@ def _capture_sources_off_and_unobserved(tmp_path: Path, monkeypatch: pytest.Monk
 
 
 def _without_column_labels(sql: str) -> str:
-    """SQLAlchemy 2.0 labels the columns when it loads an expired object again (``items.id AS items_id``), not 2.1."""
+    """SQLAlchemy 2.0 labels the columns when it loads an expired object again (``items.id AS items_id``). What 2.1 and
+    later write is compared as it is."""
+    if not sa.__version__.startswith("2.0."):
+        return sql
     return re.sub(r"\b(\w+)\.(\w+) AS \1_\2\b", r"\1.\2", sql)
 
 
