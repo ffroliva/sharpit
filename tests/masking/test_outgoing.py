@@ -270,7 +270,7 @@ def test_the_report_files_of_a_test_run_hide_a_joined_key(tmp_path: Path, monkey
 
 
 def test_the_sarif_file_hides_a_joined_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("sharpit.engine.testsession.sarif.to_sarif", lambda data, _masker: {"runs": [data]})
+    monkeypatch.setattr("sharpit.engine.testsession.sarif.to_sarif", lambda data, *_: {"runs": [data]})
     write_sarif(tmp_path / "r.sarif", {"message": GLUED}, report_masker())
     assert json.loads((tmp_path / "r.sarif").read_text("utf-8")) == {"runs": [{"message": f"pool_{MASK}"}]}
 
