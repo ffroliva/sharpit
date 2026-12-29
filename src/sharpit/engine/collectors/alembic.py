@@ -42,6 +42,7 @@ CONFIRMATION_REQUIRED = "Action requires confirm=true because it mutates the app
 NO_TARGET = "No Alembic configuration matched the requested database."
 NOT_INSTALLED = "Alembic is not installed in this Python environment"
 _UPGRADE_LINE = re.compile(r"\bRunning upgrade\b")
+_ALEMBIC_LOG = re.compile(r"^(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+\[alembic\.[\w.]+\]\s")
 _LOGGER_NAME = "alembic.runtime.migration"
 NOT_SET = "No Alembic configuration: SHARPIT_ALEMBIC_CONFIG is not set"
 NO_ENGINE = "No database engine is registered yet: pass engines=[...] to install(), or let the app run a query first"
@@ -539,10 +540,36 @@ def _answer(status: int, result: str, message: str, name: str | None, executed: 
     }
 
 
+def _dialect(ctx: SharpitContext) -> Dialect:
+    capture = getattr(ctx, "capture", None)
+    registry = capture.engine_registry if capture is not None else None
+    family = registry.family() if registry is not None else None
+    return Dialect.UNSUPPORTED if family is None else family
+
+
+def _mask_output(ctx: SharpitContext, text: str) -> str:
+    dialect = _dialect(ctx)
+    lines = text.splitlines()
+    split = 0
+    while split < len(lines) and (not lines[split].strip() or _ALEMBIC_LOG.match(lines[split])):
+        split += 1
+    parts: list[str] = []
+    for chunk in ("\n".join(lines[:split]), "\n".join(lines[split:])):
+        if not chunk.strip():
+            continue
+        masked = error_text(ctx.masker, chunk, dialect)
+        if masked is None:
+            return ""
+        parts.append(masked)
+    return "\n".join(parts)
+
+
 def _capped(ctx: SharpitContext, text: str | None) -> str:
-    """Masked first (a secret is never cut in half), then the last ``MAX_ERROR_BYTES`` bytes from a whole word on: a
-    key the masker does not know must not lose the start that tells what it is."""
-    masked = (ctx.masker.mask_text(text) or "").encode("utf-8")
+    """Masked first (a secret or SQL value is never cut in half), then the last ``MAX_ERROR_BYTES`` bytes from a
+    whole word on: a key the masker does not know must not lose the start that tells what it is."""
+    if not text:
+        return ""
+    masked = _mask_output(ctx, text).encode("utf-8")
     kept = masked[-MAX_ERROR_BYTES:].decode("utf-8", "ignore")
     if len(masked) > MAX_ERROR_BYTES:
         kept = "".join(kept.split(None, 1)[1:])
