@@ -259,3 +259,82 @@ def test_path_url_masking_stays_linear_on_pathological_input() -> None:
     started = time.process_time()
     MASKER.mask_path(payload)
     assert time.process_time() - started < 1
+
+
+ENCODED_DELIMITER_PASSWORD_CASES: list[tuple[str, str]] = [
+    ("https-pct2f-raw-colon", f"https%3A%2F%2F{USER}:pa%2F{SECRET}%40db.example/x"),
+    ("https-pct2f-all-pct", f"/https%3A%2F%2F{USER}%3Apa%2F{SECRET}%40db.example%2Fx"),
+    ("pg-pct2f", f"/postgresql%3A%2F%2F{USER}%3Apa%2F{SECRET}%40h%2Fd"),
+    ("pg-pct3f", f"/postgresql%3A%2F%2F{USER}%3Apa%3F{SECRET}%40h%2Fd"),
+    ("pg-pct23", f"/postgresql%3A%2F%2F{USER}%3Apa%23{SECRET}%40h%2Fd"),
+    ("pg-pct2f-lower", f"/postgresql%3a%2f%2f{USER}%3apa%2f{SECRET}%40h%2fd"),
+    ("pg-pct3f-lower", f"/postgresql%3a%2f%2f{USER}%3apa%3f{SECRET}%40h%2fd"),
+    ("pg-pct23-lower", f"/postgresql%3a%2f%2f{USER}%3apa%23{SECRET}%40h%2fd"),
+    ("pg-mixed-scheme-pct2f", f"/postgresql:%2F%2F{USER}:pa%2F{SECRET}@h/d"),
+    ("pg-mixed-scheme-pct3a", f"/postgresql%3A//{USER}%3Apa%2F{SECRET}%40h%2Fd"),
+    ("pg-mixed-scheme-slash-pct2f", f"/postgresql:/%2F{USER}%3Apa%3F{SECRET}%40h%2Fd"),
+    ("redis-empty-user-pct2f", f"/redis%3A%2F%2F%3Apa%2F{SECRET}%40h%2F0"),
+    ("pg-multiple-pct40-after-pct2f", f"/postgresql%3A%2F%2F{USER}%3Apa%2Fp%40{SECRET}%40h%2Fd"),
+    ("pg-pct40-before-and-after-pct2f", f"/postgresql%3A%2F%2F{USER}%3Ap1%40pa%2F{SECRET}%40h%2Fd"),
+    ("pg-pct2f-pct3f-pct23", f"/postgresql%3A%2F%2F{USER}%3Apa%2F{SECRET}%3Fx%23y%40h%2Fd"),
+]
+
+ENCODED_AUTHORITY_BOUNDARY_CASES: list[tuple[str, str, str]] = [
+    ("literal-slash", f"/postgresql%3A%2F%2F{USER}%3Apa%2F{SECRET}%40h/alice@example.com", "/alice@example.com"),
+    ("literal-query", f"/postgresql%3A%2F%2F{USER}%3Apa%3F{SECRET}%40h?u=alice@example.com", "?u=alice@example.com"),
+    ("literal-hash", f"/postgresql%3A%2F%2F{USER}%3Apa%23{SECRET}%40h#alice@example.com", "#alice@example.com"),
+    (
+        "literal-dquote",
+        f'"postgresql%3A%2F%2F{USER}%3Apa%2F{SECRET}%40h%2Fd","alice@example.com"',
+        ',"alice@example.com"',
+    ),
+    (
+        "literal-squote",
+        f"'postgresql%3A%2F%2F{USER}%3Apa%2F{SECRET}%40h%2Fd','alice@example.com'",
+        ",'alice@example.com'",
+    ),
+    ("literal-space", f"postgresql%3A%2F%2F{USER}%3Apa%2F{SECRET}%40h%2Fd alice@example.com", " alice@example.com"),
+]
+
+
+@pytest.mark.parametrize(
+    "mask_fn",
+    [Masker.mask_path, Masker.mask_request_path, Masker.mask_path_every_matrix],
+    ids=["mask_path", "mask_request_path", "mask_path_every_matrix"],
+)
+@pytest.mark.parametrize(
+    ("case_id", "path"),
+    ENCODED_DELIMITER_PASSWORD_CASES,
+    ids=[c[0] for c in ENCODED_DELIMITER_PASSWORD_CASES],
+)
+def test_encoded_url_password_delimiters_hidden_in_path_maskers(
+    mask_fn: Callable[[Masker, str], str], case_id: str, path: str
+) -> None:
+    shown = mask_fn(MASKER, path)
+    assert SECRET not in shown, (case_id, shown)
+    assert MASK in shown, (case_id, shown)
+
+
+@pytest.mark.parametrize(
+    ("case_id", "path"),
+    ENCODED_DELIMITER_PASSWORD_CASES,
+    ids=[c[0] for c in ENCODED_DELIMITER_PASSWORD_CASES],
+)
+def test_encoded_url_password_delimiters_hidden_in_mask_text(case_id: str, path: str) -> None:
+    shown = MASKER.mask_text(path)
+    assert shown is not None
+    assert SECRET not in shown, (case_id, shown)
+    assert MASK in shown, (case_id, shown)
+
+
+@pytest.mark.parametrize(
+    ("case_id", "text", "kept"),
+    ENCODED_AUTHORITY_BOUNDARY_CASES,
+    ids=[c[0] for c in ENCODED_AUTHORITY_BOUNDARY_CASES],
+)
+def test_encoded_url_authority_stops_at_literal_delimiters(case_id: str, text: str, kept: str) -> None:
+    shown = MASKER.mask_text(text)
+    assert shown is not None
+    assert SECRET not in shown, (case_id, shown)
+    assert MASK in shown, (case_id, shown)
+    assert kept in shown, (case_id, shown)
