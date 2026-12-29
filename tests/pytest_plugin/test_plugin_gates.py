@@ -621,14 +621,18 @@ def test_early_connection_limitation_in_report(pytester: pytest.Pytester, monkey
     assert any("_EARLY_CONNECT" in reason for reason in data["statusReasons"])
 
 
-def test_a_connect_that_an_early_module_keeps_in_an_object_leaves_the_run_unknown(pytester: pytest.Pytester) -> None:
+def test_a_connect_that_an_early_module_keeps_in_an_object_leaves_the_run_unknown(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A module that ``-p`` names is imported before the plugin attaches; its statement is not seen."""
     pytester.makepyfile(
         early="import functools, sqlite3\nopened = functools.partial(sqlite3.connect, ':memory:')",
         test_it="import early\ndef test_query(): early.opened().execute('select 1')",
     )
 
-    pytester.runpytest_subprocess(
+    pytester.syspathinsert()
+    without_driver_modules(monkeypatch)
+    pytester.runpytest_inprocess(
         "-p", "early", "--sharpit", "--sharpit-no-advisors", "--sharpit-report=report.json", "-q"
     )
 
