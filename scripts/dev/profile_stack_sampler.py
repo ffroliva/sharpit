@@ -2,8 +2,9 @@
 
 Runs four measurements with a minimal daemon-thread sampler built on ``sys._current_frames()``:
 
-1. Paired throughput (sampler off vs on at 10, 20, and 50 ms, alternating sides with an A/A control) for an
-   async FastAPI endpoint, a sync FastAPI endpoint, and 40 busy threads.
+1. Paired throughput (sampler off vs on at configurable periods, default 10, 20, and 50 ms, interleaved
+   with an A/A control using ABBA/BAAB sandwiches and 95 % bootstrap confidence intervals) for an async
+   FastAPI endpoint, a sync FastAPI endpoint, and 40 busy threads.
 2. Request attribution against an independent function-name ground truth (right, wrong, unknown counts),
    listing every internal name read, testing ``uvloop`` on Linux, and printing exact commands for other
    Python, AnyIO, and Starlette versions.
@@ -11,7 +12,8 @@ Runs four measurements with a minimal daemon-thread sampler built on ``sys._curr
    and a working control.
 4. Sustained thread churn (60 s by default) tracking sampler errors and memory retained through frames.
 
-Usage: ``python scripts/dev/profile_stack_sampler.py [--quick] [--step all|throughput|attribution|idle|churn]``
+Usage: ``python scripts/dev/profile_stack_sampler.py [--quick] [--step all|throughput|attribution|idle|churn]
+[--period-ms MS ...] [--rounds N]``
 """
 
 from __future__ import annotations
@@ -23,8 +25,10 @@ import contextvars
 import gc
 import hashlib
 import importlib.metadata
+import math
 import platform
 import queue
+import random
 import selectors
 import socket
 import statistics
@@ -35,8 +39,8 @@ import tracemalloc
 import types
 import weakref
 from collections import deque
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 from starlette.responses import PlainTextResponse
@@ -50,6 +54,12 @@ from sharpit.fastapi.adapter import SharpitHandle
 from sharpit.fastapi.capture import CaptureMiddleware
 
 SAMPLE_PERIODS_MS: tuple[int, ...] = (10, 20, 50)
+BOOTSTRAP_RESAMPLES = 2000
+BOOTSTRAP_SEED = 20261228
+MIN_TICKS_PER_WAVE = 20
+WAVE_TICK_HEADROOM = 1.40
+MIN_WAVE_SECONDS = 1.0
+PLANTED_EXTRA_WORK_PCT = 5.0
 MAX_REQUESTS = 10_000
 MAX_FRAMES_PER_REQUEST = 64
 MAX_STACK_DEPTH = 128
@@ -145,11 +155,16 @@ class ProfileConfig:
     idle_duration_s: float
     churn_seconds: float
     churn_workers: int
+    periods_ms: tuple[int, ...] = SAMPLE_PERIODS_MS
+    min_ticks_per_wave: int = 0
+    min_wave_s: float = 0.0
+    gc_between_waves: bool = True
+    planted_slowdown_pct: float = 0.0
 
 
 DEFAULT_CONFIG = ProfileConfig(
-    throughput_rounds=10,
-    warmup_rounds=2,
+    throughput_rounds=16,
+    warmup_rounds=1,
     async_batch=8,
     async_waves=12,
     async_work=12_000,
@@ -164,6 +179,11 @@ DEFAULT_CONFIG = ProfileConfig(
     idle_duration_s=1.0,
     churn_seconds=60.0,
     churn_workers=6,
+    periods_ms=SAMPLE_PERIODS_MS,
+    min_ticks_per_wave=MIN_TICKS_PER_WAVE,
+    min_wave_s=MIN_WAVE_SECONDS,
+    gc_between_waves=True,
+    planted_slowdown_pct=0.0,
 )
 
 QUICK_CONFIG = ProfileConfig(
@@ -183,6 +203,11 @@ QUICK_CONFIG = ProfileConfig(
     idle_duration_s=0.12,
     churn_seconds=1.2,
     churn_workers=4,
+    periods_ms=SAMPLE_PERIODS_MS,
+    min_ticks_per_wave=0,
+    min_wave_s=0.0,
+    gc_between_waves=False,
+    planted_slowdown_pct=0.0,
 )
 
 
@@ -297,6 +322,7 @@ class SamplerStats:
     error_samples: tuple[str, ...]
     attribution_samples: tuple[AttributionSample, ...]
     top_frames: dict[tuple[str, str], int]
+    tick_durations_s: tuple[float, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -330,6 +356,7 @@ class StackSampler:
         record_attribution: bool = False,
         target_tids: set[int] | None = None,
         record_top_frames: bool = False,
+        record_tick_durations: bool = False,
     ) -> None:
         self._period_s = period_s
         self._loop = loop
@@ -337,6 +364,7 @@ class StackSampler:
         self._record_attribution = record_attribution
         self._target_tids = target_tids
         self._record_top_frames = record_top_frames
+        self._record_tick_durations = record_tick_durations
         self._worker_code = _find_worker_run_code()
         self._handle_code = _find_handle_run_code()
         self._capture_code = _find_capture_call_code()
@@ -355,6 +383,7 @@ class StackSampler:
         self._error_samples: list[str] = []
         self._attribution: list[AttributionSample] = []
         self._top_frames: dict[tuple[str, str], int] = {}
+        self._tick_durations_s: list[float] = []
 
     def start(self) -> None:
         self._stop_event.clear()
@@ -383,7 +412,16 @@ class StackSampler:
             error_samples=tuple(self._error_samples),
             attribution_samples=tuple(self._attribution),
             top_frames=dict(self._top_frames),
+            tick_durations_s=tuple(self._tick_durations_s),
         )
+
+    def _run_tick(self) -> None:
+        if self._record_tick_durations:
+            started = time.perf_counter()
+            self._sample_once()
+            self._tick_durations_s.append(time.perf_counter() - started)
+        else:
+            self._sample_once()
 
     def _run(self) -> None:
         self._self_tid = threading.get_ident()
@@ -393,7 +431,7 @@ class StackSampler:
         next_tick = time.perf_counter()
         while not self._stop_event.is_set():
             try:
-                self._sample_once()
+                self._run_tick()
             except Exception as exc:  # noqa: BLE001 - churn measurement counts sampler errors
                 self._errors += 1
                 if len(self._error_samples) < 5:
@@ -694,13 +732,15 @@ def _build_bench_app(async_work: int, sync_work: int) -> tuple[fastapi.FastAPI, 
     return app, handle
 
 
-async def _run_asgi_waves(app: fastapi.FastAPI, path: str, batch: int, waves: int) -> float:
+async def _run_asgi_requests(app: fastapi.FastAPI, path: str, batch: int, total_requests: int) -> float:
     started = time.perf_counter()
-    for _ in range(waves):
-        tasks = [asyncio.create_task(app(_make_scope(path), _receive_empty, _send_noop)) for _ in range(batch)]
+    remaining = total_requests
+    while remaining > 0:
+        step = min(batch, remaining)
+        tasks = [asyncio.create_task(app(_make_scope(path), _receive_empty, _send_noop)) for _ in range(step)]
         await asyncio.gather(*tasks)
-    elapsed = time.perf_counter() - started
-    return (batch * waves) / elapsed
+        remaining -= step
+    return time.perf_counter() - started
 
 
 def _busy_work_leaf(payload: bytes, iters: int) -> int:
@@ -723,6 +763,7 @@ class _BusyThreadPool:
         self._count = count
         self._iters = iters
         self._stop = False
+        self._planted_every = 0
         self._counts = [0] * count
         self._payload = b"a" * 16_384
         self._threads = [
@@ -736,22 +777,106 @@ class _BusyThreadPool:
     def _worker(self, idx: int) -> None:
         payload = self._payload
         iters = self._iters
+        local_n = idx % 20
         while not self._stop:
             _busy_work_depth_1(payload, iters)
+            every = self._planted_every
+            if every > 0:
+                local_n += 1
+                if local_n >= every:
+                    local_n = 0
+                    _busy_work_depth_1(payload, iters)
             self._counts[idx] += 1
 
-    def measure_window(self, window_s: float) -> float:
-        before = sum(self._counts)
-        started = time.perf_counter()
-        time.sleep(window_s)
-        elapsed = time.perf_counter() - started
-        after = sum(self._counts)
-        return (after - before) / elapsed
+    def measure_window(self, window_s: float, *, planted_extra_every: int = 0) -> tuple[float, float]:
+        self._planted_every = planted_extra_every
+        try:
+            before = sum(self._counts)
+            started = time.perf_counter()
+            time.sleep(window_s)
+            elapsed = time.perf_counter() - started
+            after = sum(self._counts)
+            return float(after - before), elapsed
+        finally:
+            self._planted_every = 0
 
     def close(self) -> None:
         self._stop = True
         for th in self._threads:
             th.join(timeout=2.0)
+
+
+def percentile(sorted_values: Sequence[float], p: float) -> float:
+    """Linearly interpolated percentile on a non-empty sorted sequence (``0.0 <= p <= 1.0``)."""
+    if not sorted_values:
+        raise ValueError("percentile requires at least one value")
+    pos = p * (len(sorted_values) - 1)
+    lo = int(pos)
+    hi = min(lo + 1, len(sorted_values) - 1)
+    return sorted_values[lo] + (pos - lo) * (sorted_values[hi] - sorted_values[lo])
+
+
+def bootstrap_median_ci(
+    values: Sequence[float],
+    *,
+    resamples: int = BOOTSTRAP_RESAMPLES,
+    seed: int = BOOTSTRAP_SEED,
+) -> tuple[float, float, float]:
+    """Return ``(median, ci_low, ci_high)`` using a deterministic 95 % percentile bootstrap."""
+    if not values:
+        raise ValueError("bootstrap_median_ci requires at least one value")
+    if resamples < 1:
+        raise ValueError("resamples must be at least 1")
+    seq = [float(v) for v in values]
+    med = float(statistics.median(seq))
+    if len(seq) == 1:
+        return med, med, med
+    rng = random.Random(seed)
+    n = len(seq)
+    boots = sorted(float(statistics.median(rng.choices(seq, k=n))) for _ in range(resamples))
+    return med, percentile(boots, 0.025), percentile(boots, 0.975)
+
+
+def target_wave_seconds(
+    periods_ms: Sequence[int],
+    *,
+    min_ticks: int = MIN_TICKS_PER_WAVE,
+    min_wave_s: float = MIN_WAVE_SECONDS,
+) -> float:
+    """Minimum duration of one timed wave so it holds at least ``min_ticks`` ticks at the slowest period."""
+    tick_window = (min_ticks * WAVE_TICK_HEADROOM * max(periods_ms) / 1000.0) if (min_ticks > 0 and periods_ms) else 0.0
+    return max(min_wave_s, tick_window)
+
+
+@dataclass(frozen=True)
+class _SideSample:
+    work: float
+    elapsed_s: float
+    ticks: int = 0
+    active_samples: int = 0
+    total_samples: int = 0
+    tick_durations_s: tuple[float, ...] = ()
+
+
+@dataclass(frozen=True)
+class _ModeSpec:
+    name: str
+    period_ms: int | None
+    run_a: Callable[[], _SideSample]
+    run_b: Callable[[], _SideSample]
+
+
+@dataclass
+class _ModeAccumulator:
+    spec: _ModeSpec
+    a_vals: list[float] = field(default_factory=lambda: [])
+    b_vals: list[float] = field(default_factory=lambda: [])
+    pair_losses: list[float] = field(default_factory=lambda: [])
+    wave_durations: list[float] = field(default_factory=lambda: [])
+    wave_ticks: list[int] = field(default_factory=lambda: [])
+    active_samples: int = 0
+    total_samples: int = 0
+    tick_durations_s: list[float] = field(default_factory=lambda: [])
 
 
 @dataclass(frozen=True)
@@ -760,64 +885,158 @@ class ThroughputRow:
     mode: str
     unit: str
     rounds: int
-    a_best: float
-    b_best: float
     a_median: float
     b_median: float
-    best_loss_pct: float
     median_loss_pct: float
+    ci_low_pct: float
+    ci_high_pct: float
     spread_pct: float
+    min_ticks_per_wave: int
     active_samples: int
     total_samples: int
+    period_ms: int | None = None
+    tick_count: int = 0
+    tick_mean_ms: float = 0.0
+    tick_p95_ms: float = 0.0
+    mean_wave_s: float = 0.0
+
+    @property
+    def ci_half_width_pct(self) -> float:
+        return (self.ci_high_pct - self.ci_low_pct) / 2.0
+
+    @property
+    def tick_mean_share_pct(self) -> float:
+        if not self.period_ms:
+            return 0.0
+        return self.tick_mean_ms / self.period_ms * 100.0
+
+    @property
+    def tick_p95_share_pct(self) -> float:
+        if not self.period_ms:
+            return 0.0
+        return self.tick_p95_ms / self.period_ms * 100.0
 
 
-def _paired_throughput(
+def _run_side(fn: Callable[[], _SideSample], *, gc_between_waves: bool) -> _SideSample:
+    if gc_between_waves:
+        gc.collect()
+    return fn()
+
+
+def _run_sandwich(
+    spec: _ModeSpec,
+    *,
+    reverse: bool,
+    gc_between_waves: bool,
+) -> tuple[tuple[_SideSample, _SideSample], tuple[_SideSample, _SideSample]]:
+    """Run one symmetric ABBA (or BAAB when ``reverse`` is True) sandwich to cancel linear drift."""
+    if not reverse:
+        a1 = _run_side(spec.run_a, gc_between_waves=gc_between_waves)
+        b1 = _run_side(spec.run_b, gc_between_waves=gc_between_waves)
+        b2 = _run_side(spec.run_b, gc_between_waves=gc_between_waves)
+        a2 = _run_side(spec.run_a, gc_between_waves=gc_between_waves)
+    else:
+        b1 = _run_side(spec.run_b, gc_between_waves=gc_between_waves)
+        a1 = _run_side(spec.run_a, gc_between_waves=gc_between_waves)
+        a2 = _run_side(spec.run_a, gc_between_waves=gc_between_waves)
+        b2 = _run_side(spec.run_b, gc_between_waves=gc_between_waves)
+    return (a1, a2), (b1, b2)
+
+
+def _record_sandwich(
+    acc: _ModeAccumulator,
+    a_pair: tuple[_SideSample, _SideSample],
+    b_pair: tuple[_SideSample, _SideSample],
+) -> None:
+    a1, a2 = a_pair
+    b1, b2 = b_pair
+    a_tps = (a1.work + a2.work) / (a1.elapsed_s + a2.elapsed_s)
+    b_tps = (b1.work + b2.work) / (b1.elapsed_s + b2.elapsed_s)
+    acc.a_vals.append(a_tps)
+    acc.b_vals.append(b_tps)
+    acc.pair_losses.append((a_tps - b_tps) / a_tps * 100.0)
+    acc.wave_durations.extend((a1.elapsed_s, a2.elapsed_s, b1.elapsed_s, b2.elapsed_s))
+    acc.wave_ticks.extend((b1.ticks, b2.ticks))
+    acc.active_samples += b1.active_samples + b2.active_samples
+    acc.total_samples += b1.total_samples + b2.total_samples
+    acc.tick_durations_s.extend(b1.tick_durations_s)
+    acc.tick_durations_s.extend(b2.tick_durations_s)
+
+
+def _build_throughput_row(workload: str, unit: str, acc: _ModeAccumulator) -> ThroughputRow:
+    med_loss, ci_low, ci_high = bootstrap_median_ci(acc.pair_losses)
+    sorted_ticks = sorted(acc.tick_durations_s)
+    tick_mean_ms = statistics.mean(sorted_ticks) * 1000.0 if sorted_ticks else 0.0
+    tick_p95_ms = percentile(sorted_ticks, 0.95) * 1000.0 if sorted_ticks else 0.0
+    min_ticks = min(acc.wave_ticks) if acc.spec.period_ms is not None and acc.wave_ticks else 0
+    return ThroughputRow(
+        workload=workload,
+        mode=acc.spec.name,
+        unit=unit,
+        rounds=len(acc.pair_losses),
+        a_median=statistics.median(acc.a_vals),
+        b_median=statistics.median(acc.b_vals),
+        median_loss_pct=med_loss,
+        ci_low_pct=ci_low,
+        ci_high_pct=ci_high,
+        spread_pct=max(acc.pair_losses) - min(acc.pair_losses),
+        min_ticks_per_wave=min_ticks,
+        active_samples=acc.active_samples,
+        total_samples=acc.total_samples,
+        period_ms=acc.spec.period_ms,
+        tick_count=len(sorted_ticks),
+        tick_mean_ms=tick_mean_ms,
+        tick_p95_ms=tick_p95_ms,
+        mean_wave_s=statistics.mean(acc.wave_durations),
+    )
+
+
+def _interleaved_throughput(
     workload: str,
-    mode: str,
     unit: str,
-    run_a: Callable[[], tuple[float, int, int]],
-    run_b: Callable[[], tuple[float, int, int]],
+    modes: Sequence[_ModeSpec],
     *,
     rounds: int,
     warmup: int,
-) -> ThroughputRow:
+    gc_between_waves: bool,
+) -> list[ThroughputRow]:
     for _ in range(warmup):
-        run_a()
-        run_b()
-    a_vals: list[float] = []
-    b_vals: list[float] = []
-    b_active = 0
-    b_total = 0
-    for idx in range(rounds):
-        if idx % 2 == 0:
-            a_tps, _, _ = run_a()
-            b_tps, active, total = run_b()
-        else:
-            b_tps, active, total = run_b()
-            a_tps, _, _ = run_a()
-        a_vals.append(a_tps)
-        b_vals.append(b_tps)
-        b_active += active
-        b_total += total
-    a_best = max(a_vals)
-    b_best = max(b_vals)
-    best_loss = (a_best - b_best) / a_best * 100.0
-    pair_losses = [(a - b) / a * 100.0 for a, b in zip(a_vals, b_vals, strict=True)]
-    return ThroughputRow(
-        workload=workload,
-        mode=mode,
-        unit=unit,
-        rounds=rounds,
-        a_best=a_best,
-        b_best=b_best,
-        a_median=statistics.median(a_vals),
-        b_median=statistics.median(b_vals),
-        best_loss_pct=best_loss,
-        median_loss_pct=statistics.median(pair_losses),
-        spread_pct=max(pair_losses) - min(pair_losses),
-        active_samples=b_active,
-        total_samples=b_total,
-    )
+        for spec in modes:
+            _run_side(spec.run_a, gc_between_waves=gc_between_waves)
+            _run_side(spec.run_b, gc_between_waves=gc_between_waves)
+
+    accumulators = [_ModeAccumulator(spec) for spec in modes]
+    mode_count = len(accumulators)
+    for round_idx in range(rounds):
+        offset = round_idx % mode_count
+        rotated = accumulators[offset:] + accumulators[:offset]
+        reverse = round_idx % 2 == 1
+        for acc in rotated:
+            a_pair, b_pair = _run_sandwich(acc.spec, reverse=reverse, gc_between_waves=gc_between_waves)
+            _record_sandwich(acc, a_pair, b_pair)
+
+    return [_build_throughput_row(workload, unit, acc) for acc in accumulators]
+
+
+def _calibrate_endpoint_waves(
+    app: fastapi.FastAPI,
+    loop: asyncio.AbstractEventLoop,
+    path: str,
+    batch: int,
+    base_waves: int,
+    target_s: float,
+    *,
+    planted: bool,
+) -> int:
+    if target_s <= 0.0:
+        return base_waves
+    probe_reqs = batch * base_waves
+    loop.run_until_complete(_run_asgi_requests(app, path, batch, probe_reqs))
+    rates = [probe_reqs / loop.run_until_complete(_run_asgi_requests(app, path, batch, probe_reqs)) for _ in range(3)]
+    needed = max(base_waves, math.ceil(statistics.median(rates) * target_s / batch))
+    if planted:
+        needed = ((needed + 4) // 5) * 5
+    return needed
 
 
 def _measure_endpoint_throughput(
@@ -826,95 +1045,114 @@ def _measure_endpoint_throughput(
     loop: asyncio.AbstractEventLoop,
     path: str,
     batch: int,
-    waves: int,
+    base_waves: int,
     cfg: ProfileConfig,
 ) -> list[ThroughputRow]:
     loop_tid = threading.get_ident()
+    target_s = target_wave_seconds(cfg.periods_ms, min_ticks=cfg.min_ticks_per_wave, min_wave_s=cfg.min_wave_s)
+    planted = cfg.planted_slowdown_pct > 0.0
+    waves = _calibrate_endpoint_waves(app, loop, path, batch, base_waves, target_s, planted=planted)
+    reqs_a = batch * waves
 
-    def run_off() -> tuple[float, int, int]:
-        return loop.run_until_complete(_run_asgi_waves(app, path, batch, waves)), 0, 0
+    def run_off() -> _SideSample:
+        elapsed = loop.run_until_complete(_run_asgi_requests(app, path, batch, reqs_a))
+        return _SideSample(work=float(reqs_a), elapsed_s=elapsed)
 
-    def make_on(period_ms: int) -> Callable[[], tuple[float, int, int]]:
-        def _run() -> tuple[float, int, int]:
-            sampler = StackSampler(period_ms / 1000.0, loop=loop, loop_tid=loop_tid)
+    def make_on(period_ms: int) -> Callable[[], _SideSample]:
+        def _run() -> _SideSample:
+            sampler = StackSampler(period_ms / 1000.0, loop=loop, loop_tid=loop_tid, record_tick_durations=True)
             sampler.start()
             try:
-                tps = loop.run_until_complete(_run_asgi_waves(app, path, batch, waves))
+                elapsed = loop.run_until_complete(_run_asgi_requests(app, path, batch, reqs_a))
             finally:
                 stats = sampler.stop()
-            return tps, stats.active_samples, stats.total_samples
+            return _SideSample(
+                work=float(reqs_a),
+                elapsed_s=elapsed,
+                ticks=stats.ticks,
+                active_samples=stats.active_samples,
+                total_samples=stats.total_samples,
+                tick_durations_s=stats.tick_durations_s,
+            )
 
         return _run
 
-    rows = [
-        _paired_throughput(
-            workload,
-            "A/A off vs off",
-            "req/s",
-            run_off,
-            run_off,
-            rounds=cfg.throughput_rounds,
-            warmup=cfg.warmup_rounds,
+    modes: list[_ModeSpec] = [_ModeSpec("A/A off vs off", None, run_off, run_off)]
+    if planted:
+        extra = max(1, round(reqs_a * cfg.planted_slowdown_pct / 100.0))
+        reqs_b = reqs_a + extra
+
+        def run_planted() -> _SideSample:
+            elapsed = loop.run_until_complete(_run_asgi_requests(app, path, batch, reqs_b))
+            return _SideSample(work=float(reqs_a), elapsed_s=elapsed)
+
+        modes.append(_ModeSpec(f"planted +{cfg.planted_slowdown_pct:.0f}%", None, run_off, run_planted))
+    else:
+        modes.extend(
+            _ModeSpec(f"{period_ms} ms", period_ms, run_off, make_on(period_ms)) for period_ms in cfg.periods_ms
         )
-    ]
-    rows.extend(
-        _paired_throughput(
-            workload,
-            f"{period_ms} ms",
-            "req/s",
-            run_off,
-            make_on(period_ms),
-            rounds=cfg.throughput_rounds,
-            warmup=cfg.warmup_rounds,
-        )
-        for period_ms in SAMPLE_PERIODS_MS
+
+    return _interleaved_throughput(
+        workload,
+        "req/s",
+        modes,
+        rounds=cfg.throughput_rounds,
+        warmup=cfg.warmup_rounds,
+        gc_between_waves=cfg.gc_between_waves,
     )
-    return rows
 
 
 def _measure_busy_threads_throughput(cfg: ProfileConfig) -> list[ThroughputRow]:
     pool = _BusyThreadPool(BUSY_THREADS, cfg.threads_work)
+    target_s = target_wave_seconds(cfg.periods_ms, min_ticks=cfg.min_ticks_per_wave, min_wave_s=cfg.min_wave_s)
+    window_s = max(cfg.threads_window_s, target_s)
     try:
 
-        def run_off() -> tuple[float, int, int]:
-            return pool.measure_window(cfg.threads_window_s), 0, 0
+        def run_off() -> _SideSample:
+            work, elapsed = pool.measure_window(window_s)
+            return _SideSample(work=work, elapsed_s=elapsed)
 
-        def make_on(period_ms: int) -> Callable[[], tuple[float, int, int]]:
-            def _run() -> tuple[float, int, int]:
-                sampler = StackSampler(period_ms / 1000.0)
+        def make_on(period_ms: int) -> Callable[[], _SideSample]:
+            def _run() -> _SideSample:
+                sampler = StackSampler(period_ms / 1000.0, record_tick_durations=True)
                 sampler.start()
                 try:
-                    tps = pool.measure_window(cfg.threads_window_s)
+                    work, elapsed = pool.measure_window(window_s)
                 finally:
                     stats = sampler.stop()
-                return tps, stats.active_samples, stats.total_samples
+                return _SideSample(
+                    work=work,
+                    elapsed_s=elapsed,
+                    ticks=stats.ticks,
+                    active_samples=stats.active_samples,
+                    total_samples=stats.total_samples,
+                    tick_durations_s=stats.tick_durations_s,
+                )
 
             return _run
 
-        rows = [
-            _paired_throughput(
-                f"{BUSY_THREADS} busy threads",
-                "A/A off vs off",
-                "ops/s",
-                run_off,
-                run_off,
-                rounds=cfg.throughput_rounds,
-                warmup=cfg.warmup_rounds,
+        modes: list[_ModeSpec] = [_ModeSpec("A/A off vs off", None, run_off, run_off)]
+        if cfg.planted_slowdown_pct > 0.0:
+            extra_every = max(1, round(100.0 / cfg.planted_slowdown_pct))
+
+            def run_planted() -> _SideSample:
+                work, elapsed = pool.measure_window(window_s, planted_extra_every=extra_every)
+                return _SideSample(work=work, elapsed_s=elapsed)
+
+            modes.append(_ModeSpec(f"planted +{cfg.planted_slowdown_pct:.0f}%", None, run_off, run_planted))
+        else:
+            modes.extend(
+                _ModeSpec(f"{period_ms} ms", period_ms, run_off, make_on(period_ms)) for period_ms in cfg.periods_ms
             )
-        ]
-        rows.extend(
-            _paired_throughput(
-                f"{BUSY_THREADS} busy threads",
-                f"{period_ms} ms",
-                "ops/s",
-                run_off,
-                make_on(period_ms),
-                rounds=cfg.throughput_rounds,
-                warmup=cfg.warmup_rounds,
-            )
-            for period_ms in SAMPLE_PERIODS_MS
+
+        return _interleaved_throughput(
+            f"{BUSY_THREADS} busy threads",
+            "ops/s",
+            modes,
+            rounds=cfg.throughput_rounds,
+            warmup=cfg.warmup_rounds,
+            gc_between_waves=cfg.gc_between_waves,
         )
-        return rows
     finally:
         pool.close()
 
@@ -1566,40 +1804,111 @@ def _print_header(versions: dict[str, str], cfg: ProfileConfig) -> None:
         f"starlette {versions['starlette']} | anyio {versions['anyio']} | "
         f"uvloop {versions['uvloop']}"
     )
+    mode_desc = f"planted=+{cfg.planted_slowdown_pct:.0f}% work" if cfg.planted_slowdown_pct > 0 else "sampler"
     print(
         f"Config: throughput_rounds={cfg.throughput_rounds} (warmup={cfg.warmup_rounds} discarded), "
-        f"periods={SAMPLE_PERIODS_MS} ms, churn={cfg.churn_seconds:.1f} s"
+        f"periods={cfg.periods_ms} ms, min_ticks={cfg.min_ticks_per_wave}, "
+        f"gc_between_waves={cfg.gc_between_waves}, mode={mode_desc}, churn={cfg.churn_seconds:.1f} s"
     )
 
 
-def _print_throughput(rows: list[ThroughputRow]) -> None:
-    print("\n=== 1. Paired throughput (A = sampler off, B = sampler on; alternating AB / BA) ===")
+def _print_tick_cost(rows: Sequence[ThroughputRow]) -> None:
+    sampler_rows = [r for r in rows if r.period_ms is not None]
+    if not sampler_rows:
+        return
+    print("\nSampler own tick cost (supporting, not the decision):")
     header = (
-        f"{'Workload':<16} {'Mode':<15} {'Rnd':>3} {'A med':>9} {'B med':>9} "
-        f"{'A best':>9} {'B best':>9} {'Med loss':>9} {'Best loss':>9} {'Spread':>8} {'Act/Tot':>11}"
+        f"{'Workload':<16} {'Period':>7} {'Ticks':>7} {'Mean ms':>9} {'p95 ms':>9} {'Mean share':>11} {'p95 share':>10}"
+    )
+    print(header)
+    print("-" * len(header))
+    for row in sampler_rows:
+        print(
+            f"{row.workload:<16} {f'{row.period_ms} ms':>7} {row.tick_count:>7d} "
+            f"{row.tick_mean_ms:>9.3f} {row.tick_p95_ms:>9.3f} "
+            f"{row.tick_mean_share_pct:>10.2f}% {row.tick_p95_share_pct:>9.2f}%"
+        )
+
+
+def _print_planted_verdict(rows: Sequence[ThroughputRow], planted_pct: float) -> None:
+    expected_loss = (1.0 - 1.0 / (1.0 + planted_pct / 100.0)) * 100.0
+    planted_rows = [r for r in rows if r.mode.startswith("planted ")]
+    if not planted_rows:
+        return
+    print(
+        f"\nPlanted +{planted_pct:.0f}% self-check (expected throughput loss ~{expected_loss:.2f}% "
+        f"for +{planted_pct:.0f}% work):"
+    )
+    all_resolved = True
+    for row in planted_rows:
+        excludes_zero = row.ci_low_pct > 0.0
+        contains_expected = row.ci_low_pct <= expected_loss <= row.ci_high_pct
+        contains_five = row.ci_low_pct <= planted_pct <= row.ci_high_pct
+        ok = excludes_zero and (contains_expected or contains_five)
+        all_resolved = all_resolved and ok
+        status = "PASS" if ok else "NOT RESOLVED"
+        print(
+            f"  {row.workload:<16} med={row.median_loss_pct:+.2f}% "
+            f"CI=[{row.ci_low_pct:+.2f}%, {row.ci_high_pct:+.2f}%] "
+            f"excludes_0={excludes_zero} contains_~5%={contains_expected or contains_five} -> {status}"
+        )
+    overall = "PASS" if all_resolved else "NOT RESOLVED (measurement did not cleanly resolve planted slowdown)"
+    print(f"Planted +{planted_pct:.0f}% self-check: {overall}")
+
+
+def _print_throughput(rows: list[ThroughputRow], cfg: ProfileConfig, elapsed_s: float) -> None:
+    print(
+        "\n=== 1. Paired throughput (interleaved A/A + modes; ABBA/BAAB sandwiches; "
+        f"95% CI from {BOOTSTRAP_RESAMPLES} bootstrap resamples, seed={BOOTSTRAP_SEED}) ==="
+    )
+    header = (
+        f"{'Workload':<16} {'Mode':<15} {'Rnd':>3} {'A med':>8} {'B med':>8} "
+        f"{'Med loss':>9} {'95% CI':>19} {'+-HW':>7} {'Spread':>8} {'MinTk':>6} {'Act/Tot':>11}"
     )
     print(header)
     print("-" * len(header))
     for row in rows:
         samples = f"{row.active_samples}/{row.total_samples}"
+        ci_text = f"[{row.ci_low_pct:+6.2f}%, {row.ci_high_pct:+6.2f}%]"
+        min_tk = str(row.min_ticks_per_wave) if row.period_ms is not None else "n/a"
         print(
             f"{row.workload:<16} {row.mode:<15} {row.rounds:>3d} "
-            f"{row.a_median:>9.1f} {row.b_median:>9.1f} "
-            f"{row.a_best:>9.1f} {row.b_best:>9.1f} "
-            f"{row.median_loss_pct:>+8.2f}% {row.best_loss_pct:>+8.2f}% "
-            f"{row.spread_pct:>7.2f}% {samples:>11}"
+            f"{row.a_median:>8.1f} {row.b_median:>8.1f} "
+            f"{row.median_loss_pct:>+8.2f}% {ci_text:>19} "
+            f"{row.ci_half_width_pct:>6.2f}% {row.spread_pct:>7.2f}% {min_tk:>6} {samples:>11}"
         )
     print(
         "Units: req/s (endpoints) or ops/s (40 busy threads); positive loss % means B is slower; "
-        "Spread = max - min paired round loss."
+        "Spread = max - min paired round loss; MinTk = minimum sampler ticks in any wave."
     )
     controls = [r for r in rows if r.mode == "A/A off vs off"]
     parts = [
-        f"{r.workload}: |med|={abs(r.median_loss_pct):.2f}% "
-        f"|best|={abs(r.best_loss_pct):.2f}% spread={r.spread_pct:.2f}%"
+        f"{r.workload}: med={r.median_loss_pct:+.2f}% "
+        f"CI=[{r.ci_low_pct:+.2f}%, {r.ci_high_pct:+.2f}%] +-hw={r.ci_half_width_pct:.2f}% "
+        f"spread={r.spread_pct:.2f}%"
         for r in controls
     ]
     print("A/A control (a difference smaller than this is no result): " + "; ".join(parts) + ".")
+    if cfg.min_ticks_per_wave > 0:
+        short_rows = [r for r in rows if r.period_ms is not None and r.min_ticks_per_wave < cfg.min_ticks_per_wave]
+        if short_rows:
+            desc = ", ".join(f"{r.workload} {r.mode} (min={r.min_ticks_per_wave})" for r in short_rows)
+            print(f"WARNING: wave held fewer than {cfg.min_ticks_per_wave} ticks on: {desc}.")
+    _print_tick_cost(rows)
+    if cfg.planted_slowdown_pct > 0.0:
+        _print_planted_verdict(rows, cfg.planted_slowdown_pct)
+    max_hw = max((r.ci_half_width_pct for r in rows), default=0.0)
+    per_round_s = elapsed_s / max(1, cfg.throughput_rounds)
+    print(
+        f"\nThroughput runtime: {elapsed_s:.1f} s ({elapsed_s / 60.0:.2f} min, ~{per_round_s:.1f} s/round); "
+        f"max 95% CI half-width={max_hw:.2f}% (target: <= 1.00% in <= 20.0 min at 50 ms across 3 workloads)."
+    )
+    rounds_hint = cfg.throughput_rounds if cfg.min_ticks_per_wave > 0 else DEFAULT_CONFIG.throughput_rounds
+    print(
+        "Planted +5% self-check command: "
+        f"python scripts/dev/profile_stack_sampler.py --step throughput "
+        f"--period-ms {max(cfg.periods_ms)} --rounds {rounds_hint} --self-check-planted-5"
+    )
 
 
 def _print_attribution(report: AttributionReport, versions: dict[str, str]) -> None:
@@ -1677,7 +1986,17 @@ def _print_churn(report: ChurnReport) -> None:
     )
 
 
-def main(argv: list[str] | None = None) -> int:
+def _positive_int(raw: str) -> int:
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected positive integer, got {raw!r}") from exc
+    if value <= 0:
+        raise argparse.ArgumentTypeError(f"expected positive integer, got {value}")
+    return value
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--quick", action="store_true", help="run a short proof pass in under 20 s")
     parser.add_argument(
@@ -1686,17 +2005,63 @@ def main(argv: list[str] | None = None) -> int:
         default="all",
         help="run only one step (default: all)",
     )
-    args = parser.parse_args(argv)
+    parser.add_argument(
+        "--period-ms",
+        action="append",
+        type=_positive_int,
+        dest="periods_ms",
+        metavar="MS",
+        help="sampling period in milliseconds for throughput step (repeatable; default: 10 20 50)",
+    )
+    parser.add_argument(
+        "--rounds",
+        type=_positive_int,
+        default=None,
+        metavar="N",
+        help="number of interleaved rounds for throughput step",
+    )
+    parser.add_argument(
+        "--self-check-planted-5",
+        action="store_true",
+        default=False,
+        help=argparse.SUPPRESS,
+    )
+    return parser
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    args = build_parser().parse_args(argv)
+    raw_periods: list[int] | None = args.periods_ms
+    args.periods_ms = tuple(dict.fromkeys(raw_periods)) if raw_periods else SAMPLE_PERIODS_MS
+    return args
+
+
+def _apply_cli_overrides(cfg: ProfileConfig, args: argparse.Namespace) -> ProfileConfig:
+    rounds = args.rounds if args.rounds is not None else cfg.throughput_rounds
+    planted = PLANTED_EXTRA_WORK_PCT if args.self_check_planted_5 else 0.0
+    return replace(
+        cfg,
+        throughput_rounds=rounds,
+        periods_ms=args.periods_ms,
+        planted_slowdown_pct=planted,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     if hasattr(sys.stdout, "reconfigure") and (sys.stdout.encoding or "").lower() not in ("utf-8", "utf8"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
 
-    cfg = QUICK_CONFIG if args.quick else DEFAULT_CONFIG
+    base_cfg = QUICK_CONFIG if args.quick else DEFAULT_CONFIG
+    cfg = _apply_cli_overrides(base_cfg, args)
     versions = environment_versions()
     started = time.perf_counter()
     _print_header(versions, cfg)
 
     if args.step in ("all", "throughput"):
-        _print_throughput(run_throughput(cfg))
+        t_step = time.perf_counter()
+        rows = run_throughput(cfg)
+        _print_throughput(rows, cfg, time.perf_counter() - t_step)
     if args.step in ("all", "attribution"):
         _print_attribution(run_attribution(cfg), versions)
     if args.step in ("all", "idle"):
