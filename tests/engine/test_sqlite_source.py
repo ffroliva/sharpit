@@ -435,16 +435,18 @@ def test_a_connection_opened_while_the_memory_is_walked_is_traced(monkeypatch: p
     """Another thread opens it after the walk has passed: neither the count nor a trace knew of it."""
     sqlite.detach_all()
     opened: list[sqlite3.Connection] = []
-    real = gc.get_objects
+    real = gc.get_referrers
 
-    def walk() -> list[Any]:
-        found = real()
-        opened.append(sqlite3.connect(":memory:"))
+    def walk(*objs: object) -> list[Any]:
+        found = real(*objs)
+        if not opened:  # the first walk is the one that finds the connections
+            opened.append(sqlite3.connect(":memory:"))
         return found
 
-    monkeypatch.setattr(gc, "get_objects", walk)
+    monkeypatch.setattr(gc, "get_referrers", walk)
     sqlite.attach(HOLDER)
-    monkeypatch.setattr(gc, "get_objects", real)
+    monkeypatch.setattr(gc, "get_referrers", real)
+    assert len(opened) == 1
     for connection in opened:
         connection.execute("select 1")
         connection.close()
@@ -454,16 +456,17 @@ def test_a_connection_opened_while_the_memory_is_walked_is_traced(monkeypatch: p
 def test_an_attach_that_is_undone_while_the_memory_is_walked_leaves_nothing(monkeypatch: pytest.MonkeyPatch):
     calls = _scan_calls(monkeypatch)
     told: list[list[str]] = []
-    real = gc.get_objects
+    real = gc.get_referrers
 
-    def walk() -> list[Any]:
-        told.append(sqlite.limitations())
-        sqlite.detach(HOLDER)
-        return real()
+    def walk(*objs: object) -> list[Any]:
+        if not told:
+            told.append(sqlite.limitations())
+            sqlite.detach(HOLDER)
+        return real(*objs)
 
-    monkeypatch.setattr(gc, "get_objects", walk)
+    monkeypatch.setattr(gc, "get_referrers", walk)
     sqlite.attach(HOLDER)
-    monkeypatch.setattr(gc, "get_objects", real)
+    monkeypatch.setattr(gc, "get_referrers", real)
     assert told == [[sqlite.COUNT_FAILED]]  # no count is known yet
     assert sqlite.is_attached() is False
     assert sqlite3.connect is sqlite3.dbapi2.connect
@@ -723,7 +726,7 @@ def _referrer_walks(monkeypatch: pytest.MonkeyPatch, connections: int) -> int:
 
 def test_preexisting_count_walks_the_heap_a_fixed_number_of_times(monkeypatch: pytest.MonkeyPatch):
     """CI finding: one ``get_referrers`` heap walk per live connection made each attach cost heap x connections."""
-    assert _referrer_walks(monkeypatch, 50) <= 2
+    assert _referrer_walks(monkeypatch, 50) <= 3  # one finds the connections, two look for their owners
 
 
 def _calls(function: Callable[[], object]) -> int:
@@ -743,7 +746,7 @@ def _calls(function: Callable[[], object]) -> int:
 
 
 def test_an_attach_makes_no_call_for_each_object_or_global(monkeypatch: pytest.MonkeyPatch):
-    """Two class checks for each heap object and a loop for each module global were a third of an installation."""
+    """A class check for each heap object and a loop for each module global were a third of an installation."""
     held = [[number] for number in range(20_000)]
     many = types.ModuleType("many_globals")
     vars(many).update({f"name_{number}": number for number in range(20_000)})
@@ -753,7 +756,7 @@ def test_an_attach_makes_no_call_for_each_object_or_global(monkeypatch: pytest.M
     with_list = _calls(sqlite._count_preexisting)
     del held
     gc.collect()
-    assert with_list - _calls(sqlite._count_preexisting) < 45_000  # ``type`` and ``issubclass`` for each object
+    assert with_list - _calls(sqlite._count_preexisting) < 5_000
 
 
 def test_a_scan_raises_no_audit_event_for_each_object_or_global():
@@ -802,6 +805,17 @@ def test_the_count_takes_every_untraced_class_and_no_traced_one():
     finally:
         for conn in conns:
             conn.close()
+
+
+def test_a_traced_connection_that_holds_the_class_of_an_untraced_one_is_not_counted():
+    """The walk looks for what refers to the class, and a connection refers to its row factory too."""
+    before = sqlite._count_preexisting()
+    traced = sqlite3.dbapi2.connect(":memory:", factory=sqlite.TracedConnection)
+    traced.row_factory = sqlite3.Connection
+    try:
+        assert sqlite._count_preexisting() == before
+    finally:
+        traced.close()
 
 
 def test_early_alias_detected(monkeypatch: pytest.MonkeyPatch):

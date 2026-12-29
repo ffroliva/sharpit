@@ -32,8 +32,8 @@ class WithoutEarlier:
     def __init__(self) -> None:
         self._earlier = {id(o): o for o in gc.get_objects() if issubclass(type(o), sqlite3.Connection)}
 
-    def get_objects(self, generation: int | None = None) -> list[Any]:
-        return [o for o in gc.get_objects(generation) if id(o) not in self._earlier]
+    def get_referrers(self, *objs: Any) -> list[Any]:
+        return [o for o in gc.get_referrers(*objs) if id(o) not in self._earlier]
 
     def __getattr__(self, name: str) -> Any:
         return getattr(gc, name)

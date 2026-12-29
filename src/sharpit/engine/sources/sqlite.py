@@ -273,10 +273,10 @@ def _count_preexisting() -> int:
     """Open connections that already exist, minus those owned by coverage, pytest, aiosqlite or SQLAlchemy."""
     global _left_out  # noqa: PLW0603
     connection, traced = sqlite3.Connection, _TracedConnectionMixin
-    # never isinstance or a set of classes: a proxy's __class__, a metaclass's __hash__ would run their own code; never
-    # id() for each object either: it raises an audit event, which a hook of the host would answer that often
-    found = [obj for obj in cast("list[object]", gc.get_objects()) if issubclass(type(obj), connection)]
-    untraced = [obj for obj in found if not issubclass(type(obj), traced)]
+    # A connection refers to its class: this walk in C finds what a loop over gc.get_objects() finds, in a third of the
+    # time. Never isinstance: the __class__ of a proxy would run its own code
+    found = [obj for obj in gc.get_referrers(*_untraced_classes()) if issubclass(type(obj), connection)]
+    untraced = [obj for obj in found if not issubclass(type(obj), traced)]  # one may hold such a class, as an attribute
     conns = [obj for obj in untraced if not _is_closed(obj)]
     # gc.get_referrers() with no arguments would still walk the whole heap
     owned = _owned_elsewhere(conns) if conns else set[int]()
