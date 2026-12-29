@@ -443,7 +443,9 @@ class SecuritySinksSensor:
 
     def _not_compared(self, event: str, args: tuple[Any, ...], req: RequestInfo, text: str | None) -> tuple[()]:
         """A text that is too short holds no value; one that could not be read may."""
-        why = None if text is not None else unmatched_send(args[1]) if event == _HTTP_SEND else "unread"
+        if text is not None:
+            return ()
+        why = unmatched_send(args[1]) if event == _HTTP_SEND else "unread"
         if why is not None:
             self.matcher.missed(req, why)
         return ()

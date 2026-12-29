@@ -30,14 +30,16 @@ SOURCE = "processes"
 UNKNOWN = "(unknown)"  # SideEffects.commandName's marker for a command it cannot name
 _EXECUTABLE = "(the executable)"
 _SYSTEM = "os.system"
+_POPEN = "subprocess.Popen"
+_POSIX_SPAWN = "os.posix_spawn"
 # event -> the call that raises it, as a pass of the runtime gate names it; None where no call of this process does: on
 # POSIX, os.spawn* is Python code that forks, and what it starts is an os.exec of the child
 _CALLS: Mapping[str, str | None] = {
-    "subprocess.Popen": "subprocess.Popen",
+    _POPEN: _POPEN,
     _SYSTEM: _SYSTEM,
     "os.exec": "os.exec*",
     "os.spawn": None if hasattr(os, "fork") else "os.spawn*",
-    "os.posix_spawn": "os.posix_spawn" if hasattr(os, "posix_spawn") else None,
+    _POSIX_SPAWN: _POSIX_SPAWN if hasattr(os, "posix_spawn") else None,
 }
 WATCHED = tuple(call for call in _CALLS.values() if call is not None)
 _MAX = 128
@@ -259,10 +261,10 @@ def _argv_sink_rows(
 
 
 _ARGV_AT = {
-    "subprocess.Popen": (0, 1),
+    _POPEN: (0, 1),
     "os.exec": (0, 1),
     "os.spawn": (1, 2),
-    "os.posix_spawn": (0, 1),
+    _POSIX_SPAWN: (0, 1),
 }  # (program, argv)
 
 
