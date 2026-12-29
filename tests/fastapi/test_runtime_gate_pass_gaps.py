@@ -230,7 +230,13 @@ class Child:
 
         def raw(q: str) -> Any:
             fillers = [f"f{n}" for n in range(FILLERS if self.gap else 2)]
-            os.spawnv(os.P_WAIT, sys.executable, [sys.executable, str(script), str(told), *fillers, q])
+            command = [sys.executable, str(script), str(told), *fillers, q]
+            # the call that raises an event with the list of arguments here: on POSIX os.spawnv raises it in the child
+            # only, and on Windows subprocess joins the arguments to one text, of which nothing is cut
+            if hasattr(os, "fork"):
+                subprocess.run(command, check=True)
+            else:
+                os.spawnv(os.P_WAIT, sys.executable, command)
             return told.read_text(encoding="utf-8")
 
         return raw
@@ -571,7 +577,9 @@ def test_a_directory_that_is_listed_or_removed_is_a_stated_limit(
 ) -> None:
     out = _fresh(tmp_path, scenario, gap)
     assert out["raw"] == reached
-    assert out["status"] == ("PASS" if gap else "VIOLATION")
+    # on POSIX rmtree opens the directory first, and the path of an open is compared
+    opened = scenario == "rmtree" and shutil.rmtree.avoids_symlink_attacks
+    assert out["status"] == ("PASS" if gap and not opened else "VIOLATION")
     _stated(out["limitations"], word)
 
 
