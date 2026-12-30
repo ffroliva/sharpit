@@ -3,17 +3,17 @@ tool:get_startup_check	n-a	The tool reports advice on JVM garbage collectors, he
 tool:compare_code_paths	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
 tool:pin_code_paths_baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
 tool:clear_code_paths_baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
-tool:get_resource_profile	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
-tool:start_resource_profile	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
-tool:stop_resource_profile	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
-tool:pin_resource_profile_baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
-tool:clear_resource_profile_baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
+tool:get_resource_profile	n-a	BootUI reads a JVM Flight Recorder resource profile; sharpit has no resource sampler of its own in 0.13.0.
+tool:start_resource_profile	n-a	BootUI starts a JVM Flight Recorder resource profile; sharpit has no resource sampler of its own in 0.13.0.
+tool:stop_resource_profile	n-a	BootUI stops a JVM Flight Recorder resource profile; sharpit has no resource sampler of its own in 0.13.0.
+tool:pin_resource_profile_baseline	n-a	BootUI pins a finished JVM Flight Recorder resource profile; sharpit has no resource sampler of its own in 0.13.0.
+tool:clear_resource_profile_baseline	n-a	BootUI clears a pinned JVM Flight Recorder resource profile; sharpit has no resource sampler of its own in 0.13.0.
 route:GET /jvm-tuning/advisor	n-a	The route reports advice on JVM garbage collectors, heap flags and JVM start-up; a Python process has none of those.
 route:GET /jvm-tuning/startup-check	n-a	The route reports advice on JVM garbage collectors, heap flags and JVM start-up; a Python process has none of those.
 route:POST /code-paths/baseline	n-a	A baseline pins route trees recorded by the BootUI Java agent; sharpit records none, so there is no action to perform, while the Code Paths reads answer unavailable so that the panel can show why.
 route:DELETE /code-paths/baseline	n-a	A baseline pins route trees recorded by the BootUI Java agent; sharpit records none, so there is no action to perform, while the Code Paths reads answer unavailable so that the panel can show why.
-route:POST /runtime-insights/resource-profile/baseline	n-a	A baseline pins a finished JVM Flight Recorder profile; sharpit never starts one, so there is no action to perform, while the profile status, start and stop routes answer unavailable so that the panel can show why.
-route:DELETE /runtime-insights/resource-profile/baseline	n-a	A baseline pins a finished JVM Flight Recorder profile; sharpit never starts one, so there is no action to perform, while the profile status, start and stop routes answer unavailable so that the panel can show why.
+route:POST /runtime-insights/resource-profile/baseline	n-a	A baseline pins a finished resource profile; sharpit has no resource sampler of its own in 0.13.0, so there is no action to perform, while the profile status, start and stop routes answer unavailable so that the panel can show why.
+route:DELETE /runtime-insights/resource-profile/baseline	n-a	A baseline pins a finished resource profile; sharpit has no resource sampler of its own in 0.13.0, so there is no action to perform, while the profile status, start and stop routes answer unavailable so that the panel can show why.
 route:POST /devtools/livereload	n-a	BootUI 2.8.0 removes the Spring DevTools LiveReload controls; sharpit has no DevTools panel.
 tool:trigger_devtools_livereload	n-a	BootUI 2.8.0 removes the Spring DevTools LiveReload controls; sharpit has no DevTools panel.
 dto:CodePathsReport.baseline	partial	sharpit records no route trees, so the key is always null.

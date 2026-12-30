@@ -24,6 +24,7 @@ sa = pytest.importorskip("sqlalchemy")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from fastapi import FastAPI  # noqa: E402
+from log_stream import read_log_stream  # noqa: E402
 from sharpit import install  # noqa: E402
 from sharpit.engine import sqla  # noqa: E402
 from sharpit.engine.capture.mail import MailRecorder  # noqa: E402
@@ -70,15 +71,7 @@ def _mcp(tool: str, **arguments: str) -> Reader:
 
 
 def _log_stream(client: TestClient, _request: str, _group: str) -> Any:
-    for _ in range(
-        50
-    ):  # reconnect as a browser does: a stalled runner can use up a stream's 50 ms before its first event
-        lines = client.get(f"{API}/log-tail/stream").text.splitlines()
-        if events := [
-            json.loads(line.removeprefix("data:")) for line in lines if line.startswith("data:") and "{" in line
-        ]:
-            return events
-    raise AssertionError("the log stream never sent the logged line")
+    return read_log_stream(client, ready=lambda events: any(e.get("logger") == "host" for e in events))[1]
 
 
 OUTPUTS: dict[str, Reader] = {

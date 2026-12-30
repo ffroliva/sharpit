@@ -11,6 +11,7 @@ from starlette.routing import Route
 
 from engine.testsession.tsfakes import event
 from fastapi import FastAPI
+from log_stream import LOG_STREAM_PATH, read_log_stream
 from sharpit import install
 from sharpit.engine.advisors.findings import AdvisorRun
 from sharpit.engine.capture.securitylogs import MAX_VALUE_LENGTH, SecurityEventBuffer
@@ -156,11 +157,24 @@ def test_no_get_and_no_mcp_tool_shows_the_key(
     ) as client:
         client.get("/boom")
         client.get(f"/echo/{KEY}", params={"note": KEY})
-        seen = {path: client.get(path).text for path in _get_routes(app)}
+        seen: dict[str, str] = {}
+        for path in _get_routes(app):
+            if path == LOG_STREAM_PATH:
+                response, _ = read_log_stream(
+                    client,
+                    path,
+                    ready=lambda events: any(
+                        e.get("logger") == "hostapp" and "started with" in (e.get("message") or "") for e in events
+                    ),
+                )
+                seen[path] = response.text
+            else:
+                seen[path] = client.get(path).text
         for tool in ("get_log_tail", "get_config"):
             call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": {}}}
             seen[tool] = client.post("/sharpit/api/mcp", json=call).text
     assert "bad key" in seen["/sharpit/api/exceptions"], "the sweep must have reached the exception"
     assert "A_COPY_UNDER_ANOTHER_NAME" in seen["/sharpit/api/config"], "the sweep must have reached the copy"
     assert "started with" in seen["/sharpit/api/log-tail/recent"], "the sweep must have reached the log line"
+    assert "started with" in seen[LOG_STREAM_PATH], "the sweep must have reached the log stream"
     assert [path for path, text in seen.items() if KEY in text] == []

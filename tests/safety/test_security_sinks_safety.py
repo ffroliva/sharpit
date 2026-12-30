@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from starlette.routing import Route
 import safety
 from conftest import _PATH_PARAMS
 from fastapi import FastAPI
+from log_stream import LOG_STREAM_PATH, read_log_stream
 from sharpit import install
 from sharpit.engine.sensors import audit
 from sharpit.engine.tools import TOOLS
@@ -72,6 +74,20 @@ def _console_get_paths(app: FastAPI) -> list[str]:
     return paths
 
 
+def _read_route(client: TestClient, path: str, exposure: str) -> str:
+    if path == LOG_STREAM_PATH:
+        response, _ = read_log_stream(
+            client,
+            path,
+            ready=lambda events: any(
+                e.get("logger") == "safety.marker" and (exposure == "METADATA_ONLY" or e.get("message") == "after-work")
+                for e in events
+            ),
+        )
+        return response.text
+    return client.get(path).text
+
+
 @pytest.mark.parametrize("exposure", ("MASKED", "METADATA_ONLY", "FULL"))
 def test_a_seeded_value_reaches_no_route_log_or_error(tmp_path: Path, hook: Hook, exposure: str) -> None:
     app = FastAPI()
@@ -98,11 +114,13 @@ def test_a_seeded_value_reaches_no_route_log_or_error(tmp_path: Path, hook: Hook
     with TestClient(app, base_url="http://localhost", client=LOCAL, raise_server_exceptions=False) as client:
         resp = client.get(f"/work?file={CANARY}")
         assert resp.status_code == 500
+        logging.getLogger("safety.marker").warning("after-work")
         groups = client.get(f"{API}/exceptions").json()["groups"]
         assert len(groups) == 1
         gid = groups[0]["id"]
         checked_paths = [p for p in (*paths, f"{API}/exceptions/{gid}") if p not in EXCLUDED_ROUTES]
-        leaked_routes = [p for p in checked_paths if CANARY in client.get(p).text]
+        assert LOG_STREAM_PATH in checked_paths
+        leaked_routes = [p for p in checked_paths if CANARY in _read_route(client, p, exposure)]
         leaked_tools: list[str] = []
         for tool in TOOLS:
             if tool.action or tool.name in EXCLUDED_TOOLS:

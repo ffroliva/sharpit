@@ -100,10 +100,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
   session once it is gone, and keeps at most 100 at a time; the others are counted as dropped.
   Sessions of `AsyncSession`, `scoped_session` and subclasses of `Session` are included. The listeners need SQL tracing
   on and `sqlalchemy.orm` imported by the time the application starts.
-- The `work-after-response` Runtime Insights check, ported from BootUI, reports SQL, commits, email, AI calls and
-  failures recorded after the last response body byte. It names where they ran: `BackgroundTasks` or middleware, the
-  exit of a `yield` dependency, or a task or thread that the request started. Outbound HTTP calls and broker messages
-  are not recorded, so they are not reported. The outcome of a commit is
+- The `work-after-response` Runtime Insights check, ported from BootUI, reports SQL, commits, email, AI calls,
+  outbound HTTP calls (through `httpx`, `requests`, `urllib3`, `urllib.request` and `aiohttp`) and failures recorded
+  after the last response body byte. It names where they ran: `BackgroundTasks` or middleware, the exit of a `yield`
+  dependency, or a task or thread that the request started. Broker messages are not recorded, so they are not reported.
+  The outcome of a commit is
   reported as unknown unless its error left the request, because a commit is recorded before the database answers it.
   Work that starts more than 5 minutes after its request, or whose request is not retained, is counted as unknown.
   Closing a session is not work. The `http` journal event has the new fields `responseEndedAt` and `callEndedAt`.
@@ -532,8 +533,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
   output: a statement or a secret that began before that end was shown there unmasked.
 - SQL Trace no longer keeps the raw text of up to 1,024 statements, literals included, in memory after it is cleared. No
   output showed them.
-- Database addresses with a password in URL paths, including percent-encoded forms whose password holds an encoded `/`,
-  `?` or `#`, are masked in HTTP exchanges, traces, logs and the runtime journal.
+- Database addresses with a password in URL paths are masked in HTTP exchanges, traces, logs and the runtime journal,
+  including single-encoded forms whose password holds `%2F`, `%3F` or `%23` when the text arrives still percent-encoded
+  (such as in logs and traces). On a server that percent-decodes the request path once, a password holding `%2F`, `%3F`
+  or `%23` reaches HTTP exchanges and the runtime journal with a literal `/`, `?` or `#` and stays visible; database
+  addresses with a password do not belong in request paths.
 - Data values in the error message of a failed Alembic upgrade or downgrade, including SQL statements and PostgreSQL
   `DETAIL:` lines, are hidden while keeping migration log lines readable.
 - An outbound URL row of the `security-sinks` sensor names its target when the URL ends in `?` with nothing after it, as
