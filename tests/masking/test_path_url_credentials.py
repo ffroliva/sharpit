@@ -18,6 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from fastapi import FastAPI
+from log_stream import read_log_stream
 from sharpit import install
 from sharpit.engine.capture import journal, sqlinsights, sqltrace, traces
 from sharpit.engine.capture.exchanges import HttpExchangeBuffer, exchange_row
@@ -175,6 +176,13 @@ def test_trace_url_full_with_bare_jdbc_url_hides_credentials() -> None:
     assert USER not in shown
 
 
+def _has_both_access_log_lines(events: list[dict[str, Any]]) -> bool:
+    messages = [e.get("message") or "" for e in events if e.get("logger") == "host.access"]
+    return any("@host/db HTTP/1.1 404" in m for m in messages) and any(
+        "@host:1521/db HTTP/1.1 404" in m for m in messages
+    )
+
+
 def test_exchanges_route_groups_and_log_stream_hide_url_credentials(tmp_path: Path) -> None:
     app = FastAPI()
     handle = install(
@@ -206,7 +214,8 @@ def test_exchanges_route_groups_and_log_stream_hide_url_credentials(tmp_path: Pa
             exchanges_text = client.get("/sharpit/api/http-exchanges?limit=500").text
             routes_text = client.get("/sharpit/api/http-exchanges/routes").text
             activity_text = client.get("/sharpit/api/activity?limit=500").text
-            stream_text = client.get("/sharpit/api/log-tail/stream").text
+            stream_response, _ = read_log_stream(client, ready=_has_both_access_log_lines)
+            stream_text = stream_response.text
     finally:
         handle.uninstall_capture()
 

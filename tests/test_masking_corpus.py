@@ -31,6 +31,7 @@ from starlette.requests import Request
 from conftest import get_paths
 from engine.vulns.vulnfakes import FakeOpener
 from fastapi import FastAPI
+from log_stream import LOG_STREAM_PATH, LogEvent, read_log_stream
 from sharpit import install
 from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.collectors.metrics import prometheus as metrics_prometheus
@@ -177,6 +178,12 @@ class Recorder:
         self.seen.append(f"{method} {path} -> {resp.status_code}\n{resp.headers!r}\n{resp.text}")
         return resp
 
+    def log_stream(self, path: str, ready: Callable[[list[LogEvent]], bool]) -> Any:
+        resp, _events = read_log_stream(self.client, path, ready=ready)
+        self.statuses.add(resp.status_code)
+        self.seen.append(f"GET {path} -> {resp.status_code}\n{resp.headers!r}\n{resp.text}")
+        return resp
+
     def mcp(self, method: str, params: dict[str, Any] | None = None) -> Any:
         body = {"jsonrpc": "2.0", "id": 1, "method": method, **({"params": params} if params is not None else {})}
         return self("POST", f"{API}/mcp", json=body).json()
@@ -189,12 +196,23 @@ def _no_probe_matches(call: Recorder, probe: str) -> None:
         assert page["matched"] == 0, (path, probe, page)
 
 
+def _has_log_event(logger_name: str, message: str | None = None) -> Callable[[list[LogEvent]], bool]:
+    return lambda events: any(
+        e.get("logger") == logger_name and (message is None or e.get("message") == message) for e in events
+    )
+
+
 def _sweep(call: Recorder, ctx: Any) -> None:
     # every GET route from the sub-app's own route table, with q probes
+    marker = "corpus-log-stream-marker"
+    logging.getLogger("corpus.marker").warning(marker)
     for probe in ("", *PROBES):
         query = f"?q={probe}&limit=500" if probe else ""
         for path in get_paths():
-            call("GET", path + query)
+            if path == LOG_STREAM_PATH:
+                call.log_stream(path + query, _has_log_event("corpus.marker", marker))
+            else:
+                call("GET", path + query)
         if probe:
             _no_probe_matches(call, probe)
     call("POST", f"{API}/auth/session")
@@ -268,6 +286,11 @@ def _sweep(call: Recorder, ctx: Any) -> None:
         call("POST", f"{API}/cli/tools/{name}", json={"bogus": True})
     call("POST", f"{API}/cli/tools/nope", json={})
     call("POST", f"{API}/cli/tools/get_config", content=b"[1]", headers={"content-type": "application/json"})
+
+    # check the log stream once more after actions, MCP and CLI, before low-footprint discards the buffer
+    post_marker = "corpus-post-sweep-marker"
+    logging.getLogger("corpus.marker").warning(post_marker)
+    call.log_stream(LOG_STREAM_PATH, _has_log_event("corpus.marker", post_marker))
 
     # low-footprint: both toggles and a bad body (enabling discards every capture buffer, as BootUI's does)
     call("POST", f"{API}/live-memory/footprint", json={"enabled": True})
@@ -668,13 +691,20 @@ def test_log_tail_masks_messages(
     app = create_app(show_banner=False, state_dir=str(tmp_path), mcp_enabled="ON", stream_max_seconds=0.05)
     with TestClient(app, base_url="http://localhost", client=LOCAL) as client:
         logging.getLogger(name).warning(msg, *args)
+        marker = "log-tail-stream-marker"
+        if expected is None:
+            logging.getLogger("host.marker").warning(marker)
         recent = client.get(f"{API}/log-tail/recent").json()
-        stream = client.get(f"{API}/log-tail/stream").text
+        ready = _has_log_event("host.marker", marker) if expected is None else _has_log_event(name)
+        stream_resp, stream_events = read_log_stream(client, ready=ready)
+        stream = stream_resp.text
         call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_log_tail", "arguments": {}}}
         mcp = client.post(f"{API}/mcp", json=call).text
         cli = client.post(f"{API}/cli/tools/get_log_tail", json={}).text
     lines = [line["message"] for line in recent if line["logger"] == name]
+    stream_lines = [line["message"] for line in stream_events if line["logger"] == name]
     assert lines == ([] if expected is None else [expected]), row
+    assert stream_lines == ([] if expected is None else [expected]), row
     for where, text in {"recent": str(recent), "stream": stream, "mcp": mcp, "cli": cli}.items():
         assert SENTINEL not in text, (row, where)
         assert JWT not in text, (row, where)
