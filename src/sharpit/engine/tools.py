@@ -2,7 +2,7 @@
 
 Port of BootUI ``McpToolCatalog`` (the seven MVP rows), ``McpToolSchema`` rendered as in ``BootUiMcpService.schema``,
 ``McpToolDescriptions``, ``McpArguments.normalize``, ``McpDispatcher.callTool``, ``CliService`` and ``CliOutcomes``.
-MCP exposes only BootUI's ``pentest_scan`` action; other actions remain CLI-only. Each ``via``
+MCP serves the actions of ``MCP_ACTIONS`` only; every other action is CLI-only. Each ``via``
 has its own caps, slots and counters, as BootUI's MCP and CLI each own a dispatcher.
 
 Timeout: Python threads cannot be interrupted (BootUI cancels the future), so the call's slot is released exactly
@@ -114,6 +114,17 @@ class BoundHostLoopProvider:
         return self.loop
 
 
+MCP_ACTIONS = frozenset(
+    {
+        "pentest_scan",
+        "start_resource_profile",
+        "stop_resource_profile",
+        "pin_resource_profile_baseline",
+        "clear_resource_profile_baseline",
+    }
+)
+
+
 @dataclass(frozen=True)
 class Tool:
     name: str
@@ -126,8 +137,8 @@ class Tool:
 
     @property
     def on_mcp(self) -> bool:
-        """Read tools and BootUI's one MCP action tool; every other action stays CLI-only."""
-        return not self.action or self.name == "pentest_scan"
+        """Read tools and the actions of ``MCP_ACTIONS``; every other action stays CLI-only."""
+        return not self.action or self.name in MCP_ACTIONS
 
 
 # --- Schemas (BootUiMcpService.schema) ------------------------------------------------------------------------------

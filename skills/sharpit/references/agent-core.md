@@ -70,8 +70,9 @@ instance or port, use the CLI with `--url <selected-url>` or plain HTTP to `<sel
 Run `sharpit tools` (or read the catalog) before concluding that a capability is missing: another version or an absent
 library may expose a different set. Always request JSON.
 
-The action tools MCP also serves are: `pentest_scan`. Being listed over MCP is not approval: the **Safety** rules below
-apply to it as to every action, on every route. Every other action those rules allow (a scan, a clear, a recording
+The action tools MCP also serves are: `pentest_scan`, `start_resource_profile`, `stop_resource_profile`,
+`pin_resource_profile_baseline`, `clear_resource_profile_baseline`. Being listed over MCP is not approval: the **Safety**
+rules below apply to them as to every action, on every route. Every other action those rules allow (a scan, a clear, a recording
 switch) runs only through the `sharpit` CLI or `POST {api}/cli/tools/<tool>`.
 
 ## Safety

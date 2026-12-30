@@ -594,25 +594,40 @@ def test_an_action_with_the_command_line_off_is_refused(spy: list[str], tool: st
     assert spy == []
 
 
-@pytest.mark.parametrize("mcp", ["ON", "OFF"])
+@pytest.mark.parametrize("gate", list(GATES))
 @pytest.mark.parametrize("tool", list(ACTIONS))
-def test_mcp_serves_the_read_and_none_of_the_actions(spy: list[str], tool: str, mcp: str) -> None:
-    client, _ = _client(mcp_enabled=mcp)
-
-    def rpc(method: str, **params: Any) -> dict[str, Any]:
-        return client.post(
-            "/sharpit/api/mcp", json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
-        ).json()
-
-    refused = rpc("tools/call", name=tool, arguments={})
-    if mcp == "OFF":
-        assert refused["error"]["code"] == tools.SERVER_DISABLED
-        assert rpc("tools/call", name="get_resource_profile", arguments={})["error"]["code"] == tools.SERVER_DISABLED
-    else:
-        assert refused["error"]["message"] == tools.UNKNOWN_TOOL_PREFIX + tool
-        names = {listed["name"] for listed in rpc("tools/list")["result"]["tools"]}
-        assert {name for name in names if "resource_profile" in name} == {"get_resource_profile"}
+def test_an_action_by_mcp_is_refused_with_the_reason_of_its_gate(spy: list[str], tool: str, gate: str) -> None:
+    options, reason = GATES[gate]
+    client, _ = _client(**ALL_ON, **options)
+    refused = _mcp(client, tool)
+    assert refused.get("isError") is True
+    assert refused["content"][0]["text"] == reason
     assert spy == []
+
+
+@pytest.mark.parametrize("tool", ["get_resource_profile", *ACTIONS])
+def test_a_tool_with_mcp_off_is_refused(spy: list[str], tool: str) -> None:
+    client, _ = _client(mcp_enabled="OFF")
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": {}}}
+    assert client.post("/sharpit/api/mcp", json=call).json()["error"]["code"] == tools.SERVER_DISABLED
+    assert spy == []
+
+
+def test_the_whole_flow_by_mcp() -> None:
+    client, _ = _client(**ALL_ON)
+    refused = _mcp(client, "pin_resource_profile_baseline")
+    assert refused.get("isError") is True
+    assert refused["content"][0]["text"] == comparison.PIN_WITHOUT_SESSION_REASON
+
+    def answered(tool: str) -> Any:
+        return _mcp(client, tool)["structuredContent"]
+
+    assert answered("start_resource_profile")["state"] == "RUNNING"
+    assert answered("stop_resource_profile")["state"] == "COMPLETED"
+    assert answered("pin_resource_profile_baseline")["baselinePinned"] is True
+    assert answered("start_resource_profile")["state"] == "RUNNING"
+    assert answered("stop_resource_profile")["comparison"]["baselineSource"] == "PINNED"
+    assert answered("clear_resource_profile_baseline")["baselinePinned"] is False
 
 
 def test_the_read_answers_on_a_read_only_panel_and_not_on_a_disabled_one() -> None:

@@ -20,7 +20,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
   baseline, each answering 409 with the reason when it is refused. The comparison lists the routes and frames that grew,
   shrank, are new or are gone. A baseline lives in the memory of the process and belongs to one application.
 - The tool `get_resource_profile` (MCP and `sharpit resource-profile status`), whose query filters routes, frames and
-  statuses of the comparison, and four actions of the command line: `sharpit resource-profile start` and `stop`, and
+  statuses of the comparison, and four actions, over MCP and the command line: `sharpit resource-profile start` and `stop`, and
   `sharpit resource-profile baseline pin` and `clear`.
 - `--sharpit-runtime-gate request-input-in-sink` (ini `sharpit_runtime_gate`), ported from BootUI: a pytest session fails
   when a path or query value of a request reached a SQL text, a command, a file path, an outbound URL, an expression or a

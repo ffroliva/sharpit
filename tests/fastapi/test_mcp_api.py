@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from fastapi import FastAPI
 from sharpit import __version__, install
 from state_files import state_files
-from surface import expected_mcp_tool_names
+from surface import MCP_ACTIONS, expected_mcp_tool_names
 
 LOCAL = ("127.0.0.1", 50000)
 MCP = "/sharpit/api/mcp"
@@ -111,7 +111,7 @@ def test_mcp_server_status_shape():
     # get_exceptions, get_exception_detail, get_sql_traces, get_live_activity, get_alembic_migrations, get_health,
     # get_database_connection_pools, get_threads, get_rest_api_report and get_rest_api_rule_violations
     # (clear/pause/resume are CLI-only)
-    assert all(not t["action"] or t["name"] == "pentest_scan" for t in body["tools"])
+    assert all(not t["action"] or t["name"] in MCP_ACTIONS for t in body["tools"])
     assert next(t for t in body["tools"] if t["name"] == "pentest_scan")["action"] is True
     assert body["tools"][0] == {
         "name": "get_overview",

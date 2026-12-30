@@ -42,6 +42,7 @@ from sharpit.engine.sqltext import Dialect
 from sharpit.engine.tools import TOOLS, rest_api_service
 from sharpit.fastapi.adapter import GuardMiddleware, SharpitHandle
 from state_files import state_files
+from surface import MCP_ACTIONS
 
 LOCAL = ("127.0.0.1", 50000)
 GROUP_ID = "0123456789abcdef"  # conftest._PATH_PARAMS["id"]
@@ -487,7 +488,7 @@ def test_cli_action_tools_gated(
         assert probe() == before
         listed = client.post("/sharpit/api/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).json()
         names = [t["name"] for t in listed["result"]["tools"]]
-        assert (tool == "pentest_scan") is (tool in names)
+        assert (tool in MCP_ACTIONS) is (tool in names)
     finally:
         handle.uninstall_capture()
 

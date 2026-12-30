@@ -197,8 +197,8 @@ the 0.7.0 lane fragments in `docs/reference/matrix-updates/` (118 entries):
 | G2 | mcp:prompt-verify_after_change | partial | Removes BootUI's previous-run comparison promise because sharpit has no runtime-run comparison or prior-run identifier. |
 | G2 | mcp:prompt-verify_after_change | partial | Rewords the route argument for exercising the changed route and using it as a Runtime Insights query; it is not a prior-run comparison key. |
 | G2 | mcp:prompt-verify_after_change | partial | Uses sharpit's implemented repeated-selects and lazy-sql-after-handler Runtime Insights queries to check repeated SQL evidence. |
-| G2 | mcp:prompt-verify_after_change | partial | Names CLI-only sharpit action tools with their CLI commands because MCP tools/list omits every action but pentest_scan. |
-| G2 | mcp:prompt-assess_application | partial | Names available sharpit advisor scans with their CLI commands because MCP tools/list omits every action but pentest_scan. |
+| G2 | mcp:prompt-verify_after_change | partial | Names CLI-only sharpit action tools with their CLI commands because MCP tools/list omits every action but pentest_scan and the four of Profile resources. |
+| G2 | mcp:prompt-assess_application | partial | Names available sharpit advisor scans with their CLI commands because MCP tools/list omits every action but pentest_scan and the four of Profile resources. |
 | G2 | mcp:prompt-diagnose_runtime_issue | partial | Matches Java String.strip/isBlank whitespace behavior, including retaining non-breaking spaces, and bounds at 500 UTF-16 code units without splitting a surrogate pair. |
 | G2 | mcp:prompt-verify_after_change | partial | Masks caller-supplied prompt and argument names in JSON-RPC errors, extending the required secret masking to error output. |
 
@@ -718,10 +718,10 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (512 entries):
 | contract | tool:pin_code_paths_baseline | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
 | contract | tool:clear_code_paths_baseline | n-a | The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither. |
 | contract | tool:get_resource_profile | adapted | Same name, command, schema and panel; served over MCP and the command line. It reads sharpit's stack samples where BootUI reads a JDK Flight Recorder session; the text says that allocated memory and pinning are not measured. |
-| contract | tool:start_resource_profile | adapted | Starts sharpit's stack sampler where BootUI starts JDK Flight Recorder; refused with 409 in low-footprint mode, as in BootUI. It runs from the panel's route and the command line, not over MCP. |
-| contract | tool:stop_resource_profile | adapted | Ends the session of sharpit's stack sampler where BootUI ends a JDK Flight Recorder session. It runs from the panel's route and the command line, not over MCP. |
-| contract | tool:pin_resource_profile_baseline | adapted | Pins the last finished session; refused with 409 and BootUI's text when there is none. It runs from the panel's route and the command line, not over MCP. |
-| contract | tool:clear_resource_profile_baseline | adapted | Clears the baseline, pinned or not, as in BootUI. It runs from the panel's route and the command line, not over MCP. |
+| contract | tool:start_resource_profile | adapted | Starts sharpit's stack sampler where BootUI starts JDK Flight Recorder; refused with 409 in low-footprint mode, as in BootUI. Served over MCP and the command line, as in BootUI. |
+| contract | tool:stop_resource_profile | adapted | Ends the session of sharpit's stack sampler where BootUI ends a JDK Flight Recorder session. Served over MCP and the command line, as in BootUI. |
+| contract | tool:pin_resource_profile_baseline | adapted | Pins the last finished session; refused with 409 and BootUI's text when there is none. Served over MCP and the command line, as in BootUI. |
+| contract | tool:clear_resource_profile_baseline | adapted | Clears the baseline, pinned or not, as in BootUI. Served over MCP and the command line, as in BootUI. |
 | contract | route:GET /jvm-tuning/advisor | n-a | The route reports advice on JVM garbage collectors, heap flags and JVM start-up; a Python process has none of those. |
 | contract | route:GET /jvm-tuning/startup-check | n-a | The route reports advice on JVM garbage collectors, heap flags and JVM start-up; a Python process has none of those. |
 | contract | route:POST /code-paths/baseline | n-a | A baseline pins route trees recorded by the BootUI Java agent; sharpit records none, so there is no action to perform, while the Code Paths reads answer unavailable so that the panel can show why. |
@@ -1223,4 +1223,4 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (512 entries):
 | resource-profile | resource-profile:comparison.session-length | adapted | BootUI applies the raw-sample thresholds (>= 3 samples and >= 15 %) and frame count direction regardless of recording length. When the baseline and current recordings differ in duration by more than 10 %, sharpit classifies route and existing-frame status by percentage-point share deltas (>= 5.0 or <= -5.0 points) rather than raw counts. |
 | resource-profile | resource-profile:comparison.in-memory-baseline | adapted | BootUI retains baselines across Spring DevTools restarts and Quarkus live reloads in a JVM-wide table. In Python the retained baseline lives in process memory only and is cleared on restart or --reload; comparison limitations state this. |
 | resource-profile | resource-profile:comparison.wording | adapted | User-facing texts describe samples of threads that were not waiting rather than CPU time; DTO keys keep BootUI's camelCase names for contract compatibility. |
-| resource-profile | resource-profile:mcp-actions | adapted | BootUI serves the start, the stop and the two baseline actions over MCP. In sharpit MCP serves get_resource_profile only; the four actions run from the panel's routes and the command line, as every action but pentest_scan does. |
+| resource-profile | resource-profile:mcp-actions | ported | MCP serves get_resource_profile and the four actions, as BootUI does, behind the same gates. |
