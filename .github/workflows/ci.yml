@@ -28,8 +28,6 @@ jobs:
     outputs:
       # false for a docs-only change, and when the push run of the same commit already passed the full matrix
       code: ${{ steps.push-run.outputs.run && 'false' || steps.filter.outputs.code }}
-      push-run: ${{ steps.push-run.outputs.run }}
-      sonar: ${{ steps.filter.outputs.code }} # a pull request has its own analysis, whichever run measured the coverage
       wheel: ${{ steps.filter.outputs.wheel }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -66,7 +64,10 @@ jobs:
       # One full run per release commit: the push to release/** runs the whole matrix, so its pull request waits for that
       # run and takes its result (scripts/ci/push_run.py). A red push run fails this job, and with it every required
       # check. Only when the merge with the base holds the same files as the head: else both are worth testing.
-      - id: push-run
+      # The pull request's own Sonar analysis runs here during that wait, as soon as the coverage of the push run is
+      # complete: every other job needs this one, so none can start before the push run is over. The steps are those of
+      # the `sonar` job, which analyses every other run (tests/test_ci_layout.py compares them).
+      - id: push-coverage
         if: >-
           steps.filter.outputs.code == 'true' && github.event_name == 'pull_request' &&
           github.event.pull_request.head.repo.full_name == github.repository &&
@@ -81,6 +82,81 @@ jobs:
             echo "The merge with the base differs from the head commit: the full matrix runs on it here."
             exit 0
           fi
+          python3 scripts/ci/push_run.py --coverage "$GITHUB_REPOSITORY" "$HEAD_SHA" "$HEAD_REF" >> "$GITHUB_OUTPUT"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: steps.push-coverage.outputs.run != ''
+        with: # zizmor: ignore[cache-poisoning]
+          enable-cache: true # uv's download and wheel cache, keyed on uv.lock
+      - if: steps.push-coverage.outputs.run != ''
+        run: uv sync --locked --extra test --python 3.13 # NOSONAR - the report reads sharpit's sources and coverage's config
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.push-coverage.outputs.run != ''
+        with:
+          pattern: coverage-data-*
+          merge-multiple: true
+          run-id: ${{ steps.push-coverage.outputs.run }} # the same commit's coverage, from its push run
+          github-token: ${{ github.token }}
+      - if: steps.push-coverage.outputs.run != ''
+        shell: bash
+        run: |
+          test "$(ls coverage-*.data | wc -l)" -eq 5
+          uv run --no-sync coverage combine coverage-*.data && uv run --no-sync coverage xml
+      - name: Read project version
+        id: version
+        if: steps.push-coverage.outputs.run != ''
+        run: |
+          VERSION=$(python -c "import re; print(re.search(r'__version__ = \"([^\"]+)\"', open('src/sharpit/__init__.py').read()).group(1))")
+          echo "value=$VERSION" >> "$GITHUB_OUTPUT"
+      - name: Check SonarCloud availability
+        id: health
+        if: steps.push-coverage.outputs.run != ''
+        run: |
+          if curl -sf -m 10 https://sonarcloud.io/api/system/status | grep -q '"status":"UP"'; then
+            echo "up=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "up=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::SonarCloud is unreachable; scan skipped for this run (not a code failure)."
+          fi
+      - name: Cache the Sonar scanner (JRE and analyzers)
+        if: >-
+          steps.push-coverage.outputs.run != '' && steps.health.outputs.up == 'true' &&
+          github.actor != 'dependabot[bot]'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: # zizmor: ignore[cache-poisoning]
+          path: ~/.sonar/cache
+          key: sonar-${{ runner.os }}-v8.5.1 # the scan action's version: a new pin downloads a fresh scanner
+      - name: SonarCloud scan
+        if: >-
+          steps.push-coverage.outputs.run != '' && steps.health.outputs.up == 'true' &&
+          github.actor != 'dependabot[bot]'
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        with:
+          args: -Dsonar.projectVersion=${{ steps.version.outputs.value }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: https://sonarcloud.io
+      - name: Sonar ratchet (no new issues; main never above sonar-baseline.txt)
+        if: >-
+          steps.push-coverage.outputs.run != '' && steps.health.outputs.up == 'true' &&
+          github.actor != 'dependabot[bot]'
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [ -n "$PR" ]; then
+            python scripts/ci/sonar_ratchet.py --pull-request "$PR"
+          else
+            python scripts/ci/sonar_ratchet.py --branch "$GITHUB_REF_NAME"
+          fi
+      - id: push-run
+        if: steps.push-coverage.outputs.run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        shell: bash
+        run: |
           python3 scripts/ci/push_run.py "$GITHUB_REPOSITORY" "$HEAD_SHA" "$HEAD_REF" >> "$GITHUB_OUTPUT"
 
   # The suite runs split by test file (SHARPIT_SHARD=i/n, tests/_shard.py): 4 shards an Ubuntu leg, 6 on Windows (its
@@ -92,6 +168,7 @@ jobs:
   # Two waves. GitHub starts the jobs of one batch in random order but serves an older batch first, so the jobs that set
   # the wall (Windows, the coverage legs that sonar waits for, the masking gates) need only `changes`, and the other legs
   # also need `ui`, the shortest job. `!cancelled()` runs them when `ui` fails: the wait is for order, not for its result.
+  # The eight locked legs of a push also need the coverage legs: queued before `sonar`, they all started before it.
   test-shard:
     name: test shard (${{ matrix.os }}, ${{ matrix.python }}, ${{ matrix.shard }})
     strategy:
@@ -394,7 +471,7 @@ jobs:
           - { os: ubuntu-latest, python: "3.14", shard: 2/4 }
           - { os: ubuntu-latest, python: "3.14", shard: 3/4 }
           - { os: ubuntu-latest, python: "3.14", shard: 4/4 }
-    needs: [changes, ui] # ui: second wave, see test-shard
+    needs: [changes, ui, coverage-shard] # for order only, see test-shard
     if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && github.event_name != 'pull_request' }}
     runs-on: ${{ matrix.os }}
     steps:
@@ -548,56 +625,49 @@ jobs:
 
   sonar:
     # Combines the coverage leg's data itself (one job, no handoff), then the quality gate (sonar.qualitygate.wait)
-    # and the ratchet: both stay in this required check, so a PR cannot merge until both pass.
+    # and the ratchet: both stay in this required check, so a PR cannot merge until both pass. A release pull request
+    # has run the same steps in `changes`; this check then passes only when that job did.
     needs: [coverage-shard, changes]
     runs-on: ubuntu-latest
     # always(): report change-detection and coverage failures in this required check too.
     if: always()
     permissions:
-      actions: read # the push run's coverage data
       contents: read
       pull-requests: read
     steps:
       - if: always()
         run: test "${{ needs.changes.result }}" = success
-      - if: needs.changes.outputs.sonar == 'false'
-        run: echo "Docs-only change; Sonar check is a no-op."
+      - if: needs.changes.outputs.code == 'false'
+        run: echo "Docs-only change, or analysed in the changes job; Sonar check is a no-op."
       - if: needs.changes.outputs.code != 'false'
         run: test "${{ needs.coverage-shard.result }}" = success
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.changes.outputs.sonar != 'false'
+        if: needs.changes.outputs.code != 'false'
         with:
           persist-credentials: false
           fetch-depth: 0 # blame and new-code detection need full history
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        if: needs.changes.outputs.sonar != 'false'
+        if: needs.changes.outputs.code != 'false'
         with: # zizmor: ignore[cache-poisoning]
           enable-cache: true # uv's download and wheel cache, keyed on uv.lock
-      - if: needs.changes.outputs.sonar != 'false'
+      - if: needs.changes.outputs.code != 'false'
         run: uv sync --locked --extra test --python 3.13 # NOSONAR - the report reads sharpit's sources and coverage's config
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.changes.outputs.code != 'false'
         with:
           pattern: coverage-data-*
           merge-multiple: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.changes.outputs.push-run != ''
-        with:
-          pattern: coverage-data-*
-          merge-multiple: true
-          run-id: ${{ needs.changes.outputs.push-run }} # the same commit's coverage, from its push run
-          github-token: ${{ github.token }}
-      - if: needs.changes.outputs.sonar != 'false'
+      - if: needs.changes.outputs.code != 'false'
         run: uv run --no-sync coverage combine coverage-*.data && uv run --no-sync coverage xml
       - name: Read project version
         id: version
-        if: needs.changes.outputs.sonar != 'false'
+        if: needs.changes.outputs.code != 'false'
         run: |
           VERSION=$(python -c "import re; print(re.search(r'__version__ = \"([^\"]+)\"', open('src/sharpit/__init__.py').read()).group(1))")
           echo "value=$VERSION" >> "$GITHUB_OUTPUT"
       - name: Check SonarCloud availability
         id: health
-        if: needs.changes.outputs.sonar != 'false'
+        if: needs.changes.outputs.code != 'false'
         run: |
           if curl -sf -m 10 https://sonarcloud.io/api/system/status | grep -q '"status":"UP"'; then
             echo "up=true" >> "$GITHUB_OUTPUT"
@@ -607,7 +677,7 @@ jobs:
           fi
       - name: Cache the Sonar scanner (JRE and analyzers)
         if: >-
-          needs.changes.outputs.sonar != 'false' && steps.health.outputs.up == 'true' &&
+          needs.changes.outputs.code != 'false' && steps.health.outputs.up == 'true' &&
           github.actor != 'dependabot[bot]' &&
           (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -616,7 +686,7 @@ jobs:
           key: sonar-${{ runner.os }}-v8.5.1 # the scan action's version: a new pin downloads a fresh scanner
       - name: SonarCloud scan
         if: >-
-          needs.changes.outputs.sonar != 'false' && steps.health.outputs.up == 'true' &&
+          needs.changes.outputs.code != 'false' && steps.health.outputs.up == 'true' &&
           github.actor != 'dependabot[bot]' &&
           (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
@@ -628,7 +698,7 @@ jobs:
           SONAR_HOST_URL: https://sonarcloud.io
       - name: Sonar ratchet (no new issues; main never above sonar-baseline.txt)
         if: >-
-          needs.changes.outputs.sonar != 'false' && steps.health.outputs.up == 'true' &&
+          needs.changes.outputs.code != 'false' && steps.health.outputs.up == 'true' &&
           github.actor != 'dependabot[bot]' &&
           (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         env:
