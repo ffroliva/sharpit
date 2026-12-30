@@ -386,6 +386,25 @@ def test_tasks_with_colliding_masked_names_sort_without_error(loop_thread: LoopT
     assert aws_key not in json.dumps(report)
 
 
+def test_task_names_beyond_the_cap_are_not_masked_on_the_loop(loop_thread: LoopThread, monkeypatch: pytest.MonkeyPatch):
+    """Masking runs on the host's event loop, so its work must not grow with the number of the host's tasks."""
+    ctx = _ctx()
+    ctx.capture.loop = loop_thread.loop
+    masked: list[str] = []
+    mask_name = ctx.masker.mask_name
+
+    def counted(name: str) -> str:
+        masked.append(name)
+        return mask_name(name)
+
+    monkeypatch.setattr(ctx.masker, "mask_name", counted)
+    for n in range(MAX_TASKS + 10):
+        loop_thread.spawn(_forever, f"job-{n:04}")
+    report = threads_report(ctx, None, None, None, 5)
+    assert _names(report) == [f"job-{n:04}" for n in range(5)]
+    assert len([name for name in masked if name.startswith("job-")]) == MAX_TASKS
+
+
 def test_task_cap_follows_clamped_limit(loop_thread: LoopThread):
     ctx = _ctx()
     ctx.capture.loop = loop_thread.loop
