@@ -117,8 +117,8 @@ sharpit 0.9.0 stays on BootUI 2.5.0 and closes part of the gaps recorded against
 
 ## What is next (0.13.0)
 
-Still deferred from 0.11.0 and 0.12.0 (`docs/reports/2026-12-11-0.11.0-decisions.md`,
-`docs/reports/2026-12-14-0.12.0-decisions.md`):
+Still deferred from 0.11.0, 0.12.0 and 0.13.0 (`docs/reports/2026-12-11-0.11.0-decisions.md`,
+`docs/reports/2026-12-14-0.12.0-decisions.md`, `docs/reports/2026-12-31-0.13.0-decisions.md`):
 
 - **Live Activity and Runtime Insights:** the route-timing breakdown in the UI, streaming for log, mail and AI events,
   async handoff rows, authorization journal evidence and durable history.
