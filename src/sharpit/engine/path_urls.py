@@ -35,20 +35,32 @@ def _decode_url_delimiters(text: str) -> tuple[str, list[int]]:
     return "".join(parts), starts
 
 
-def _credential_spans(text: str, oracle_login: re.Pattern[str]) -> list[tuple[int, int]]:
+def _url_authority_spans(text: str) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
-    if "://" in text:
-        for found in _PATH_URL_AUTH.finditer(text):
-            at = max(found[1].rfind("@"), found[1].rfind("%40"))
-            if at > 0 and found[1][:at] != MASK:
-                spans.append((found.start(1), found.start(1) + at))
+    for found in _PATH_URL_AUTH.finditer(text):
+        run = found[1]
+        at = max(run.rfind("@"), run.rfind("%40"))
+        if at > 0 and run[:at] != MASK:
+            spans.append((found.start(1), found.start(1) + at))
+    return spans
+
+
+def _oracle_login_spans(text: str, oracle_login: re.Pattern[str]) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    for found in oracle_login.finditer(text):
+        run = found[2]
+        at = max(run.rfind("@"), run.rfind("%40"))
+        if at < 0 and MASK in run:
+            at = run.rfind(MASK) + len(MASK)
+        if at > 0 and run[:at] != MASK:
+            spans.append((found.start(2), found.start(2) + at))
+    return spans
+
+
+def _credential_spans(text: str, oracle_login: re.Pattern[str]) -> list[tuple[int, int]]:
+    spans = _url_authority_spans(text) if "://" in text else []
     if ("@" in text or "%40" in text or MASK in text) and "oracle" in text.lower():
-        for found in oracle_login.finditer(text):
-            at = max(found[2].rfind("@"), found[2].rfind("%40"))
-            if at < 0 and MASK in found[2]:
-                at = found[2].rfind(MASK) + len(MASK)
-            if at > 0 and found[2][:at] != MASK:
-                spans.append((found.start(2), found.start(2) + at))
+        spans.extend(_oracle_login_spans(text, oracle_login))
     return spans
 
 
