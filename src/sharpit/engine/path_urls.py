@@ -11,8 +11,12 @@ import re
 
 from sharpit.engine.sqltext import MASK
 
-PATH_URL_HINT = re.compile(r"(?::|%3a)(?:/|%2f){2}|jdbc(?::|%3a)", re.IGNORECASE | re.ASCII)
+PATH_URL_HINT = re.compile(r"(?::|%3a)(?:/|%2f)|jdbc(?::|%3a)", re.IGNORECASE | re.ASCII)
 _PATH_URL_AUTH = re.compile(r"://((?:(?!['\"](?:[,:}]|\](?!/)))[^/?#\s])++)", re.ASCII)
+# a proxy may merge ``//`` into ``/``: then ``http`` or a user name with a password marks a URL
+_MERGED_URL_AUTH = re.compile(
+    r"(?:https?:/(?!/)|[a-z0-9+.-]{2}:/(?!/)(?=[^/?#\s:@]*:))([^/?#\s]++)", re.IGNORECASE | re.ASCII
+)
 _ENCODED_URL_AUTH = re.compile(
     r"(?:%3a(?:/|%2f){2}|:(?:/%2f|%2f(?:/|%2f)))([^/?#\s'\"]++)",
     re.IGNORECASE | re.ASCII,
@@ -35,9 +39,9 @@ def _decode_url_delimiters(text: str) -> tuple[str, list[int]]:
     return "".join(parts), starts
 
 
-def _url_authority_spans(text: str) -> list[tuple[int, int]]:
+def _url_authority_spans(text: str, authority: re.Pattern[str]) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
-    for found in _PATH_URL_AUTH.finditer(text):
+    for found in authority.finditer(text):
         run = found[1]
         at = max(run.rfind("@"), run.rfind("%40"))
         if at > 0 and run[:at] != MASK:
@@ -58,7 +62,9 @@ def _oracle_login_spans(text: str, oracle_login: re.Pattern[str]) -> list[tuple[
 
 
 def _credential_spans(text: str, oracle_login: re.Pattern[str]) -> list[tuple[int, int]]:
-    spans = _url_authority_spans(text) if "://" in text else []
+    spans = _url_authority_spans(text, _PATH_URL_AUTH) if "://" in text else []
+    if ":/" in text:
+        spans += _url_authority_spans(text, _MERGED_URL_AUTH)
     if ("@" in text or "%40" in text or MASK in text) and "oracle" in text.lower():
         spans.extend(_oracle_login_spans(text, oracle_login))
     return spans

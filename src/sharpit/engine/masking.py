@@ -12,7 +12,7 @@ import re
 from collections.abc import Callable, Sequence
 from enum import StrEnum
 from typing import Protocol
-from urllib.parse import unquote_plus
+from urllib.parse import unquote, unquote_plus
 
 from sharpit.engine.path_urls import PATH_URL_HINT, mask_path_urls, url_credential_edits
 from sharpit.engine.sqltext import MASK
@@ -119,9 +119,15 @@ def _mask_oracle_login(m: re.Match[str]) -> str:
 
 def is_secret_value(value: str) -> bool:
     """True when the value matches a high-confidence secret pattern (SecretValueDetector) or holds an Oracle login."""
-    return _is_secret_word(value) or (
-        _may_hold_oracle_login(value) and _ORACLE_LOGIN.sub(_mask_oracle_login, value) != value
+    return (
+        _is_secret_word(value)
+        or ("%" in value and _has_url_login(unquote(value)))
+        or (_may_hold_oracle_login(value) and _ORACLE_LOGIN.sub(_mask_oracle_login, value) != value)
     )
+
+
+def _has_url_login(value: str) -> bool:
+    return "://" in value and bool(_URL_USERINFO.search(value) or _URL_USER_ONLY.search(value))
 
 
 def _is_secret_word(value: str) -> bool:
@@ -132,8 +138,7 @@ def _is_secret_word(value: str) -> bool:
         _JWT.fullmatch(value.strip())
         or _has_pem_private_key(value)
         or _AWS_ACCESS_KEY.search(value)
-        or _URL_USERINFO.search(value)
-        or _URL_USER_ONLY.search(value)
+        or _has_url_login(value)
         or _CONNECTION_STRING_CREDENTIAL.search(value)
         or _URL_QUERY_CREDENTIAL.search(value)
         or _has_vendor_token(value)
@@ -197,7 +202,7 @@ def _may_hold_sensitive_key(text: str) -> bool:
 
 # ---- text masking (0.2.0, spec §11) --------------------------------------------------------------------------------
 # userinfo (user:password@ or a bare key@) is replaced whole, before the token pass can swallow the URL
-_TEXT_USERINFO = re.compile(r"://[^/?#\s@]+@", re.ASCII)
+_TEXT_USERINFO = re.compile(r"""://[^/?#\s@]+@(?:[^/?#\s@"',;<>(){}\[\]]*+@)*+""", re.ASCII)
 # "key": value (JSON), 'key': value (a Python dict repr), key=value and key: value. Only the key is matched: where a
 # value ends is a guess (quotes, brackets, spaces in a password), so a sensitive value is masked to the end of its line
 _TEXT_QUOTED_PAIR = re.compile(r"""(["'])([^"'\\\n]*)\1\s*:\s*""")
@@ -392,8 +397,17 @@ _SECRET_LAST_WORD = re.compile(
 )
 
 
+# a route template: a placeholder in the name, or a value of placeholders with at most a separator between them
+_PLACEHOLDER = re.compile(r"\{[a-z_]\w*(?::[a-z_]\w*)?\}", re.IGNORECASE | re.ASCII)
+_PLACEHOLDERS = re.compile(f"(?:{_PLACEHOLDER.pattern}[.,_~-]?)+", re.IGNORECASE | re.ASCII)
+
+
 def _mask_named_value(pair: str) -> str:
     name, sep, value = pair.partition("=")
+    if "{" in pair and (
+        _PLACEHOLDER.search(name) or _PLACEHOLDERS.fullmatch(value)
+    ):  # two routes that differ in it must not become one
+        return pair
     decoded = unquote_plus(name).strip()
     # the name as it is too: ``passWord`` is two words once split at the change of case
     named = any(_SECRET_LAST_WORD.search(text) for text in (decoded, _CASE_CHANGE.sub("_", decoded)))
@@ -401,10 +415,9 @@ def _mask_named_value(pair: str) -> str:
 
 
 def _mask_named_segment(segment: str) -> str:
-    """Mask the value of a segment written ``name=value``, before any ``;``. A ``{`` marks a route template: two routes
-    that differ in it must not become one."""
+    """Mask the value of a segment written ``name=value``, before any ``;``."""
     head, sep, rest = segment.partition(";")
-    if "=" not in head or "{" in segment:
+    if "=" not in head:
         return segment
     return "&".join(map(_mask_named_value, head.split("&"))) + sep + rest
 
@@ -417,6 +430,26 @@ def _mask_segment_matrix(segment: str, every: bool) -> str:
     parts = re.split("([&;])", rest)  # the separators stay in the list, so they survive the join
     return (
         head + sep + "".join(part if part in ("", "&", ";") else _mask_matrix_parameter(part, every) for part in parts)
+    )
+
+
+def _hide_segment_matrix(segment: str) -> str:
+    head, *params = segment.split(";")
+    return ";".join([head, *(f"{p.partition('=')[0]}={MASK}" if "=" in p else MASK for p in params)])
+
+
+def _mask_parameters(path: str, every: bool | None) -> str:
+    """The named values, the URLs, then the matrix parameters of ``path``; ``every`` is None: each parameter whole.
+
+    In this order: a password in a URL may hold a ``;``, and matrix masking would take its ``@`` away."""
+    if "=" in path:
+        path = "/".join(map(_mask_named_segment, path.split("/")))
+    path = mask_path_urls(path, _ORACLE_LOGIN)
+    if ";" not in path:
+        return path
+    return "/".join(
+        _hide_segment_matrix(segment) if every is None else _mask_segment_matrix(segment, every)
+        for segment in path.split("/")
     )
 
 
@@ -913,23 +946,14 @@ class Masker:
         path = self._mask_path_segments(path)
         if not self.hides_secrets:
             return path
-        if ";" in path or "=" in path:
-            every = self._exposure is Exposure.METADATA_ONLY
-            path = "/".join(_mask_segment_matrix(_mask_named_segment(segment), every) for segment in path.split("/"))
-        return mask_path_urls(path, _ORACLE_LOGIN)
+        return _mask_parameters(path, self._exposure is Exposure.METADATA_ONLY)
 
     def mask_path_every_matrix(self, path: str) -> str:
         """``mask_path`` with every ``;name=value`` matrix parameter masked whole (traces and journal)."""
         path = self._mask_path_segments(path)
-        if ";" in path or "=" in path:
-            shown, masked = self.mask("password", "x")
-            if shown is None or masked:  # the callers' former reveal probe: a console secret "x" keeps masking
-                segments: list[str] = []
-                for segment in path.split("/"):
-                    head, *params = _mask_named_segment(segment).split(";")
-                    shown_params = [f"{p.partition('=')[0]}={MASK}" if "=" in p else MASK for p in params]
-                    segments.append(";".join([head, *shown_params]))
-                path = "/".join(segments)
+        shown, masked = self.mask("password", "x")
+        if shown is None or masked:  # the callers' former reveal probe: a console secret "x" keeps masking
+            return _mask_parameters(path, None)
         return mask_path_urls(path, _ORACLE_LOGIN) if self.hides_secrets else path
 
     def mask_query(self, query: str) -> str | None:

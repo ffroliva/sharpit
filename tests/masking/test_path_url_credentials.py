@@ -389,3 +389,69 @@ def test_metadata_only_hides_encoded_url_password_delimiters(case_id: str, path:
             shown = mask_fn(masker, path)
             assert SECRET not in shown, (case_id, mask_secrets, shown)
             assert MASK in shown, (case_id, mask_secrets, shown)
+
+
+MATRIX_URLS = [
+    f"/fetch/https://{USER}:{SECRET};token=abc@db.example/x",
+    f"/fetch/https://{USER}:{SECRET};x@db.example/x",
+    f"/fetch/https://{USER}:a;b=c;{SECRET}@db.example/x",
+    f"/fetch/https%3A%2F%2F{USER}%3A{SECRET};token=abc%40db.example/x",
+]
+
+
+@pytest.mark.parametrize("mask", ["mask_request_path", "mask_path_every_matrix"])
+@pytest.mark.parametrize("exposure", [Exposure.MASKED, Exposure.METADATA_ONLY])
+@pytest.mark.parametrize("path", MATRIX_URLS)
+def test_a_semicolon_in_the_password_of_a_url_does_not_show_it(path: str, exposure: Exposure, mask: str) -> None:
+    """Matrix masking must not take the ``@`` away that marks the credentials."""
+    shown = getattr(Masker(exposure, True), mask)(path)
+    assert SECRET not in shown
+    assert USER not in shown
+    assert "db.example/x" in shown
+
+
+@pytest.mark.parametrize("path", [
+    f"/a/https:/{USER}:{SECRET}@host/x", f"/a/https%3A%2F{USER}%3A{SECRET}%40host/x",
+    f"/a/postgresql:/{USER}:p@{SECRET}@host/x", f"/a/https:/{SECRET}@host/x", f"/a/http%3A%2F{SECRET}%40host/x",
+])  # fmt: skip
+def test_a_url_whose_slashes_a_proxy_merged_hides_its_credentials(path: str) -> None:
+    shown = MASKER.mask_request_path(path)
+    assert SECRET not in shown
+    assert "host/x" in shown
+
+
+@pytest.mark.parametrize("path", ["/C:/Users/me@home", "/a:/b@c/d", "/t/12:30:/x@y", "/npm:/@scope/pkg", "/x:/y:8/z@w"])
+def test_an_ordinary_path_with_a_colon_and_a_slash_stays(path: str) -> None:
+    assert MASKER.mask_request_path(path) == path
+
+
+@pytest.mark.parametrize("value", ["ab{cd", "ab}cd", "{", "{1}", "{a}{", "{a b}", "x{a}"])
+def test_a_brace_does_not_show_a_named_secret(value: str) -> None:
+    assert MASKER.mask_request_path(f"/reset/token={value}") == f"/reset/token={MASK}"
+
+
+@pytest.mark.parametrize("value", ["{token}", "{token:path}", "{a}-{b}", "{_a1}"])
+def test_a_route_template_keeps_its_placeholders(value: str) -> None:
+    assert MASKER.mask_request_path(f"/reset/token={value}") == f"/reset/token={value}"
+
+
+@pytest.mark.parametrize(("text", "shown"), [
+    (f"postgresql://{USER}:p@{SECRET}@host/db", f"postgresql://{MASK}@host/db"),
+    (f"at postgresql://{USER}:p@{SECRET}@x@host, next a@b", f"at postgresql://{MASK}@host, next a@b"),
+    (f'{{"u":"https://{USER}:{SECRET}@host","m":"a@b"}}', f'{{"u":"https://{MASK}@host","m":"a@b"}}'),
+    (f"https://{USER}:{SECRET}@host,c@d", f"https://{MASK}@host,c@d"),
+])  # fmt: skip
+def test_text_hides_a_password_that_holds_an_at_sign(text: str, shown: str) -> None:
+    assert MASKER.mask_text(text) == shown
+
+
+@pytest.mark.parametrize("value", [
+    f"https%3A%2F%2F{USER}%3A{SECRET}%40host", f"next=postgresql%3a%2f%2f{USER}:{SECRET}@host%2Fdb",
+])  # fmt: skip
+def test_a_header_hides_an_encoded_url_with_credentials(value: str) -> None:
+    assert MASKER.mask_header("x-original", [value]) == ([MASK], True)
+
+
+@pytest.mark.parametrize("value", ["https%3A%2F%2Fhost%2Fa%20b", "50%", "a%20b%3Dc", "%E2%82%AC rates"])
+def test_a_header_shows_an_encoded_value_without_credentials(value: str) -> None:
+    assert MASKER.mask_header("x-original", [value]) == ([value], False)
