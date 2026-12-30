@@ -3,26 +3,26 @@ tool:get_startup_check	n-a	The tool reports advice on JVM garbage collectors, he
 tool:compare_code_paths	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
 tool:pin_code_paths_baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
 tool:clear_code_paths_baseline	n-a	The tool needs the JVM Flight Recorder or the BootUI Java agent; sharpit has neither.
-tool:get_resource_profile	n-a	BootUI reads a JVM Flight Recorder resource profile; sharpit has no resource sampler of its own in 0.13.0.
-tool:start_resource_profile	n-a	BootUI starts a JVM Flight Recorder resource profile; sharpit has no resource sampler of its own in 0.13.0.
-tool:stop_resource_profile	n-a	BootUI stops a JVM Flight Recorder resource profile; sharpit has no resource sampler of its own in 0.13.0.
-tool:pin_resource_profile_baseline	n-a	BootUI pins a finished JVM Flight Recorder resource profile; sharpit has no resource sampler of its own in 0.13.0.
-tool:clear_resource_profile_baseline	n-a	BootUI clears a pinned JVM Flight Recorder resource profile; sharpit has no resource sampler of its own in 0.13.0.
+tool:get_resource_profile	adapted	Same name, command, schema and panel; served over MCP and the command line. It reads sharpit's stack samples where BootUI reads a JDK Flight Recorder session; the text says that allocated memory and pinning are not measured.
+tool:start_resource_profile	adapted	Starts sharpit's stack sampler where BootUI starts JDK Flight Recorder; refused with 409 in low-footprint mode, as in BootUI. It runs from the panel's route and the command line, not over MCP.
+tool:stop_resource_profile	adapted	Ends the session of sharpit's stack sampler where BootUI ends a JDK Flight Recorder session. It runs from the panel's route and the command line, not over MCP.
+tool:pin_resource_profile_baseline	adapted	Pins the last finished session; refused with 409 and BootUI's text when there is none. It runs from the panel's route and the command line, not over MCP.
+tool:clear_resource_profile_baseline	adapted	Clears the baseline, pinned or not, as in BootUI. It runs from the panel's route and the command line, not over MCP.
 route:GET /jvm-tuning/advisor	n-a	The route reports advice on JVM garbage collectors, heap flags and JVM start-up; a Python process has none of those.
 route:GET /jvm-tuning/startup-check	n-a	The route reports advice on JVM garbage collectors, heap flags and JVM start-up; a Python process has none of those.
 route:POST /code-paths/baseline	n-a	A baseline pins route trees recorded by the BootUI Java agent; sharpit records none, so there is no action to perform, while the Code Paths reads answer unavailable so that the panel can show why.
 route:DELETE /code-paths/baseline	n-a	A baseline pins route trees recorded by the BootUI Java agent; sharpit records none, so there is no action to perform, while the Code Paths reads answer unavailable so that the panel can show why.
-route:POST /runtime-insights/resource-profile/baseline	n-a	A baseline pins a finished resource profile; sharpit has no resource sampler of its own in 0.13.0, so there is no action to perform, while the profile status, start and stop routes answer unavailable so that the panel can show why.
-route:DELETE /runtime-insights/resource-profile/baseline	n-a	A baseline pins a finished resource profile; sharpit has no resource sampler of its own in 0.13.0, so there is no action to perform, while the profile status, start and stop routes answer unavailable so that the panel can show why.
+route:POST /runtime-insights/resource-profile/baseline	ported	Pins the last finished session of the application; a refusal is 409 with an error text, as in BootUI.
+route:DELETE /runtime-insights/resource-profile/baseline	ported	Clears the baseline of the application, pinned or not; 409 with an error text while the profile is unavailable, as in BootUI.
 route:POST /devtools/livereload	n-a	BootUI 2.8.0 removes the Spring DevTools LiveReload controls; sharpit has no DevTools panel.
 tool:trigger_devtools_livereload	n-a	BootUI 2.8.0 removes the Spring DevTools LiveReload controls; sharpit has no DevTools panel.
 dto:CodePathsReport.baseline	partial	sharpit records no route trees, so the key is always null.
 dto:CodePathsRouteTreeReport.baseline	partial	sharpit records no route trees, so the key is always null.
 dto:CodePathsRouteTreeReport.routeDiff	partial	sharpit records no route trees, so the key is always null.
-dto:RuntimeResourceProfileDto.baselinePinned	partial	sharpit has no resource sampler, so no profile baseline can be pinned and the key is always false.
-dto:RuntimeResourceProfileDto.baselineStartedAt	partial	sharpit has no resource sampler, so no profile baseline can be pinned and the key is always null.
-dto:RuntimeResourceProfileDto.baselineFinishedAt	partial	sharpit has no resource sampler, so no profile baseline can be pinned and the key is always null.
-dto:RuntimeResourceProfileDto.comparison	partial	sharpit has no resource sampler, so no profile baseline can be pinned and the key is always null.
+dto:RuntimeResourceProfileDto.baselinePinned	ported	True while a pinned baseline is kept, in every state but UNAVAILABLE.
+dto:RuntimeResourceProfileDto.baselineStartedAt	ported	The start of the pinned session, or without a pin of the session before the last one.
+dto:RuntimeResourceProfileDto.baselineFinishedAt	ported	The end of the pinned session, or without a pin of the session before the last one.
+dto:RuntimeResourceProfileDto.comparison	adapted	The last finished session compared with its baseline (PINNED or PREVIOUS_RECORDING); the differences are the resource-profile:comparison rows.
 dto:RuntimeJournalStatusDto.adaptiveSamplingActive	ported	True once sampling left a request out, or when the last request arrived above the threshold, as in BootUI. False while sampling is off, which is the default.
 dto:RuntimeJournalStatusDto.samplingThresholdPerSecond	ported	The threshold in use, or 0 while sampling is off, as in BootUI.
 dto:RuntimeJournalStatusDto.sampledRequests	adapted	The requests that the sampler let through. 0 while sampling is off, where BootUI's sampler counts every request. HTTP Probe requests, browser EventSource requests (Accept: text/event-stream), and requests recorded while the journal is paused or under the pytest plugin bypass the sampler, so they are in neither sampledRequests nor unsampledRequests and retained rows can exceed sampledRequests.
