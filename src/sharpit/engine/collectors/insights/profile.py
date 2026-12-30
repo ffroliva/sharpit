@@ -33,6 +33,7 @@ RESOURCES_OFF = (
     "Profile resources joins samples to the request segments the runtime journal's resources source measures: "
     "add resources to SHARPIT_RUNTIME_JOURNAL_SOURCES."
 )
+DETACHED = "Profile resources needs the capture hooks, which are detached until the application starts again."
 
 
 class BaselineRefused(Exception):
@@ -71,6 +72,7 @@ class ResourceProfile:
         panel_enabled: PanelEnabled | None = None,
         teardowns: list[Callable[[], None]] | None = None,
         sampler: StackSampler = SHARED,
+        detached: Callable[[], bool] = lambda: False,
     ) -> None:
         self.journal = journal
         self.max_duration = max_duration
@@ -84,6 +86,7 @@ class ResourceProfile:
         self._panel_enabled = panel_enabled
         self._teardowns: list[Callable[[], None]] = [] if teardowns is None else teardowns
         self._sampler = sampler
+        self._detached = detached
 
     def status(self, query: str | None = None) -> dict[str, Any]:
         """The session's state and the last session's results; starts nothing. ``query`` keeps the routes and the rows
@@ -187,6 +190,8 @@ class ResourceProfile:
         sources = self.journal.sources  # None: no filter
         if sources is not None and "resources" not in sources:
             return RESOURCES_OFF
+        if self._detached():  # its teardowns have run: nothing would end a session with the application
+            return DETACHED
         return sampler.unavailable_reason()
 
 
@@ -205,5 +210,6 @@ def resource_profile(ctx: SharpitContext) -> ResourceProfile:
             masker=ctx.masker,
             panel_enabled=panel_enabled,
             teardowns=ctx.capture.teardowns,
+            detached=lambda: ctx.capture.wiring is not None and ctx.capture.wiring.detached,
         ),
     )

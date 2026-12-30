@@ -30,6 +30,8 @@ WORK_LEFT_OUT: Final = (
 class CaptureHooks(Protocol):
     """The port the engine reports hook failures through; the adapter's ``CaptureWiring`` implements it."""
 
+    detached: bool  # shut down or uninstalled, until the next startup
+
     def hook_failed(self, hook: str, exc: BaseException) -> None: ...
 
 
