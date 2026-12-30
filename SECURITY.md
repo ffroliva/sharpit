@@ -22,6 +22,9 @@ Please report suspected security vulnerabilities privately. **Do not post vulner
 sharpit enforces strict safety invariants:
 
 - **Local read surface**: HTTP GET routes (under `/sharpit` and `/sharpit/api`) and Model Context Protocol (MCP) read tools open no sockets.
+- **Stacks of running threads**: Profile resources (Runtime Insights) reads the stacks of the application's threads every 50 ms, only while a session runs. A session starts only with its action (`POST`), behind the same checks as every action, and lasts `SHARPIT_RESOURCES_JFR_MAX_DURATION` at most (30 seconds by default, 600 at most).
+  - It keeps the module, the function, the line and the base name of the file of one frame of each stack. It keeps no frame object, argument, local value or source text, and the names are masked like other output. `SHARPIT_EXPOSE_VALUES=METADATA_ONLY` leaves the frames out.
+  - It reads one local variable, `context` of AnyIO's `WorkerThread.run`, to learn which request a worker thread serves.
 - **Database panels and health checks**:
   - The health check (POST) pings configured database engines and runs user health callables.
   - Database panels run read-only SQL through the app's own engines.
