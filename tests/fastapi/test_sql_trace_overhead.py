@@ -192,6 +192,51 @@ def test_recorder_cache_miss_within_budget(handle: SharpitHandle):
     check_budget("SQL listener per distinct statement", result, MISS_BUDGET_NS, "µs", 1000)
 
 
+def _alpha_tag(n: int) -> str:
+    chars: list[str] = []
+    for _ in range(6):
+        n, rem = divmod(n, 26)
+        chars.append(chr(97 + rem))
+    return "".join(chars)
+
+
+def test_recorder_cache_miss_string_literal_within_budget(handle: SharpitHandle):
+    """Varying only digits shares a read/write verdict in ``remembered_effect``; varying letters in a string literal
+    forces read/write judgement on every statement."""
+    engine = handle.context.engines[0]
+    serial = itertools.count()
+
+    def miss_round(conn: object) -> int:
+        statements = [
+            f"select * from (select '{_alpha_tag(next(serial))}' as tag) where 0" for _ in range(MISS_PER_ROUND)
+        ]
+        started = time.perf_counter_ns()
+        for statement in statements:
+            conn.exec_driver_sql(statement)  # type: ignore[attr-defined]
+        return (time.perf_counter_ns() - started) // MISS_PER_ROUND
+
+    with engine.connect() as conn:  # type: ignore[attr-defined]
+        sqla.remove(handle.context)
+
+        def on() -> int:
+            sqla.add(handle.context, statements=True, discovery=True)
+            r = miss_round(conn)
+            sqla.remove(handle.context)
+            return r
+
+        def off() -> int:
+            return miss_round(conn)
+
+        result = paired(off, on, MISS_ROUNDS)
+    recorder = handle.context.capture.sql_trace
+    assert recorder is not None
+    assert recorder.report([])["totalCaptured"] == MISS_ROUNDS * MISS_PER_ROUND
+    journal = handle.context.capture.journal
+    assert journal is not None
+    assert journal.records("sql")[-1]["sqlEffect"] == "read"
+    check_budget("SQL listener per distinct string-literal statement", result, MISS_BUDGET_NS, "µs", 1000)
+
+
 def test_recorder_cache_miss_paged_statement_within_budget(handle: SharpitHandle):
     """Every statement is distinct and holds ``limit`` and ``offset``, and the capture path records no row-limit
     verdict (it is not computed in 0.11.0), so these statements stay within the same budget as the others."""
