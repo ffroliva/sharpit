@@ -730,6 +730,8 @@ def test_a_redirected_upload_says_that_the_list_was_sent(
 def test_an_unreachable_server_is_not_said_to_have_the_list(
     serve: Serve, tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
 ) -> None:
+    for name in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):  # the message names a proxy variable
+        monkeypatch.delenv(name, raising=False)
     unreachable: Any = SimpleNamespace(base_uri="http://127.0.0.1:1")
     message = _scan(tmp_state_dir, monkeypatch, api_key, unreachable, UPLOAD_BOM="true")["scan"]["message"]
     failed = f"{NAME} scan failed: {NAME} BOM upload failed: the server could not be reached."

@@ -206,6 +206,7 @@ def test_an_interrupt_while_an_error_is_counted_reaches_the_host_and_keeps_no_ar
     hub.enable(recorder)
     value = type("Value", (), {})()
     freed = weakref.ref(value)
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)  # a background shell run ignores it
     gc.disable()
     try:
         escaped = outcome(library.new, value)
@@ -213,6 +214,7 @@ def test_an_interrupt_while_an_error_is_counted_reaches_the_host_and_keeps_no_ar
         assert freed() is None
     finally:
         gc.enable()
+        signal.signal(signal.SIGINT, before)
     assert escaped == "KeyboardInterrupt"
 
 
