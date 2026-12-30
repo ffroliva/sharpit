@@ -152,7 +152,7 @@ class SharpitSettings:
     agent_sensors: tuple[str, ...] = ()  # none: BootUI's default set would leave a hook that cannot be removed (W6 S3)
     agent_security_sinks_request_values: bool = False
     runtime_insights_ai_token_threshold: int = 8000  # tokens of one model call (AiUsageByRoute.java:35)
-    resources_jfr_max_duration: float = 30.0  # 1s..600s; read by the resource-profile floor (W5c I2)
+    resources_jfr_max_duration: float = 30.0  # 1s..600s; the length of a Profile resources session
     # 0.4.0 panels: pre-created by lane F, inert until the owning lane reads them (F-foundation.md interface table)
     security_logs_max_logs: int = 500
     postgresql_max_sessions: int = 100

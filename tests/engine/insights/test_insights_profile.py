@@ -1,4 +1,4 @@
-"""Runtime Insights I2: the Profile resources floor (BootUI ``ResourceProfileService``): nothing is ever started."""
+"""Profile resources before a session (BootUI ``ResourceProfileService``): reading and stopping start nothing."""
 
 from __future__ import annotations
 
@@ -7,7 +7,8 @@ import threading
 import pytest
 
 from sharpit.engine.capture.journal import RuntimeJournal
-from sharpit.engine.collectors.insights.profile import NO_SAMPLER, RESOURCES_OFF, ResourceProfile
+from sharpit.engine.collectors.insights.profile import RESOURCES_OFF, ResourceProfile
+from sharpit.engine.collectors.insights.resource_profile.sampler import StackSampler
 from sharpit.engine.collectors.insights.service import DISABLED
 from sharpit.settings_registry import JOURNAL_SOURCES
 
@@ -37,22 +38,19 @@ def test_the_off_reason_names_the_sharpit_setting() -> None:
     )
 
 
-def test_the_no_sampler_reason_says_sharpit_has_none() -> None:
-    assert NO_SAMPLER == "sharpit has no resource sampler."
-
-
-@pytest.mark.parametrize("call", ["status", "start", "stop"])
-def test_resource_profile_floor_starts_nothing(call: str) -> None:
+@pytest.mark.parametrize("call", ["status", "stop"])
+def test_status_and_stop_start_nothing(call: str) -> None:
     threads = threading.active_count()
-    shown = getattr(ResourceProfile(RuntimeJournal(sources=JOURNAL_SOURCES), 45.0), call)()
+    service = ResourceProfile(RuntimeJournal(sources=JOURNAL_SOURCES), 45.0, sampler=StackSampler())
+    shown = getattr(service, call)()
     assert list(shown) == KEYS
-    assert shown["state"] == "UNAVAILABLE"
-    assert shown["reason"] == NO_SAMPLER
+    assert shown["state"] == "IDLE"
+    assert shown["reason"] is None
     assert shown["maxDurationSeconds"] == 45
     assert shown["virtualThreadPinningSupported"] is False
-    assert shown["pinnedEvents"] == 0
-    assert shown["outsidePinnedEvents"] == 0
-    assert shown["pinnedDurationMicros"] == 0
+    assert shown["pinnedEvents"] is None
+    assert shown["outsidePinnedEvents"] is None
+    assert shown["pinnedDurationMicros"] is None
     assert (shown["cpuSamples"], shown["outsideSamples"], shown["requests"]) == (0, 0, 0)
     assert (shown["routes"], shown["routesOmitted"], shown["limitations"]) == ([], 0, [])
     assert shown["baselinePinned"] is False
