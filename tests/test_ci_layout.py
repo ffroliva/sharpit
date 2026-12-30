@@ -134,7 +134,7 @@ def test_the_required_test_check_still_fails_when_lint_fails() -> None:
 
 
 DOCS_ONLY_EXIT = 'if [ "$CODE_CHANGED" = false ]; then exit 0; fi'
-DOCS_ONLY_SONAR = "Docs-only change; Sonar check is a no-op."
+DOCS_ONLY_SONAR = "Docs-only change, or scanned in the changes job; no scan here."
 
 
 def test_the_313_leg_runs_only_under_coverage() -> None:
@@ -559,14 +559,16 @@ def test_a_docs_only_push_to_a_release_branch_that_holds_code_runs_the_suite(
     assert f"code={code}" in output.read_text(encoding="utf-8").splitlines()
 
 
-PUSH_RUN_STEP = JOBS["changes"].split("      - id: push-run\n", 1)[-1]
+def _changes_step(step_id: str) -> str:
+    """One step of ``changes``, empty when it is missing: the test that needs it says so."""
+    return next((step for step in _split_steps(JOBS["changes"]) if step.startswith(f"      - id: {step_id}\n")), "")
 
 
 def test_a_release_commit_has_one_full_run_and_its_pull_request_takes_the_result() -> None:
     """Run 51931957004 took 11 minutes beside the push run of the same commit: 96 jobs for one pool of 20 runners."""
     assert 'branches: [main, mvp, "release/**"]' in CI
     assert "code: ${{ steps.push-run.outputs.run && 'false' || steps.filter.outputs.code }}" in JOBS["changes"]
-    assert "push_run.py" in PUSH_RUN_STEP
+    assert "push_run.py" in _changes_step("push-run")
     assert "continue-on-error" not in JOBS["changes"], "a red push run must fail changes, and every required check"
 
 
@@ -580,20 +582,27 @@ def test_a_release_commit_has_one_full_run_and_its_pull_request_takes_the_result
     ],
 )
 def test_only_a_release_pull_request_of_this_repository_skips_its_own_run(guard: str) -> None:
-    condition = PUSH_RUN_STEP.split("env:", 1)[0]
+    condition = _changes_step("push-coverage").split("env:", 1)[0]
     assert guard in condition
     assert "||" not in condition
 
 
 @pytest.mark.parametrize(
-    ("differs", "push_run_exit", "expected"),
-    [(1, 0, (0, "")), (128, 0, (0, "")), (0, 0, (0, "run=7\n")), (0, 1, (1, ""))],
-    ids=["merge-differs", "diff-fails", "push-run-green", "push-run-red"],
+    ("step", "differs", "push_run_exit", "expected"),
+    [
+        ("push-coverage", 1, 0, (0, "")),
+        ("push-coverage", 128, 0, (0, "")),
+        ("push-coverage", 0, 0, (0, "run=7\n")),
+        ("push-coverage", 0, 1, (1, "")),
+        ("push-run", 0, 0, (0, "run=7\n")),
+        ("push-run", 0, 1, (1, "")),
+    ],
+    ids=["merge-differs", "diff-fails", "coverage-ready", "coverage-red", "push-run-green", "push-run-red"],
 )
-def test_the_push_run_step_never_hides_a_red_run_or_an_untested_merge(
-    tmp_path: Path, differs: int, push_run_exit: int, expected: tuple[int, str]
+def test_the_push_run_steps_never_hide_a_red_run_or_an_untested_merge(
+    tmp_path: Path, step: str, differs: int, push_run_exit: int, expected: tuple[int, str]
 ) -> None:
-    lines = PUSH_RUN_STEP.split("        run: |\n", 1)[1].splitlines()
+    lines = _changes_step(step).partition("        run: |\n")[2].splitlines()
     script = textwrap.dedent("\n".join(line for line in lines if line.startswith("          ")))
     answer = "echo run=7" if push_run_exit == 0 else f"return {push_run_exit}"
     stubs = f"git() {{ return {differs}; }}\npython3() {{ {answer}; }}\n"
@@ -609,13 +618,135 @@ def test_the_push_run_step_never_hides_a_red_run_or_an_untested_merge(
     assert result == expected, done.stderr
 
 
-def test_a_release_pull_request_keeps_its_own_sonar_analysis() -> None:
-    """The gate and the ratchet read the pull request, not the branch: only the coverage comes from the push run."""
-    assert "sonar: ${{ steps.filter.outputs.code }}" in JOBS["changes"]
-    assert "run-id: ${{ needs.changes.outputs.push-run }}" in JOBS["sonar"]
-    for step in ("SonarCloud scan", "Sonar ratchet"):
-        condition = JOBS["sonar"].split(f"- name: {step}", 1)[1].split("needs.changes.outputs.", 1)[1]
-        assert condition.startswith("sonar != 'false'"), step
+COVERAGE_READY = "steps.push-coverage.outputs.run != ''"
+ANALYSIS = ("Read project version", "Check SonarCloud availability", "Cache the Sonar scanner (JRE and analyzers)",
+            "SonarCloud scan")  # fmt: skip
+
+
+def _named_steps(job: str) -> dict[str, str]:
+    return {name[1]: step for step in _split_steps(JOBS[job]) if (name := re.match(r"\s*- name: (.+)", step))}
+
+
+def _without_condition(step: str) -> str:
+    """The step without its ``if``, folded lines included, and without the comments that follow it."""
+    step = re.sub(r"\n        if: (?:>-(?:\n          .*)+|.*)", "", step)
+    lines = (line for line in step.splitlines() if not line.lstrip().startswith("#") and line != "        id: scan")
+    return "\n".join(lines).rstrip()
+
+
+def test_a_release_pull_request_is_analysed_while_it_waits_for_its_push_run() -> None:
+    """Run 52655513037 began its scan at 449 s; the coverage it reads was complete at 211 s."""
+    changes = JOBS["changes"]
+    order = [
+        "- id: push-coverage\n",
+        "push_run.py --coverage ",
+        "pattern: coverage-data-*",
+        "coverage combine coverage-*.data",
+        *(f"- name: {name}\n" for name in ANALYSIS),
+        "- id: push-run\n",
+    ]
+    missing = [marker for marker in order if marker not in changes]
+    assert not missing, missing
+    positions = [changes.index(marker) for marker in order]
+    assert positions == sorted(positions), dict(zip(order, positions, strict=True))
+
+
+def test_every_step_after_the_coverage_wait_runs_only_with_that_coverage() -> None:
+    """``push-run`` turns the other jobs into no-ops, so it must be set only when the analysis ran before it."""
+    steps = _split_steps(JOBS["changes"])
+    waits = [index for index, step in enumerate(steps) if "id: push-coverage" in step]
+    assert waits, "changes does not wait for the coverage"
+    after = steps[waits[0] + 1 :]
+    assert "id: push-run" in after[-1]
+    for step in after:
+        condition = re.search(r"^        if: (?:>-\n\s+)?(.+)$|^      - if: (.+)$", step, re.MULTILINE)
+        assert condition, step
+        assert (condition[1] or condition[2]).startswith(COVERAGE_READY), step
+        assert "||" not in step.split("env:", 1)[0].split("run:", 1)[0], step
+
+
+def test_the_two_copies_of_the_sonar_analysis_never_drift_apart() -> None:
+    ours, theirs = _named_steps("changes"), _named_steps("sonar")
+    for name in ANALYSIS:
+        assert _without_condition(ours.get(name, "")) == _without_condition(theirs[name]), name
+
+
+def test_the_analysis_in_changes_refuses_incomplete_coverage(tmp_path: Path) -> None:
+    """The download passes when it finds fewer files than there are shards, and so does ``coverage combine``."""
+    step = next((step for step in _split_steps(JOBS["changes"]) if "coverage combine" in step), "")
+    count = re.search(r'test "\$\(ls coverage-\*\.data \| wc -l\)" -eq (\d+)$', step, re.MULTILINE)
+    assert count, "nothing counts the coverage files"
+    assert int(count[1]) == len(_legs("coverage-shard")["ubuntu-latest3.13"])
+    for files, code in ((int(count[1]) - 1, 1), (int(count[1]), 0)):
+        for n in range(files):
+            (tmp_path / f"coverage-{n}.data").touch()
+        done = subprocess.run([shutil.which("bash") or "bash", "-e", "-c", count[0]], cwd=tmp_path, check=False)
+        assert done.returncode == code, files
+
+
+def test_the_push_run_script_reads_the_coverage_jobs_of_this_layout() -> None:
+    """A renamed or resharded coverage leg would leave the pull request waiting for the whole push run again."""
+    from scripts.ci import push_run
+
+    rows = re.findall(r'- \{ os: ([\w-]+), python: "([\d.]+)", shard: (\d+/\d+) \}', JOBS["coverage-shard"])
+    names = [f"test shard ({', '.join(row)})" for row in rows]
+    assert (
+        "    name: test shard (${{ matrix.os }}, ${{ matrix.python }}, ${{ matrix.shard }})" in JOBS["coverage-shard"]
+    )
+    assert push_run.coverage_shards([{"name": name, "conclusion": "success"} for name in names]) == len(names) == 5
+
+
+def test_the_ratchet_stays_in_the_sonar_job_and_follows_a_scan_of_this_commit() -> None:
+    """scripts/ci/ship_scan.py refuses a release without this step's success in ``sonar``. After an outage of SonarCloud
+    during the scan the ratchet would read the analysis of an older commit, so it runs only when that scan passed."""
+    ship_scan = (CI_PATH.parents[2] / "scripts/ci/ship_scan.py").read_text(encoding="utf-8")
+    name = re.search(r'name = "(Sonar ratchet [^"]+)"', ship_scan)
+    assert name
+    assert "sonar_ratchet.py" not in JOBS["changes"]
+    condition = _named_steps("sonar")[name[1]].split("env:", 1)[0]
+    assert (
+        "(needs.changes.outputs.code != 'false' && steps.health.outputs.up == 'true' ||\n"
+        "          needs.changes.outputs.scanned == 'true') &&\n"
+    ) in condition
+    assert "scanned: ${{ steps.scan.outcome == 'success' }}" in JOBS["changes"]
+    assert "id: scan\n" in _named_steps("changes")["SonarCloud scan"]
+    checkout = next(step for step in _split_steps(JOBS["sonar"]) if "actions/checkout@" in step)
+    assert "if: needs.changes.outputs.code != 'false' || needs.changes.outputs.scanned == 'true'\n" in checkout
+
+
+@pytest.mark.parametrize("job", ["lowest-shard", "no-sqlalchemy-shard", "live"])
+def test_no_test_job_starts_after_a_failed_changes_job(job: str) -> None:
+    """Run 52652104919: `!cancelled()` started these eleven jobs after a red push run had failed every check."""
+    condition = next(line for line in JOBS[job].splitlines() if line.startswith("    if: "))
+    assert condition.endswith("&& needs.changes.outputs.code == 'true' && needs.changes.result == 'success' }}")
+
+
+def test_a_run_without_the_result_of_a_push_run_is_analysed_in_the_sonar_job() -> None:
+    """``code`` is false only for documentation or with a push run, and a push run is set after the scan."""
+    for step in (step for step in _split_steps(JOBS["sonar"]) if "uses:" in step or "coverage combine" in step):
+        assert "needs.changes.outputs.code != 'false'" in step, step
+    for name in ANALYSIS:
+        assert "needs.changes.outputs.code != 'false'" in _named_steps("sonar")[name], name
+
+
+def test_the_job_permissions_and_the_jobs_with_a_secret_stay_as_narrow_as_they_are() -> None:
+    assert "\npermissions:\n  contents: read\n\n" in CI
+    scopes = {
+        name: set(
+            re.findall(
+                r"^      ([\w-]+: \w+)", body.split("    permissions:\n", 1)[1].split("    steps:")[0], re.MULTILINE
+            )
+        )
+        for name, body in JOBS.items()
+        if "    permissions:\n" in body
+    }
+    assert scopes == {
+        "changes": {"actions: read", "contents: read"},
+        "sonar": {"contents: read", "pull-requests: read"},
+    }
+    assert {name for name, body in JOBS.items() if "secrets." in body} == {"changes", "sonar"}
+    for step in _split_steps(JOBS["changes"]):
+        assert "secrets." not in step or COVERAGE_READY in step, "a fork never reaches the coverage of a push run"
 
 
 def test_wheel_uses_its_own_change_output() -> None:
@@ -837,7 +968,10 @@ def test_the_jobs_that_set_the_wall_are_queued_before_the_other_legs() -> None:
             next(line for line in JOBS[name].splitlines() if line.startswith(f"    {key}: ")).split(": ", 1)[1]
             for key in ("needs", "if")
         )
-        if name in SECOND_WAVE:
+        if name == "test-shard-locked":  # after the coverage shards: sonar is queued no later than these eight jobs
+            assert needs.startswith("[changes, ui, coverage-shard]"), name
+            assert condition.startswith("${{ !cancelled() && needs.changes.outputs.code == 'true'"), name
+        elif name in SECOND_WAVE:
             assert needs.startswith("[changes, ui]"), name
             assert condition.startswith("${{ !cancelled() && needs.changes.outputs.code == 'true'"), name
         else:
