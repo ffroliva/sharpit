@@ -377,6 +377,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Asyncio tasks in the Threads panel are now sorted by their masked display name rather than their raw name before
+  applying the task limit.
 - `RequestValidationError` occurrences under a mounted router (including parameterized mounts, nested mounts and
   applications behind a `root_path`) now keep their mount route template prefix instead of dropping it to the
   inner route's path.
