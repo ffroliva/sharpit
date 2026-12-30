@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import types
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -29,7 +30,7 @@ from typing import NamedTuple
 import pytest
 from tests.masking import mutant_worker, sql_corpus
 from tests.masking import test_statement_surfaces as gates
-from tests.masking.scratch_tree import compiled, copied, forget_bytecode, restored, sources
+from tests.masking.scratch_tree import copied, forget_bytecode, restored, run_node, shared_copy, sources
 
 from sharpit.engine import sqltext
 from sharpit.engine.capture import sqlscan, sqltrace
@@ -289,13 +290,40 @@ def _mutate(copy: Path, mutant: Mutant) -> Path:
     return target
 
 
+_mutant_workers: dict[Path, subprocess.Popen[str]] = {}
+
+
+def _mutant_worker_of(tree: Path) -> subprocess.Popen[str]:
+    if tree not in _mutant_workers:
+        _mutant_workers[tree] = subprocess.Popen(
+            [sys.executable, "-m", "tests.masking.mutant_worker", "--serve", str(tree)],
+            cwd=ROOT,
+            env=_worker_env(tree.parent),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
+    return _mutant_workers[tree]
+
+
+def _stop_mutant_worker(tree: Path) -> None:
+    if worker := _mutant_workers.pop(tree, None):
+        worker.communicate()
+
+
 @pytest.fixture(scope="module")
-def mutant_tree(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """The scratch copy one worker's mutants take turns on (``_planted``), its pristine modules compiled once.
+def mutant_tree(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    """The scratch copy one worker's mutants take turns on (``_planted``), keeping its pristine bytecode.
 
     A tree per mutant cost a copy of the package, and a compile of every module its subprocess imports.
     """
-    return compiled(_scratch_copy(tmp_path_factory.mktemp("mutants")))
+    package = Path(sqltrace.__file__).resolve().parents[2]
+    with shared_copy(package, tmp_path_factory.mktemp("mutants") / "src" / "sharpit") as copy:
+        try:
+            yield copy
+        finally:
+            _stop_mutant_worker(copy)
 
 
 @contextmanager
@@ -307,17 +335,32 @@ def _planted(tree: Path, mutant: Mutant) -> Iterator[Path]:
 
 
 def _worker_env(src: Path) -> dict[str, str]:
-    return {**os.environ, "PYTHONPATH": str(src), "SHARPIT_MUTANT_SRC": str(src), "PYTHONDONTWRITEBYTECODE": "1"}
+    return {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join((str(src), str(ROOT), str(ROOT / "tests"), os.environ.get("PYTHONPATH", ""))),
+        "PYTHONIOENCODING": "utf-8",
+        "SHARPIT_MUTANT_SRC": str(src),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
 
 
-def _run_worker(src: Path, surface: str, seeds: tuple[int, ...] = SEEDS) -> dict[str, int]:
-    spec = json.dumps({"surface": surface, "rows": ROWS, "seeds": seeds})
-    done = subprocess.run(
-        [sys.executable, "-m", "tests.masking.mutant_worker", spec],
-        cwd=ROOT, env=_worker_env(src), capture_output=True, text=True, check=False, timeout=100,
-    )  # fmt: skip
-    assert done.returncode == 0, done.stderr[-2000:]
-    return json.loads(done.stdout.strip().splitlines()[-1])
+def _run_worker(tree: Path, surface: str, seeds: tuple[int, ...] = SEEDS, gate: str | None = None) -> dict[str, int]:
+    worker = _mutant_worker_of(tree)
+    assert worker.stdin is not None
+    assert worker.stdout is not None
+    spec = json.dumps({"surface": surface, "rows": ROWS, "seeds": seeds, "gate": gate})
+    limit = threading.Timer(100, worker.kill)
+    limit.start()
+    try:
+        worker.stdin.write(f"{spec}\n")
+        worker.stdin.flush()
+        reply = worker.stdout.readline()
+    finally:
+        limit.cancel()
+    if not reply:
+        _stop_mutant_worker(tree)
+    assert reply, f"mutant_worker ended on {surface}"
+    return json.loads(reply)
 
 
 @cache
@@ -327,8 +370,10 @@ def _base(surface: str, seeds: tuple[int, ...] = SEEDS) -> dict[str, int]:
 
 def _kill(mutant: Mutant, tree: Path, seeds: tuple[int, ...] = SEEDS) -> tuple[int, int]:
     """The failing-row count of the mutant's gate: unmutated, then mutated."""
-    with _planted(tree, mutant) as src:
-        return _base(mutant.surface, seeds)[mutant.gate], _run_worker(src, mutant.surface, seeds)[mutant.gate]
+    with _planted(tree, mutant):
+        return _base(mutant.surface, seeds)[mutant.gate], _run_worker(tree, mutant.surface, seeds, mutant.gate)[
+            mutant.gate
+        ]
 
 
 def test_each_mutant_runs_on_an_otherwise_pristine_tree(tmp_path: Path) -> None:
@@ -927,19 +972,11 @@ NAMED_TESTS = {
 CRASH = re.compile(r"\b(?:UnboundLocal|Name|Attribute|Type|Syntax|Index|Key)Error\b")  # a crash is not a red
 
 
-def _pytest_on(src: Path, node: str) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "PYTHONPATH": str(src), "PYTHONDONTWRITEBYTECODE": "1"}
-    return subprocess.run(
-        [sys.executable, "-m", "pytest", node, "-q", "-p", "no:cacheprovider", "-p", "no:xdist"],
-        cwd=ROOT, env=env, capture_output=True, text=True, check=False, timeout=100,
-    )  # fmt: skip
-
-
 def _assert_named_mutant_fails(name: str, tree: Path) -> None:
-    with _planted(tree, NAMED_MUTANTS[name]) as src:
-        done = _pytest_on(src, NAMED_TESTS[name])
-    assert done.returncode == 1, f"{name} survives its named test: {done.stdout[-1500:]}"
-    assert not CRASH.search(done.stdout), f"{name} crashed its test, which proves nothing: {done.stdout[-1500:]}"
+    with _planted(tree, NAMED_MUTANTS[name]):
+        code, output = run_node(tree, NAMED_TESTS[name])
+    assert code == 1, f"{name} survives its named test: {output[-1500:]}"
+    assert not CRASH.search(output), f"{name} crashed its test, which proves nothing: {output[-1500:]}"
 
 
 @pytest.mark.parametrize("name", NAMED_TESTS)
@@ -956,21 +993,16 @@ RAW_FINGERPRINT = Mutant(
 )
 
 
-def test_an_id_only_leak_fails_the_gate(tmp_path: Path) -> None:
+def test_an_id_only_leak_fails_the_gate(mutant_tree: Path) -> None:
     """The plant keeps ``sql`` safe and leaks only the fingerprint, which no gate over one text can see."""
     pytest.importorskip("sqlalchemy")  # the two target files skip without it, and pytest then finds no such test
-    _mutate(_scratch_copy(tmp_path), RAW_FINGERPRINT)
-    env = {**os.environ, "PYTHONPATH": str(tmp_path / "src"), "PYTHONDONTWRITEBYTECODE": "1"}
-    done = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider", "--tb=line",
-         "-o", f"pythonpath={tmp_path / 'src'}",
-         "tests/masking/a10/test_recorder.py::test_keyed_sqlite_recorder_identity_cannot_contain_a_hidden_name"],
-        cwd=ROOT, env=env, capture_output=True, text=True, check=False, timeout=100,
-    )  # fmt: skip
-    assert done.returncode == 1, done.stdout[-2000:]
-    failed = {line.split("::", 1)[1].split(" - ")[0] for line in done.stdout.splitlines() if line.startswith("FAILED")}
-    assert failed == {"test_keyed_sqlite_recorder_identity_cannot_contain_a_hidden_name"}, done.stdout[-2000:]
-    assert "A10SECRET" in done.stdout, done.stdout[-2000:]
+    node = "tests/masking/a10/test_recorder.py::test_keyed_sqlite_recorder_identity_cannot_contain_a_hidden_name"
+    with _planted(mutant_tree, RAW_FINGERPRINT):
+        code, output = run_node(mutant_tree, node)
+    assert code == 1, output[-2000:]
+    failed = {line.split("::", 1)[1].split(" - ")[0] for line in output.splitlines() if line.startswith("FAILED")}
+    assert failed == {"test_keyed_sqlite_recorder_identity_cannot_contain_a_hidden_name"}, output[-2000:]
+    assert "A10SECRET" in output, output[-2000:]
 
 
 @pytest.mark.parametrize("name", MUTANTS)
@@ -1016,10 +1048,10 @@ def test_every_lexer_branch_is_killed(name: str, mutant_tree: Path) -> None:
 @pytest.mark.parametrize("seed", (7, 8, 9))
 def test_each_mysql_family_cut_mutant_dies_at_seeds(name: str, witness: str, seed: int, mutant_tree: Path) -> None:
     node = f"tests/engine/sqltext/test_rules_mysql_family.py::test_family_cut_witness[{seed}-{witness}]"
-    with _planted(mutant_tree, NAMED_MUTANTS[name]) as src:
-        done = _pytest_on(src, node)
-    assert done.returncode == 1, f"{name} survives seed {seed}: {done.stdout[-1500:]}"
-    assert not CRASH.search(done.stdout), f"{name} crashed seed {seed}: {done.stdout[-1500:]}"
+    with _planted(mutant_tree, NAMED_MUTANTS[name]):
+        code, output = run_node(mutant_tree, node)
+    assert code == 1, f"{name} survives seed {seed}: {output[-1500:]}"
+    assert not CRASH.search(output), f"{name} crashed seed {seed}: {output[-1500:]}"
 
 
 def _files_run_by(*calls: Callable[[], object]) -> set[Path]:
