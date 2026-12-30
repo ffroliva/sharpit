@@ -281,3 +281,31 @@ def test_a_failed_sink_hook_in_a_worker_makes_the_run_unknown(pytester: pytest.P
         "source 'pytest-plugin' not attached in worker controller",
     ]
     assert result.ret == 1
+
+
+def test_xdist_controllers_stay_in_process(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cost pin (TS-003): xdist tests run the pytest controller in process while workers remain real subprocesses."""
+    import ast
+
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    sites = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "runpytest_subprocess"
+    ]
+    assert len(sites) == 0, f"test_plugin_xdist.py has {len(sites)} runpytest_subprocess call sites (expected 0)"
+
+    subprocesses = 0
+    real_subprocess = pytester.runpytest_subprocess
+
+    def counted(*args: object, **kwargs: object) -> object:
+        nonlocal subprocesses
+        subprocesses += 1
+        return real_subprocess(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(pytester, "runpytest_subprocess", counted)
+    test_plugin_loads_without_xdist(pytester)
+    test_xdist_controller_never_imports_app_code(pytester)
+    assert subprocesses == 0, f"xdist checks spawned {subprocesses} controller subprocesses"
