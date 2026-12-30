@@ -500,6 +500,8 @@ class ProcessResult(Protocol):
     def output(self) -> str: ...
     @property
     def failure(self) -> str | None: ...
+    @property
+    def cut(self) -> bool: ...
 
 
 Runner = Callable[[list[str], str], ProcessResult]
@@ -593,6 +595,8 @@ def _executed(output: str) -> int | None:
 def _failure(ctx: SharpitContext, result: ProcessResult) -> str:
     if result.failure == "timeout":
         return "Alembic did not finish in time and was stopped."
+    if result.cut:  # the masker needs the start of a statement or a key to know the lines after it
+        return f"Alembic failed with exit code {result.returncode}. Its output is over 1 MiB and is not shown."
     text = _capped(ctx, result.output)
     if text:
         return text

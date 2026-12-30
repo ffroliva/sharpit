@@ -500,6 +500,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
   Alembic panel, in its reasons and in the list of panels. The path was shown as written at every exposure.
 - A secret in the type of an event recorded with `record_security_event` is hidden in Security Logs, as in its principal.
   A type longer than 256 characters is hidden whole. The type filter takes the type as the panel shows it.
+- The error of a failed Alembic action whose output is over 1 MiB names the exit code and no longer shows the end of the
+  output: a statement or a secret that began before that end was shown there unmasked.
 - Database addresses with a password in URL paths, including percent-encoded forms whose password holds an encoded `/`,
   `?` or `#`, are masked in HTTP exchanges, traces, logs and the runtime journal.
 - Data values in the error message of a failed Alembic upgrade or downgrade, including SQL statements and PostgreSQL

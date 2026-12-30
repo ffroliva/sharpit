@@ -32,6 +32,7 @@ class RunResult:
     returncode: int | None
     output: str
     failure: str | None  # None, "timeout" or "error"
+    cut: bool = False  # the start of the output is missing: what is left may begin inside a secret
 
 
 class _Tail:
@@ -59,12 +60,16 @@ class _Tail:
     def alive(self) -> bool:
         return self._thread.is_alive()
 
+    @property
+    def cut(self) -> bool:
+        return self._total > MAX_OUTPUT_BYTES
+
     def text(self, wait: float) -> str:
         """The kept tail once the pipe closed (or after ``wait`` seconds: a grandchild may still hold it)."""
         self._thread.join(wait)
         with self._lock:
             data = b"".join(self._parts)
-            cut = self._total > MAX_OUTPUT_BYTES
+            cut = self.cut
         text = data[-MAX_OUTPUT_BYTES:].decode("utf-8", "replace")
         return text.partition("\n")[2] if cut else text  # drop the partial first line: a cut secret must not survive
 
@@ -136,4 +141,4 @@ def run_alembic(
     if not tail.alive:  # closing under a blocked reader (a grandchild holds the pipe) would wait on its lock
         with contextlib.suppress(OSError, ValueError):
             proc.stdout.close()
-    return RunResult(proc.returncode, output, None)
+    return RunResult(proc.returncode, output, None, tail.cut)
