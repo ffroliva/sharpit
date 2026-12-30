@@ -9,10 +9,12 @@ Input: one node id per line. Output: one JSON line for each, ``[exit code, pytes
 
 from __future__ import annotations
 
+import functools
 import gc
 import importlib
 import io
 import json
+import os
 import sys
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -21,7 +23,22 @@ from types import ModuleType
 import pytest
 
 TESTS = Path(__file__).resolve().parents[1]
-UNUSED = ("cov", "xdist", "rerunfailures", "timeout", "anyio", "hypothesispytest", "cacheprovider")
+UNUSED = ("cov", "xdist", "rerunfailures", "timeout", "anyio", "hypothesispytest", "cacheprovider", "sharpit")
+
+
+class _Only:
+    """Skip every sibling directory and file outside the path to the requested node."""
+
+    def __init__(self, target: Path) -> None:
+        self._keep = {target, *target.parents}
+
+    def pytest_ignore_collect(self, collection_path: Path) -> bool:
+        return collection_path not in self._keep
+
+
+@functools.cache
+def _needs_asyncio(target: Path) -> bool:
+    return "mark.asyncio" in target.read_text(encoding="utf-8")
 
 
 def held(module: ModuleType, folders: tuple[Path, ...]) -> bool:
@@ -39,14 +56,22 @@ def forget(folders: tuple[Path, ...]) -> None:
 
 
 def run(node: str) -> list[object]:
+    target = Path(os.path.normpath(Path.cwd() / node.split("::", 1)[0]))
+    if os.environ.get("PYTEST_DISABLE_PLUGIN_AUTOLOAD") == "1":
+        options = ["-p", "no:cacheprovider"]
+        if _needs_asyncio(target):
+            options += ["-p", "pytest_asyncio.plugin"]
+    else:
+        options = [part for name in UNUSED for part in ("-p", f"no:{name}")]
     shown = io.StringIO()
     with redirect_stdout(shown), redirect_stderr(shown):
-        options = [part for name in UNUSED for part in ("-p", f"no:{name}")]
-        code = int(pytest.main(["-q", "--noconftest", *options, node]))
+        code = int(pytest.main(["-q", "--noconftest", *options, node], plugins=[_Only(target)]))
     return [code, shown.getvalue(), getattr(sys.modules.get("sharpit"), "__file__", None)]
 
 
 def main(copy: Path) -> None:
+    gc.collect()
+    gc.freeze()  # stdlib and pytest objects outlive every run; leave them out of per-node gc.collect()
     replies = sys.stdout
     for line in sys.stdin:
         forget((copy, TESTS))

@@ -1,8 +1,7 @@
-"""One compiled copy of the package that planted builds take turns on: a copy per build cost more than its run."""
+"""One copy of the package that planted builds take turns on: a copy per build cost more than its run."""
 
 from __future__ import annotations
 
-import compileall
 import json
 import os
 import re
@@ -17,12 +16,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 NODE_SECONDS = 120
 _workers: dict[Path, subprocess.Popen[str]] = {}  # the running ``node_worker`` of each copy
-
-
-def compiled(copy: Path) -> Path:
-    """``copy`` with its bytecode written, so that a run on it compiles only the module it plants."""
-    compileall.compile_dir(copy, quiet=2)
-    return copy
 
 
 def copied(package: Path, copy: Path) -> Path:
@@ -48,7 +41,7 @@ def shared_copy(package: Path, copy: Path) -> Iterator[Path]:
     try:
         yield copy
     finally:
-        _stop_worker(copy)
+        stop_worker(copy)
     left, own = sources(copy), sources(package)
     changed = sorted(str(path) for path in left.keys() | own.keys() if left.get(path) != own.get(path))
     assert not changed, f"a planted build left its change in the shared copy: {changed}"
@@ -82,6 +75,8 @@ def worker_of(copy: Path) -> subprocess.Popen[str]:
             (str(copy.parent), str(ROOT), str(ROOT / "tests"), env.get("PYTHONPATH", ""))
         )
         env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
         env["SHARPIT_STATE_DIR"] = str(copy.parent.parent / "state")  # no conftest there keeps it out of the checkout
         _workers[copy] = subprocess.Popen(
             [sys.executable, "-m", "tests.masking.node_worker", str(copy)],
@@ -95,9 +90,10 @@ def worker_of(copy: Path) -> subprocess.Popen[str]:
     return _workers[copy]
 
 
-def _stop_worker(copy: Path) -> None:
+def stop_worker(copy: Path) -> None:
     if worker := _workers.pop(copy, None):
-        worker.communicate()  # closes its input, which ends it
+        worker.kill()  # it may be busy after an interrupt, and holds nothing to save
+        worker.communicate()
 
 
 def run_node(copy: Path, node: str) -> tuple[int, str]:
@@ -114,7 +110,7 @@ def run_node(copy: Path, node: str) -> tuple[int, str]:
     finally:
         limit.cancel()
     if not reply:
-        _stop_worker(copy)
+        stop_worker(copy)
     assert reply, f"the run of {node} ended its process"
     code, output, package = json.loads(reply)
     assert package is not None, output[-2000:]

@@ -1,19 +1,23 @@
 """Counts a gate's failing rows against the ``sharpit`` on ``PYTHONPATH`` (``python -m tests.masking.mutant_worker``).
 
-``test_gates_bite`` starts it with a scratch copy of ``src`` that has one mutation applied, and compares its counts with
-the unmutated build's. Argument: one JSON object, ``{"surface", "rows", "seeds"}``; output: ``{"visible", "shape"}``.
+``test_gates_bite`` starts it with a scratch copy of ``src``, applies one mutation after another to that copy, and
+compares the counts with the unmutated build's. Input: one JSON object per line, ``{"surface", "rows", "seeds",
+"gate"}``; output: one JSON line for each, the failing rows of that gate.
 """
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import sys
 from collections.abc import Sequence
 from functools import partial
+from pathlib import Path
 
 from tests.masking import sql_corpus
 from tests.masking import test_statement_surfaces as gates
+from tests.masking.node_worker import TESTS, forget
 from tests.masking.sql_corpus import Row
 
 from sharpit.engine.capture.sqlscan import normalize
@@ -50,14 +54,23 @@ def counts(surface: str, rows: Sequence[Row]) -> dict[str, int]:
     }
 
 
-def main(spec: dict[str, object]) -> dict[str, int]:
+def main(spec: dict[str, object]) -> int:
     import sharpit
 
     expected = os.path.realpath(os.environ["SHARPIT_MUTANT_SRC"])
     assert os.path.realpath(sharpit.__file__).startswith(expected), sharpit.__file__  # the mutated copy, not the repo
     surface = str(spec["surface"])
-    return counts(surface, rows_for(surface, int(str(spec["rows"])), [int(str(seed)) for seed in spec["seeds"]]))  # type: ignore[attr-defined]
+    rows = rows_for(surface, int(str(spec["rows"])), [int(str(seed)) for seed in spec["seeds"]])  # type: ignore[attr-defined]
+    failing = {"visible": gates.failures_visible, "shape": gates.failures_shape}[str(spec["gate"])]
+    return len(failing(SURFACES[surface], rows))
+
+
+def serve() -> None:
+    """Each run imports the copy and every test module again: the gates and their masker too are the mutant's own."""
+    for line in sys.stdin:
+        forget((Path(os.environ["SHARPIT_MUTANT_SRC"]).resolve(), TESTS))
+        print(json.dumps(importlib.import_module("tests.masking.mutant_worker").main(json.loads(line))), flush=True)
 
 
 if __name__ == "__main__":
-    print(json.dumps(main(json.loads(sys.argv[1]))))
+    serve()
