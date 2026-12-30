@@ -191,9 +191,9 @@ def _queue_exception_links(current: BaseException, pending: list[BaseException])
     return True
 
 
-def is_driver_class(path: str) -> bool:
+def is_driver_class(path: str, by_name: bool = True) -> bool:
     """Whether a class named in an error text is a driver's: its package is one, or its name is a DB-API one."""
-    return path.rpartition(".")[2] in _DBAPI_NAMES or _module_family(path) is not None
+    return (by_name and path.rpartition(".")[2] in _DBAPI_NAMES) or _module_family(path) is not None
 
 
 def _original(exc: BaseException) -> object:

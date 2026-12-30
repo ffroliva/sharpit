@@ -71,16 +71,17 @@ _BLOCK_UNSUPPORTED = f"{_BLOCK}{UNSUPPORTED_STATEMENT}]"
 # ``(package.Class) `` as SQLAlchemy writes the error it wraps, and the class that a traceback or a repr puts before it
 _WRAPPED = re.compile(r"(StatementError(?:: |\(['\"]))?(?<!\w)\(([\w.\-]++)\) ")
 _NAMED_WRAPPER = re.compile(r"StatementError(?:: |\(['\"])\(")
-_ERROR_CLASS = re.compile(r"[\w.]++(?=: |$)")
+_ERROR_CLASS = re.compile(r"[\w.<>]++(?=: |$)")
 
 
 def _host_class_end(line: str, before_block: bool) -> int:
     """Where the class of a host error that SQLAlchemy wrapped ends in ``line``, or -1. Its message follows and can
-    hold a bound value. The first class on the line decides, so a driver's message is never read for one."""
+    hold a bound value. The first class on the line decides, so a driver's message is never read for one. Behind
+    ``StatementError`` a DB-API name is a host's: SQLAlchemy gives an error of the driver another class."""
     found = _WRAPPED.search(line)
     if found is None or not (found[1] or before_block):
         return -1
-    return found.end() - 1 if "." in found[2] and not is_driver_class(found[2]) else -1
+    return found.end() - 1 if "." in found[2] and not is_driver_class(found[2], not found[1]) else -1
 
 
 def _merged(spans: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -182,7 +183,7 @@ class _Lines:
         self.open_quote = False
         self.last_block = region.rfind(_BLOCK)
         self._raised: list[tuple[int, str]] = []  # the error lines of earlier tracebacks, and their class
-        self.host_line = ""  # the line a wrapped host error has in a traceback of its own
+        self.host_message: str | None = None  # what a wrapped host error says, which a line below can say again
 
     @functools.cached_property
     def _hits(self) -> _Hits:
@@ -237,11 +238,11 @@ class _Lines:
             for at, name in self._raised:
                 self.shown[at] = name
             opened = line.rindex("(", 0, host)
-            self.host_line = f"{line[opened + 1 : host - 1].removeprefix('builtins.')}: {line[host + 1 :]}"
+            self.host_message = line[host + 1 :]
             shown_class = self._masker.mask_text(line[opened:host]) or MASK
             self.shown.append(_driver_line(self._masker, line[:opened]) + shown_class)
             return
-        if framed and (error := _ERROR_CLASS.match(line)) and not is_driver_class(error[0]):
+        if framed and (error := _ERROR_CLASS.match(line)) and not is_driver_class(error[0], by_name=False):
             self._raised.append((len(self.shown), error[0]))
         self.shown.append(_driver_line(self._masker, text) + ("" if cut < 0 else _BLOCK_HIDDEN))
 
@@ -340,9 +341,10 @@ def _render(masker: Masker, text: str, dialect: Dialect, keep_frames: bool) -> s
     resume = end
     # text that cannot be read is not shown: a driver named with another family, or a quote left open with two
     # block lines after it, hides the block and everything to the link
-    ambiguous = block is not None and bool(head.open_quote or head.host_line) and _value_holds_block(text, block, end)
-    if block is not None and head.host_line:  # the message again after a block that may have no closer to trust
-        ambiguous = ambiguous or head.host_line in text[block.end() :]
+    said = head.host_message
+    ambiguous = block is not None and (head.open_quote or said is not None) and _value_holds_block(text, block, end)
+    if block is not None and said:  # the message again after a block that may have no closer to trust
+        ambiguous = ambiguous or f": {said}" in text[block.end() :]
     if block is not None and (ambiguous or (head.named is not None and head.named is not dialect)):
         shown.append(_BLOCK_HIDDEN)
         resume, link = _closing_link(text, block.end())

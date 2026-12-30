@@ -370,12 +370,12 @@ class ExceptionStore:
         binding_diagnostics: list[dict[str, object]] | None,
         binding_diagnostics_truncated: bool,
     ) -> None:
-        leaves = exception_leaves(exc)
+        recorded, leaves = exc, exception_leaves(exc)
         exc, extra = (leaves[0], leaves[1:]) if leaves else (exc, [])
         walked = _frames(exc)  # one uncapped walk: fingerprint, location and applicationException agree
         frames = walked[: self.max_frames]
-        causes = self._recorded_causes(exc, extra, frames, message_override_always)
-        message = self._recorded_message(exc, message_override, message_override_always)
+        causes = self._recorded_causes(exc, extra, frames, message_override_always, recorded)
+        message = self._recorded_message(exc, message_override, message_override_always, recorded)
         key = fingerprint(exc, walked)
         chosen = _chosen(walked)
         now_ms = time.time_ns() // 1_000_000
@@ -391,6 +391,7 @@ class ExceptionStore:
         extra: list[BaseException],
         frames: list[dict[str, Any]],
         message_override_always: bool,
+        recorded: BaseException,
     ) -> list[dict[str, Any]]:
         causes: list[dict[str, Any]] = []
         for cause in _causes(exc, extra):
@@ -398,7 +399,7 @@ class ExceptionStore:
             causes.append(
                 {
                     "exceptionClassName": class_name(type(cause)),
-                    "message": None if message_override_always else self._text(cause, exc),
+                    "message": None if message_override_always else self._text(cause, recorded),
                     "frames": cause_frames,
                     "commonFrames": _common(cause_frames, frames),
                 }
@@ -406,9 +407,9 @@ class ExceptionStore:
         return causes
 
     def _recorded_message(
-        self, exc: BaseException, message_override: str | None, message_override_always: bool
+        self, exc: BaseException, message_override: str | None, message_override_always: bool, recorded: BaseException
     ) -> str | None:
-        message = None if message_override_always else self._text(exc, exc)
+        message = None if message_override_always else self._text(exc, recorded)
         if message_override and (message_override_always or message is None) and not is_database_exception(exc):
             return self._message(message_override)
         return message
