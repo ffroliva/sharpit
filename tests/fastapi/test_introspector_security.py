@@ -638,3 +638,32 @@ def test_router_included_twice_keeps_public_and_guarded_routes_apart():
     assert len(sec_rows["/private/items"]) == 1
     assert api_rows["/public/items"] is None
     assert api_rows["/private/items"] is True
+
+
+@pytest.mark.skipif(not hasattr(FastAPI, "frontend"), reason="older FastAPI has no app.frontend()")
+def test_frontend_route_security_priority_and_inherited_guard(tmp_path: Any):
+    (tmp_path / "index.html").write_text("<h1>ok</h1>", encoding="utf-8")
+    oauth2 = OAuth2PasswordBearer(tokenUrl="http://auth.example.com/token")
+
+    router = APIRouter()
+    router.frontend("/", directory=tmp_path)
+    app = FastAPI()
+    app.include_router(router)
+    app.get("/after", dependencies=[Depends(oauth2)])(lambda: "ok")
+
+    model = FastApiIntrospector(app, "/sharpit").security_model()
+    assert explain(model, "GET", "/after", "/sharpit")["pattern"] == "/after"
+    assert explain(model, "GET", "/after", "/sharpit")["rule"] == "authenticated"
+    assert explain(model, "GET", "/index.html", "/sharpit")["pattern"] == "/{path}"
+    assert explain(model, "GET", "/index.html", "/sharpit")["rule"] == "unsecured"
+    assert explain(model, "POST", "/index.html", "/sharpit")["matched"] is False
+
+    guarded_router = APIRouter()
+    guarded_router.frontend("/admin", directory=tmp_path)
+    guarded = FastAPI()
+    guarded.include_router(guarded_router, dependencies=[Depends(oauth2)])
+    guarded_intro = FastApiIntrospector(guarded, "/sharpit")
+
+    assert _verdict(guarded, "/admin/index.html") == ("authenticated", [], False)
+    assert any(url.field == "tokenUrl" and url.insecure for url in guarded_intro.security_facts().scheme_urls)
+    assert "fastapi.security.oauth2:OAuth2PasswordBearer" in {p.name for p in guarded_intro.providers()}

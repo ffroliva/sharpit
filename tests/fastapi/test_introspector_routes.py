@@ -387,3 +387,60 @@ def test_slotted_app_with_raising_getattr_has_no_routes():
     assert _outcome(intro.routes) == []
     assert _outcome(lambda: intro.api_model().routes) == ()
     assert _outcome(intro.providers) == []
+
+
+@pytest.mark.skipif(not hasattr(FastAPI, "frontend"), reason="older FastAPI has no app.frontend()")
+def test_frontend_routes_listed_for_app_included_router_and_mount(tmp_path: Path, no_side_effects: SideEffectGuard):
+    (tmp_path / "index.html").write_text("<h1>ok</h1>", encoding="utf-8")
+    app = FastAPI()
+    app.frontend("/", directory=tmp_path)
+    app.frontend("/admin", directory=tmp_path)
+
+    nested = APIRouter(prefix="/ui")
+    nested.frontend("/app", directory=tmp_path)
+    app.include_router(nested, prefix="/v1")
+
+    root_router = APIRouter()
+    root_router.frontend("/", directory=tmp_path)
+    app.include_router(root_router, prefix="/spa")
+
+    sub = FastAPI()
+    sub.frontend("/", directory=tmp_path)
+    app.mount("/portal", sub)
+
+    intro = FastApiIntrospector(app, "/sharpit")
+    rows = _by(intro.routes())
+    for path in ("/{path}", "/admin/{path}", "/v1/ui/app/{path}", "/spa/{path}", "/portal/{path}"):
+        assert ("GET", path) in rows
+        assert rows["GET", path].handler == "fastapi.routing:_FrontendStaticFiles"
+        assert rows["GET", path].exercise_supported is False
+
+    api_model = intro.api_model()
+    assert api_model.limitations == ()
+    assert not any(r.path.endswith("/{path}") for r in api_model.routes)
+
+
+@pytest.mark.skipif(not hasattr(FastAPI, "frontend"), reason="older FastAPI has no app.frontend()")
+def test_frontend_route_secret_path_is_masked(tmp_path: Path, no_side_effects: SideEffectGuard):
+    from sharpit.engine.masking import MASK, Exposure, Masker
+
+    (tmp_path / "index.html").write_text("<h1>ok</h1>", encoding="utf-8")
+    secret = "AKIAIOSFODNN7EXAMPLE"
+    app = FastAPI()
+    app.frontend(f"/k/{secret}", directory=tmp_path)
+    masker = Masker(Exposure.MASKED, True)
+    routes = FastApiIntrospector(app, "/sharpit", shown=masker.mask_request_path).routes()
+    paths = [r.path for r in routes]
+
+    assert f"/k/{MASK}/{{path}}" in paths
+    assert all(secret not in path for path in paths)
+
+
+def test_router_without_or_with_malformed_low_priority_routes_behaves_defensively(no_side_effects: SideEffectGuard):
+    app = FastAPI()
+    app.get("/ping")(lambda: "pong")
+    app.router.__dict__.pop("_low_priority_routes", None)
+    assert ("GET", "/ping") in _by(FastApiIntrospector(app, "/sharpit").routes())
+
+    app.router.__dict__["_low_priority_routes"] = object()
+    assert ("GET", "/ping") in _by(FastApiIntrospector(app, "/sharpit").routes())
