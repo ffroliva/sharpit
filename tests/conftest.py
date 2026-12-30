@@ -478,6 +478,11 @@ class SideEffectGuard:
         self._interpreter = _interpreter_state()
         self.source_reads.clear()
 
+    def watch_state_dir(self, state_dir: Path) -> None:
+        """Watch a shared app's state_dir instead of the per-test one (only that small folder is snapshotted)."""
+        self.state_dir = state_dir
+        self._state_snap = _snapshot(state_dir)
+
     def installed(self) -> None:
         """Take ``gc.callbacks`` from now on: an installation registers its callback there, and only a read may not.
         Everything else, the collector's settings and the trace and profile hooks included, keeps its baseline."""
