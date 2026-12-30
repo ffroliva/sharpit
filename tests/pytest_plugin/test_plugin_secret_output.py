@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from tests.pytest_plugin.inprocess import without_driver_modules
 
 from sharpit.engine.testsession.facts import PhaseFacts
 from sharpit.pytest_plugin import options as plugin_options
@@ -138,7 +139,7 @@ def test_a_run_without_captured_output_is_refused(pytester: pytest.Pytester, mis
         unregister = f"config.pluginmanager.unregister(name={missing!r})"
         hook = f"@pytest.hookimpl(trylast=True)\ndef pytest_configure(config): {unregister}"
         pytester.makeconftest(f"import pytest\n{hook}\n")
-    result, _ = _run(pytester, "def test_a(): pass\n", *options, own_process=True)
+    result, _ = _run(pytester, "def test_a(): pass\n", *options)
     shown = result.stdout.str() + result.stderr.str()
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     assert "sharpit_canaries" in shown
@@ -174,18 +175,19 @@ def test_xdist_flaky_rerun_keeps_baselined_secret_output_inconclusive(pytester: 
 
 @pytest.mark.parametrize("workers", [(), ("-n1",)], ids=["serial", "xdist"])
 def test_a_leak_that_moves_to_the_teardown_is_not_fixed(pytester: pytest.Pytester, workers: tuple[str, ...]) -> None:
-    # in its own process: a database driver that another test imported makes the run unknown, and writes no baseline
     def compared(body: str) -> list[int]:
-        result, _ = _run(pytester, body, *workers, "--sharpit-baseline=old.json", own_process=True)
+        result, _ = _run(pytester, body, *workers, "--sharpit-baseline=old.json")
         assert result.ret == 0
         found = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))["baseline"]
         return [found[key] for key in ("existing", "new", "fixed", "inconclusive")]
 
     write = (*workers, REPORT_ONLY, "--sharpit-write-baseline=old.json")
-    _run(pytester, "def test_a(): print(VALUE)\n", *write, own_process=True)
-    moved = _fixture("yield; print(VALUE)")
-    assert compared(f"import pytest\n{moved}") == [1, 0, 0, 0]
-    assert compared("def test_a(): pass\n") == [0, 0, 1, 0]
+    with pytest.MonkeyPatch.context() as patch:
+        without_driver_modules(patch)
+        _run(pytester, "def test_a(): print(VALUE)\n", *write)
+        moved = _fixture("yield; print(VALUE)")
+        assert compared(f"import pytest\n{moved}") == [1, 0, 0, 0]
+        assert compared("def test_a(): pass\n") == [0, 0, 1, 0]
 
 
 ADDS_A_SECTION = """
@@ -255,7 +257,9 @@ def test_a_child_process_is_read_or_the_run_says_it_is_not(
     pytester: pytest.Pytester, capture: str, workers: tuple[str, ...]
 ) -> None:
     body = f"import os, subprocess, sys\n{CHILD}\ndef test_b(): os.write(1, VALUE.encode())  # as C code writes\n"
-    result, findings = _run(pytester, body, f"--capture={capture}", *workers, own_process=True)
+    result, findings = _run(
+        pytester, body, f"--capture={capture}", *workers, own_process=capture == "fd" and not workers
+    )
     said = [line for line in _limits(pytester, result) if "child processes" in line]
     assert len(findings) == (2 if capture == "fd" else 0)
     assert len(said) == (0 if capture == "fd" else 1)
