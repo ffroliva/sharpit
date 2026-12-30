@@ -244,8 +244,9 @@ def test_await_host_refuses_a_future_of_another_loop_at_once():
             await await_host(other.create_future(), budget, lambda: ended.append(True))
 
     try:
+        coro = run()
         with pytest.raises(RuntimeError, match="attached to a different loop"):
-            asyncio.run(run())
+            asyncio.run(coro)
     finally:
         other.close()
     assert ended == [True]
