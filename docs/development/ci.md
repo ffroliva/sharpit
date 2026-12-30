@@ -82,7 +82,7 @@ full matrix runs on every merge before anything ships.
   The pull request runs everything itself when its merge with the base differs from the head commit, when the push ran no
   suite (documentation only), when no push run is found or the data of a coverage shard is missing, and always for a fork
   or any other branch.
-- The Sonar scan of such a release pull request, quality gate included, runs in its `changes` job during that wait. It
+- The code scan of such a release pull request, quality gate included, runs in its `changes` job during that wait. It
   starts when every coverage shard in the latest attempt of the push run has passed and its data is there
   (`push_run.py --coverage`); artifacts alone do not count, because a rerun keeps those of the attempt before it. The scan
   is in `changes` because every required check needs that job: none can turn green before the push run is over. In return,
