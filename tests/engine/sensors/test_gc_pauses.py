@@ -434,11 +434,11 @@ def test_publish_does_not_write_when_detach_completes_before_lock(clock: Clock, 
             self._real = threading.Lock()
             self._triggered = False
 
-        def acquire(self, blocking: bool = True) -> bool:
+        def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
             if not blocking and not self._triggered:
                 self._triggered = True
                 pauses.detach()
-            return self._real.acquire(blocking=blocking)
+            return self._real.acquire(blocking, timeout)
 
         def release(self) -> None:
             self._real.release()
@@ -493,3 +493,18 @@ def test_detach_waits_for_in_flight_publish_before_returning(
     assert not returned_early
     assert detached.is_set()
     assert after_detach == [len(journal.records("gc"))]
+
+
+def test_detach_on_the_publishing_thread_returns(make: Callable[[], GcPauses]) -> None:
+    """A signal handler can run ``detach`` in the middle of ``publish``, on the same thread."""
+    pauses = make()
+    returned = threading.Event()
+
+    def publishing() -> None:
+        with pauses._publishing:
+            pauses.detach()
+        returned.set()
+
+    threading.Thread(target=publishing, daemon=True).start()
+    assert returned.wait(10)
+    assert not pauses.measuring()

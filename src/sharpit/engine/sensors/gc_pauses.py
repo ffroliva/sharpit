@@ -44,6 +44,7 @@ _recorded = 0  # pauses ever written; the next one goes to ``_recorded % _SLOTS`
 _shorter = 0  # collections under the threshold since the last pause
 _started = 0  # the running collection's start, 0 for none
 _ended = 0  # the end of the last pause written: most requests start after it and need not read the ring
+DETACH_WAIT_SECONDS = 1.0
 _armed: set[GcPauses] = set()  # one callback serves every application of the process
 _lock = threading.RLock()  # guards ``_armed`` and the callback's registration; the callback never takes it
 
@@ -128,8 +129,9 @@ class GcPauses:
     def detach(self) -> None:
         with _lock:
             self._since = None
-        with self._publishing:
-            pass
+        # Let a running publish end; not for ever: a signal handler can detach on the publishing thread itself.
+        if self._publishing.acquire(timeout=DETACH_WAIT_SECONDS):
+            self._publishing.release()
         with _lock:
             if self._since is None:
                 _armed.discard(self)
