@@ -1,5 +1,5 @@
-"""``security-logs`` (BootUI ``SecurityLogsService``): a bounded audit ring; the principal is masked at store time, the
-data at read."""
+"""``security-logs`` (BootUI ``SecurityLogsService``): a bounded audit ring; the principal and the type are masked at
+store time, the data at read."""
 
 from __future__ import annotations
 
@@ -83,7 +83,7 @@ class SecurityEventBuffer:
         event = SecurityEvent(
             time.time_ns() if timestamp_ns is None else timestamp_ns,
             self._principal(principal),
-            type[:MAX_VALUE_LENGTH],
+            self._type(type),
             kept,
             max(len(keys) - MAX_DATA_ENTRIES, 0),
             request_id,
@@ -96,6 +96,14 @@ class SecurityEventBuffer:
         """Masked whole, before the cut, as an exchange's principal is: the filter only ever sees this value."""
         shown = self._masker.mask("principal", principal)[0]
         return None if shown is None else str(shown)[:MAX_VALUE_LENGTH]
+
+    def _type(self, type: str) -> str:
+        """Masked as a name. Hidden whole when it is a secret, as a principal is, or too long: the cut could leave half
+        a secret, and after the masking it would let in text from past the limit."""
+        too_long = len(type) > MAX_VALUE_LENGTH
+        if self._masker.hides_secrets and (too_long or self._strict.mask("type", type)[1]):
+            return MASK
+        return self._masker.mask_name(type)[:MAX_VALUE_LENGTH]
 
     def _stored(self, name: str, value: str | None) -> tuple[str, str | None, bool]:
         if len(name) <= MAX_VALUE_LENGTH and (value is None or len(value) <= MAX_VALUE_LENGTH):

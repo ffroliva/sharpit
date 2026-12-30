@@ -496,6 +496,14 @@ and the project uses [Semantic Versioning](https://semver.org/).
   that took fewer parameters than the one of `sqlite3` raised `TypeError`. Statements that the class sends through
   `super()` are now recorded, as they are sent. A class that runs code when it is subclassed is not traced, and SQL Trace
   says so; it also says when an object such as a `functools.partial` kept `sqlite3.connect` from before sharpit.
+- A secret in the path of the Alembic configuration file, such as a folder named `password=<value>`, is hidden in the
+  Alembic panel, in its reasons and in the list of panels. The path was shown as written at every exposure.
+- A secret in the type of an event recorded with `record_security_event` is hidden in Security Logs, as in its principal.
+  A type longer than 256 characters is hidden whole. The type filter takes the type as the panel shows it.
+- The error of a failed Alembic action whose output is over 1 MiB names the exit code and no longer shows the end of the
+  output: a statement or a secret that began before that end was shown there unmasked.
+- SQL Trace no longer keeps the raw text of up to 1,024 statements, literals included, in memory after it is cleared. No
+  output showed them.
 - Database addresses with a password in URL paths, including percent-encoded forms whose password holds an encoded `/`,
   `?` or `#`, are masked in HTTP exchanges, traces, logs and the runtime journal.
 - Data values in the error message of a failed Alembic upgrade or downgrade, including SQL statements and PostgreSQL

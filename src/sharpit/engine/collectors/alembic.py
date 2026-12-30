@@ -73,7 +73,7 @@ class Revision:
 
 @dataclass
 class AlembicFiles:
-    config_path: str
+    config_path: str  # as shown: masked
     reason: str | None = None  # why there is no history: config missing, unreadable or unresolved
     version_table: str = DEFAULT_VERSION_TABLE
     version_table_schema: str | None = None
@@ -110,33 +110,35 @@ def _error(masker: Masker, path: Path, exc: BaseException) -> str:
 
 def _config(ini_path: Path, masker: Masker) -> tuple[AlembicFiles, dict[str, Any], Path]:
     """The config file found (ini, else ``[tool.alembic]`` in the pyproject.toml next to it) and its options."""
+    shown = masker.mask_name(str(ini_path))
     if ini_path.is_file():
         here = ini_path.resolve().parent
         parser = configparser.ConfigParser(defaults={"here": str(here)})
         try:
             parser.read_string(ini_path.read_text("utf-8"), source=str(ini_path))
             if not parser.has_section("alembic"):
-                return AlembicFiles(str(ini_path), f"{ini_path} has no [alembic] section"), {}, here
+                return AlembicFiles(shown, f"{shown} has no [alembic] section"), {}, here
             options = {k: parser.get("alembic", k) for k in _OPTIONS if parser.has_option("alembic", k)}
         except (configparser.Error, OSError, UnicodeDecodeError) as exc:
-            return AlembicFiles(str(ini_path), _error(masker, ini_path, exc)), {}, here
-        return AlembicFiles(str(ini_path)), options, here
+            return AlembicFiles(shown, _error(masker, ini_path, exc)), {}, here
+        return AlembicFiles(shown), options, here
     pyproject = ini_path.parent / "pyproject.toml"
-    missing = f"No Alembic configuration: {ini_path} not found and no [tool.alembic] in {pyproject}"
+    shown_pyproject = masker.mask_name(str(pyproject))
+    missing = f"No Alembic configuration: {shown} not found and no [tool.alembic] in {shown_pyproject}"
     if not pyproject.is_file():
-        return AlembicFiles(str(ini_path), missing), {}, ini_path.parent
+        return AlembicFiles(shown, missing), {}, ini_path.parent
     here = pyproject.resolve().parent
     try:
         data = tomllib.loads(pyproject.read_text("utf-8"))
     except (tomllib.TOMLDecodeError, OSError, UnicodeDecodeError) as exc:
-        return AlembicFiles(str(pyproject), _error(masker, pyproject, exc)), {}, here
+        return AlembicFiles(shown_pyproject, _error(masker, pyproject, exc)), {}, here
     tool = data.get("tool")
     table = cast("dict[str, Any]", tool).get("alembic") if isinstance(tool, dict) else None
     if not isinstance(table, dict):
-        return AlembicFiles(str(ini_path), missing), {}, here
+        return AlembicFiles(shown, missing), {}, here
     options = {k: v for k, v in cast("dict[str, Any]", table).items() if k in _OPTIONS}
     options = {k: v.replace("%(here)s", str(here)) if isinstance(v, str) else v for k, v in options.items()}
-    return AlembicFiles(str(pyproject)), options, here
+    return AlembicFiles(shown_pyproject), options, here
 
 
 def _location(value: str) -> Path | str:
@@ -498,6 +500,8 @@ class ProcessResult(Protocol):
     def output(self) -> str: ...
     @property
     def failure(self) -> str | None: ...
+    @property
+    def cut(self) -> bool: ...
 
 
 Runner = Callable[[list[str], str], ProcessResult]
@@ -521,7 +525,7 @@ def _migrate_reason(ctx: SharpitContext, targets: list[str]) -> str | None:
     if not _installed():
         return NOT_INSTALLED
     if _ini_file(ctx) is None:
-        return f"Alembic migrate needs the config file {ctx.settings.alembic_config}"
+        return f"Alembic migrate needs the config file {ctx.masker.mask_name(str(ctx.settings.alembic_config))}"
     if not targets:
         return NO_ENGINE
     return None if len(targets) == 1 else NO_TARGET
@@ -591,6 +595,8 @@ def _executed(output: str) -> int | None:
 def _failure(ctx: SharpitContext, result: ProcessResult) -> str:
     if result.failure == "timeout":
         return "Alembic did not finish in time and was stopped."
+    if result.cut:  # the masker needs the start of a statement or a key to know the lines after it
+        return f"Alembic failed with exit code {result.returncode}. Its output is over 1 MiB and is not shown."
     text = _capped(ctx, result.output)
     if text:
         return text

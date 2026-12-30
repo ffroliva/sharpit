@@ -12,9 +12,11 @@ id) and the ``selectCallSite`` StackWalker cases (replaced by the frame-walk cas
 from __future__ import annotations
 
 import functools
+import gc
 import re
 import sys
 import threading
+import weakref
 from typing import Any
 
 import pytest
@@ -408,6 +410,24 @@ def test_clear_evicts_raw_statements_from_recorder_cache():
     recorder.clear()
     assert recorder._statement_output.cache_info().currsize == 0  # pyright: ignore[reportPrivateUsage]
     assert other._statement_output.cache_info().currsize > 0  # pyright: ignore[reportPrivateUsage]
+
+
+class _Statement(str):
+    """A statement that can be watched: ``str`` itself takes no weak reference."""
+
+
+def test_no_raw_statement_stays_in_memory_after_a_clear():
+    raw = _Statement("SELECT * FROM users WHERE email = 'raw-memory-sentinel@example.com'")
+    held = weakref.ref(raw)
+    recorder = _recorder()
+    _record(recorder, raw)
+    category_of(raw)  # as the journal and the test-session sink ask, beside the recorder
+    del raw
+    gc.collect()
+    assert held() is not None  # the control: the recorder keeps it until the clear
+    recorder.clear()
+    gc.collect()
+    assert held() is None
 
 
 def test_signals_on_record_clear_and_recording_change(monkeypatch: pytest.MonkeyPatch):

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from starlette.authentication import SimpleUser, UnauthenticatedUser
 
 from sharpit.engine.capture.securitylogs import (
@@ -320,3 +321,40 @@ def test_request_path_matrix_parameters_masked_in_a_security_event() -> None:
     on_security_event(buffer, _masked())({"method": "GET", "path": "/orders;token=abc/42"}, 401)
     recorded = {name: value for name, value, _ in buffer._events[0].data}  # before the read-time text mask
     assert recorded["path"] == f"/orders;token={MASK}/42"
+
+
+@pytest.mark.parametrize("exposure", list(Exposure))
+def test_a_secret_in_the_type_is_hidden_in_every_field(exposure: Exposure) -> None:
+    masker = Masker(exposure, True)
+    buffer = SecurityEventBuffer(500, masker=masker)
+    buffer.add("LOGIN token=hunter2Zq9", None, {}, None, timestamp_ns=T0)
+    buffer.add(f"LOGIN {JWT}", None, {}, None, timestamp_ns=T0)
+    report = _report(buffer, masker)
+    for text in (str(report["events"]), str(report["typeSummaries"])):
+        assert "LOGIN" in text, "the rest of the type stays readable"
+        assert ("hunter2Zq9" in text) is (exposure is Exposure.FULL)
+        assert (JWT in text) is (exposure is Exposure.FULL)
+
+
+def test_the_filter_takes_the_type_as_shown_and_cannot_confirm_a_raw_secret() -> None:
+    buffer = SecurityEventBuffer(500, masker=_masked())
+    buffer.add("LOGIN token=hunter2Zq9", None, {}, None, timestamp_ns=T0)
+    assert _report(buffer, type="LOGIN token=hunter2Zq9")["events"] == []
+    shown = _report(buffer)["events"][0]["type"]
+    assert len(_report(buffer, type=shown)["events"]) == 1
+
+
+@pytest.mark.parametrize("exposure", [Exposure.MASKED, Exposure.METADATA_ONLY])
+@pytest.mark.parametrize(
+    "type",
+    [
+        "x" * 230 + f" {JWT}",  # cut first, half a token would be stored
+        f"token={'a' * 250} past the limit",  # cut after the masking, the end would move into what is shown
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIEabcd\n-----END RSA PRIVATE KEY-----",  # hidden whole, as a principal is
+    ],
+    ids=["half a token", "text past the limit", "private key"],
+)
+def test_a_type_that_is_too_long_or_a_secret_is_hidden_whole(type: str, exposure: Exposure) -> None:
+    buffer = SecurityEventBuffer(500, masker=Masker(exposure, True))
+    buffer.add(type, None, {}, None, timestamp_ns=T0)
+    assert buffer.snapshot()[0].type == MASK

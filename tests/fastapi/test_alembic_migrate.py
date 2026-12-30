@@ -664,6 +664,34 @@ def test_migrate_failure_hides_pg_detail_and_masks_whole_output_before_cutting(i
     assert len(body["message"].encode("utf-8")) <= alembic.MAX_ERROR_BYTES
 
 
+def test_migrate_failure_hides_a_statement_whose_start_is_past_the_output_limit(
+    ini: Path, monkeypatch: pytest.MonkeyPatch
+):
+    rows = "".join(f"('user{i}@example.com', 'hunter{i}'),\n" for i in range(40_000))
+    output = f"sqlalchemy.exc.IntegrityError: x\n[SQL: INSERT INTO users VALUES\n{rows}]\n".encode()
+    assert len(output) > alembic_cli.MAX_OUTPUT_BYTES
+
+    class Proc:
+        pid = None
+        returncode = 1
+        stdout = io.BytesIO(output)
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 1
+
+    real = alembic_cli.run_alembic
+    monkeypatch.setattr(
+        alembic_cli, "run_alembic", lambda argv, cwd, *_a: real(argv, cwd, 5.0, popen=lambda *_p, **_k: Proc())
+    )
+    client = _client(ini)
+    resp = _post(client, {"beanName": _name(client), "confirm": True})
+    assert (resp.status_code, resp.json()["status"]) == (500, "failed")
+    assert "hunter" not in resp.text
+    assert "@example.com" not in resp.text
+    assert "exit code 1" in resp.json()["message"]
+    assert "not shown" in resp.json()["message"]
+
+
 def test_migrate_failure_hides_multiline_literal_starting_on_alembic_log_line(ini: Path, spy: Spy):
     output = (
         "INFO  [alembic.runtime.migration] Running upgrade a1 -> b2, add email\n"
