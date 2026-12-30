@@ -143,28 +143,28 @@
     },
     {
       "name": "clear_resource_profile_baseline",
-      "status": "missing",
-      "reason": "JFR and Java-agent based (n-a): the tool needs the JVM Flight Recorder or the BootUI Java agent, which a Python process does not have."
+      "status": "partial",
+      "reason": "Name, command, schema, panel and action match; the description names sharpit's stack samples and its setting where BootUI names JDK Flight Recorder."
     },
     {
       "name": "pin_resource_profile_baseline",
-      "status": "missing",
-      "reason": "JFR and Java-agent based (n-a): the tool needs the JVM Flight Recorder or the BootUI Java agent, which a Python process does not have."
+      "status": "partial",
+      "reason": "Name, command, schema, panel and action match; the description names sharpit's stack samples and its setting where BootUI names JDK Flight Recorder."
     },
     {
       "name": "start_resource_profile",
-      "status": "missing",
-      "reason": "JFR and Java-agent based (n-a): the tool needs the JVM Flight Recorder or the BootUI Java agent, which a Python process does not have."
+      "status": "partial",
+      "reason": "Name, command, schema, panel and action match; the description names sharpit's stack samples and its setting where BootUI names JDK Flight Recorder."
     },
     {
       "name": "get_resource_profile",
-      "status": "missing",
-      "reason": "JFR and Java-agent based (n-a): the tool needs the JVM Flight Recorder or the BootUI Java agent, which a Python process does not have."
+      "status": "partial",
+      "reason": "Name, command, schema, panel and action match; the description names sharpit's stack samples and its setting where BootUI names JDK Flight Recorder."
     },
     {
       "name": "stop_resource_profile",
-      "status": "missing",
-      "reason": "JFR and Java-agent based (n-a): the tool needs the JVM Flight Recorder or the BootUI Java agent, which a Python process does not have."
+      "status": "partial",
+      "reason": "Name, command, schema, panel and action match; the description names sharpit's stack samples and its setting where BootUI names JDK Flight Recorder."
     },
     {
       "name": "get_pentest_report",
