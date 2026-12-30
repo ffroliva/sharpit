@@ -377,6 +377,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- FastAPI dependency providers declared with `Depends(..., scope="lifespan")` (including router-, app-, route-level,
+  nested and overridden providers) are now reported with scope `singleton` instead of `request` in Beans.
 - Low-priority frontend routes registered with FastAPI `app.frontend(...)` or `router.frontend(...)` (`_low_priority_routes`)
   are now inspected for Mappings, FastAPI Security, security scheme URLs and Beans while remaining after normal routes;
   routers without `_low_priority_routes` behave unchanged.

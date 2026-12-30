@@ -44,7 +44,9 @@ from sharpit.fastapi.capture_exceptions import WrappingHandlers
 from sharpit.fastapi.introspection_common import (
     MAX_DEPTH,
     OWN_MODULE_PREFIX,
+    ProviderGraph,
     as_objects,
+    dependency_scope,
     dotted,
     frontend_group_items,
     low_priority_routes,
@@ -376,34 +378,6 @@ def _secured_route(
     return SecuredRoute(
         info.methods, info.path, info.handler, tuple(dict.fromkeys(schemes)), unknown, opaque, regex, chain, unchecked
     )
-
-
-class _ProviderGraph:
-    """The dependency providers found so far (identity -> object, discovery order) and their direct sub-providers."""
-
-    def __init__(self) -> None:
-        self.found: dict[int, tuple[object, Literal["request", "singleton"]]] = {}
-        self.edges: dict[int, dict[int, None]] = {}  # identity -> ordered direct sub-provider identities
-
-    def add(self, obj: object, scope: Literal["request", "singleton"]) -> tuple[int, bool]:
-        key = id(obj)
-        new = key not in self.found
-        if new:
-            self.found[key] = (obj, scope)
-            self.edges[key] = {}
-        return key, new
-
-    def visit(self, dependant: object, owner: int | None, depth: int) -> None:
-        subs: Any = getattr(dependant, "dependencies", None) or ()
-        for sub in list(subs):  # NOSONAR - snapshot: a host thread may add routes while the panel reads
-            call = getattr(sub, "call", None)
-            if call is None:
-                continue
-            key, new = self.add(call, "request")  # registered before the edge, so an edge never dangles
-            if owner is not None:
-                self.edges[owner][key] = None
-            if new and depth < MAX_DEPTH:
-                self.visit(sub, key, depth + 1)
 
 
 class FastApiIntrospector:
@@ -868,33 +842,36 @@ class FastApiIntrospector:
             (), info.path, info.handler, opaque=True, path_regex=_path_regex(info.declared, True), chain=chain
         )
 
-    def _collect_route_providers(self, graph: _ProviderGraph) -> None:
+    def _collect_route_providers(self, graph: ProviderGraph) -> None:
         for info, route in self._entries():
             try:
                 graph.visit(_attrs(route).get("dependant") if route is not None else None, None, 0)
                 for dependency in self._included_dependencies_by_route.get(id(info), ()):
                     node = dependency_node(dependency)
-                    key, new = graph.add(getattr(node, "call", None), "request")
+                    call = getattr(node, "call", None)
+                    if call is None:
+                        continue
+                    key, new = graph.add(call, dependency_scope(node))
                     if new:
                         graph.visit(node, key, 1)
             except Exception:  # noqa: S112 - one odd route must not empty the panel
                 continue
 
-    def _collect_override_providers(self, graph: _ProviderGraph) -> dict[int, int]:
+    def _collect_override_providers(self, graph: ProviderGraph) -> dict[int, int]:
         overridden_by: dict[int, int] = {}
         overrides: Any = _attrs(self.app).get("dependency_overrides") or {}
         for original, override in list(overrides.items()):  # NOSONAR - snapshot: a host thread may edit the overrides
             try:
-                graph.add(original, "request")
-                key, new = graph.add(override, "request")
-                overridden_by[id(original)] = key
+                orig_key, _ = graph.add(original, "request")
+                key, new = graph.add(override, graph.found[orig_key][1])
+                overridden_by[orig_key] = key
                 if new:
                     graph.visit(_dependant_of(override), key, 1)
             except Exception:  # noqa: S112
                 continue
         return overridden_by
 
-    def _collect_singletons(self, graph: _ProviderGraph) -> None:
+    def _collect_singletons(self, graph: ProviderGraph) -> None:
         middleware: Any = _attrs(self.app).get("user_middleware") or ()
         for entry in list(middleware):  # NOSONAR - snapshot: the middleware list can change while the panel reads
             cls = getattr(entry, "cls", None)  # only the class: args/kwargs (secret keys) are never read
@@ -908,7 +885,7 @@ class FastApiIntrospector:
     def providers(self) -> list[ProviderInfo]:
         # Read attributes only: no dependency is called, the middleware stack is never built, no OpenAPI schema.
         # Beans are dependency providers; route endpoints are mappings, not beans.
-        graph = _ProviderGraph()
+        graph = ProviderGraph()
         self._collect_route_providers(graph)
         overridden_by = self._collect_override_providers(graph)
         self._collect_singletons(graph)

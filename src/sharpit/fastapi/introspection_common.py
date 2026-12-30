@@ -3,10 +3,46 @@
 from __future__ import annotations
 
 import types
-from typing import cast
+from typing import Any, Literal, cast
 
 MAX_DEPTH = 32
 OWN_MODULE_PREFIX = "sharpit."
+
+
+def dependency_scope(node: object) -> Literal["request", "singleton"]:
+    """Map a FastAPI ``Dependant`` scope to sharpit's bean scope; ``lifespan`` runs once per application."""
+    scope = getattr(node, "scope", None)
+    return "singleton" if type(scope) is str and scope == "lifespan" else "request"
+
+
+class ProviderGraph:
+    """The dependency providers found so far (identity -> object, discovery order) and their direct sub-providers."""
+
+    def __init__(self) -> None:
+        self.found: dict[int, tuple[object, Literal["request", "singleton"]]] = {}
+        self.edges: dict[int, dict[int, None]] = {}  # identity -> ordered direct sub-provider identities
+
+    def add(self, obj: object, scope: Literal["request", "singleton"]) -> tuple[int, bool]:
+        key = id(obj)
+        new = key not in self.found
+        if new:
+            self.found[key] = (obj, scope)
+            self.edges[key] = {}
+        elif scope == "singleton":
+            self.found[key] = (obj, "singleton")
+        return key, new
+
+    def visit(self, dependant: object, owner: int | None, depth: int) -> None:
+        subs: Any = getattr(dependant, "dependencies", None) or ()
+        for sub in list(subs):  # NOSONAR - snapshot: a host thread may add routes while the panel reads
+            call = getattr(sub, "call", None)
+            if call is None:
+                continue
+            key, new = self.add(call, dependency_scope(sub))  # registered before the edge, so an edge never dangles
+            if owner is not None:
+                self.edges[owner][key] = None
+            if new and depth < MAX_DEPTH:
+                self.visit(sub, key, depth + 1)
 
 
 def attrs(obj: object) -> dict[str, object]:
