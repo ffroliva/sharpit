@@ -339,11 +339,11 @@ def test_numeric_url_value_waits_for_confirmation_across_two_requests(tmp_path: 
 
         try:
             with _client(app) as client:
-                assert client.get("/item?id=4242").status_code == 200
+                assert client.get("/item?id=74242").status_code == 200
                 assert _sensor(client, handle)["rows"] == []
-                assert client.get("/item?id=4242").status_code == 200
+                assert client.get("/item?id=74242").status_code == 200
                 assert _sensor(client, handle)["rows"] == []
-                assert client.get("/item?id=4343").status_code == 200
+                assert client.get("/item?id=74343").status_code == 200
                 report = _sensor(client, handle)
         finally:
             handle.uninstall_capture()
