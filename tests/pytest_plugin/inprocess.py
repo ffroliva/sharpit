@@ -35,8 +35,16 @@ class WithoutEarlier:
     """
 
     def __init__(self) -> None:
-        self._earlier = {id(o): o for o in gc.get_objects() if issubclass(type(o), sqlite3.Connection)}
-        self._earlier |= {id(o): o for o in gc.get_referrers(sqlite3.dbapi2.connect)}
+        kinds: list[type[object]] = [sqlite3.Connection]
+        for kind in kinds:
+            kinds += type.__subclasses__(kind)
+        found = gc.get_referrers(*kinds, sqlite3.dbapi2.connect)
+        self._earlier = {
+            id(o): o
+            for o in found
+            if issubclass(type(o), sqlite3.Connection)
+            or any(ref is sqlite3.dbapi2.connect for ref in gc.get_referents(o))
+        }
 
     def get_referrers(self, *objs: Any) -> list[Any]:
         found = [o for o in gc.get_referrers(*objs) if id(o) not in self._earlier]
