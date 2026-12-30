@@ -1,6 +1,6 @@
 # BootUI 2.2.0 panel parity
 
-> The 0.5.0 record against BootUI 2.2.0. For where sharpit stands now (0.12.0), see
+> The 0.5.0 record against BootUI 2.2.0. For where sharpit stands now (0.13.0), see
 > [ROADMAP.md](../../ROADMAP.md). The 0.8.0 static pin targets BootUI 2.5.0; live route status remains measured
 > against the 2.3.0 goldens until the 2.5.0 reference-app capture is available.
 
@@ -748,7 +748,7 @@ the 0.13.0 lane fragments in `docs/reference/matrix-updates/` (512 entries):
 | rules | rule:SEC-AI-003 | n-a | BootUI reads the spring.ai.*.chat.* and quarkus.langchain4j.*.chat-model.* properties for an output-token bound, and a FastAPI application has no framework-level model configuration to read. |
 | rules | rule:SEC-AI-004 | n-a | BootUI matches a retained ai-usage-by-route observation whose subject names an anonymous caller, and sharpit observes no authorization decision, so anonymity cannot be proven from the runtime journal (see kind:anonymous-data-reach). |
 | rules | rule:SEC-STATIC-002 | n-a | BootUI compares a declared spotbugs-maven-plugin version with the Maven Java release, and a Python project has no SpotBugs, Maven or Java bytecode. |
-| rules | rule:PT-A05-074 | missing | Planned with the Glass-Box Pentesting port in 0.13.0. |
+| rules | rule:PT-A05-074 | missing | Not ported: it belongs to the extended Pentesting with targets and probes, which 0.13.0 does not have. |
 | removals | prop:retired-panel-settings | adapted | Python raises TypeError on unknown install() keyword arguments and ValueError on unknown panel ids, so sharpit accepts the 23 settings and three panel ids removed in BootUI 2.8.0 (copilot, claude-code, github) and their SHARPIT_* environment variables with a warning and ignores them instead of failing at startup. |
 | triage | rule:DB-POOL-006 | n-a | BootUI 2.8.0 records a coverage gap when a HikariCP connectionTimeout or connectionTestQuery cannot be read in its pool validation check; SQLAlchemy pools have no validation timeout or test query, and the sharpit rule of this id judges only whether pooling is disabled. |
 | triage | behaviour:database-advisor-base-table | n-a | BootUI 2.8.0 accepts the JDBC table type BASE TABLE; sharpit lists tables through the SQLAlchemy inspector, and its MySQL catalog queries already select BASE TABLE. |
