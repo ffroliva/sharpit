@@ -22,7 +22,7 @@ def failed(row: dict[str, Any], status: str) -> bool:
 def shown(row: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
     """The report's ``keys`` of ``row``, those that a recorder leaves to the read added."""
     entry = {
-        "propagation": "NEW" if row["parentId"] is None else "PARTICIPATING",
+        "propagation": "PARTICIPATING" if row["parentId"] is not None or row["_savepoint"] else "NEW",
         "isolation": "UNKNOWN",  # never queried; BootUI reports UNKNOWN when it cannot tell
         "startTimestamp": row["_startedNs"] // 1_000_000,
         "connectionCount": 1,
