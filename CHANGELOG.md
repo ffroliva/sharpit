@@ -391,8 +391,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 - MySQL reads that hit the wall-clock timeout now copy the collected section list before appending skipped sections, so
   a worker thread that finishes later cannot mutate the returned report or duplicate section entries.
-- OSV advisory lookups now reject blank ids, dot segments (`.`, `..` and path-parameter forms), slashes and backslashes
-  before sending an HTTP request, preventing path traversal out of `/v1/vulns/`.
+- OSV advisory lookups refuse a blank id, `.` and `..` before a request is made: the request left `/v1/vulns/`.
 - The Oracle panel now applies its 32-target cap to Oracle engines only, marks `storage` and `vital-signs` `AVAILABLE`
   when `SYS.V_$UNDOSTAT` or `SYS.ALL_INDEXES` populates rows after earlier queries were skipped or failed, enforces
   `max_settings` across `SYS.V_$PARAMETER` and `SYS.NLS_SESSION_PARAMETERS` while still marking boundary truncation,

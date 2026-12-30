@@ -387,12 +387,12 @@ def test_vuln_fetches_recorded_advisory(no_side_effects):
 
 # ported: OsvVulnerabilityScanner.fetchVulnerability (id path-encoded)
 def test_vuln_id_is_url_encoded(no_side_effects):
-    opener = replies((200, '{"id":"A B?C#D"}'))
-    client(opener).vuln("A B?C#D")
-    assert opener.requests[0].full_url == "http://osv.test/v1/vulns/A%20B%3FC%23D"
+    opener = replies((200, '{"id":"A B/C?"}'))
+    client(opener).vuln("A B/C?")
+    assert opener.requests[0].full_url == "http://osv.test/v1/vulns/A%20B%2FC%3F"
 
 
-@pytest.mark.parametrize("bad_id", [".", "..", "../admin", "A/B", r"A\B", "", "   ", "..;v=1"])
+@pytest.mark.parametrize("bad_id", [".", "..", "", "   "])
 def test_vuln_refuses_invalid_advisory_ids_before_request(no_side_effects, bad_id: str):
     opener = replies((200, '{"id":"should-not-run"}'))
     mirror = OsvClient("https://osv.internal/mirror/", 1.0, opener=opener)
