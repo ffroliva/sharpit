@@ -308,6 +308,23 @@ def test_a_session_ends_with_its_application(end: str) -> None:
     assert sampler.SHARED.session().state == "COMPLETED"
 
 
+def test_no_session_starts_after_uninstall_until_the_next_startup() -> None:
+    app = FastAPI()
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False)
+    client = TestClient(app, base_url="http://localhost", client=LOCAL)
+    try:
+        with client:
+            handle.uninstall_capture()
+            refused = client.post(PROFILE).json()
+            assert _samplers() == []
+            assert refused["state"] == "UNAVAILABLE"
+            assert refused["reason"] == profile.DETACHED
+        with client:
+            assert client.post(PROFILE).json()["state"] == "RUNNING"
+    finally:
+        sampler.SHARED.stop()
+
+
 @pytest.fixture
 def spy(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     calls: list[str] = []
