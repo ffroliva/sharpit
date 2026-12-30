@@ -134,7 +134,7 @@ def test_the_required_test_check_still_fails_when_lint_fails() -> None:
 
 
 DOCS_ONLY_EXIT = 'if [ "$CODE_CHANGED" = false ]; then exit 0; fi'
-DOCS_ONLY_SONAR = "Docs-only change, or analysed in the changes job; Sonar check is a no-op."
+DOCS_ONLY_SONAR = "Docs-only change, or scanned in the changes job; no scan here."
 
 
 def test_the_313_leg_runs_only_under_coverage() -> None:
@@ -620,7 +620,7 @@ def test_the_push_run_steps_never_hide_a_red_run_or_an_untested_merge(
 
 COVERAGE_READY = "steps.push-coverage.outputs.run != ''"
 ANALYSIS = ("Read project version", "Check SonarCloud availability", "Cache the Sonar scanner (JRE and analyzers)",
-            "SonarCloud scan", "Sonar ratchet (no new issues; main never above sonar-baseline.txt)")  # fmt: skip
+            "SonarCloud scan")  # fmt: skip
 
 
 def _named_steps(job: str) -> dict[str, str]:
@@ -630,7 +630,8 @@ def _named_steps(job: str) -> dict[str, str]:
 def _without_condition(step: str) -> str:
     """The step without its ``if``, folded lines included, and without the comments that follow it."""
     step = re.sub(r"\n        if: (?:>-(?:\n          .*)+|.*)", "", step)
-    return "\n".join(line for line in step.splitlines() if not line.lstrip().startswith("#")).rstrip()
+    lines = (line for line in step.splitlines() if not line.lstrip().startswith("#") and line != "        id: scan")
+    return "\n".join(lines).rstrip()
 
 
 def test_a_release_pull_request_is_analysed_while_it_waits_for_its_push_run() -> None:
@@ -695,8 +696,33 @@ def test_the_push_run_script_reads_the_coverage_jobs_of_this_layout() -> None:
     assert push_run.coverage_shards([{"name": name, "conclusion": "success"} for name in names]) == len(names) == 5
 
 
+def test_the_ratchet_stays_in_the_sonar_job_and_follows_a_scan_of_this_commit() -> None:
+    """scripts/ci/ship_scan.py refuses a release without this step's success in ``sonar``. After an outage of SonarCloud
+    during the scan the ratchet would read the analysis of an older commit, so it runs only when that scan passed."""
+    ship_scan = (CI_PATH.parents[2] / "scripts/ci/ship_scan.py").read_text(encoding="utf-8")
+    name = re.search(r'name = "(Sonar ratchet [^"]+)"', ship_scan)
+    assert name
+    assert "sonar_ratchet.py" not in JOBS["changes"]
+    condition = _named_steps("sonar")[name[1]].split("env:", 1)[0]
+    assert (
+        "(needs.changes.outputs.code != 'false' && steps.health.outputs.up == 'true' ||\n"
+        "          needs.changes.outputs.scanned == 'true') &&\n"
+    ) in condition
+    assert "scanned: ${{ steps.scan.outcome == 'success' }}" in JOBS["changes"]
+    assert "id: scan\n" in _named_steps("changes")["SonarCloud scan"]
+    checkout = next(step for step in _split_steps(JOBS["sonar"]) if "actions/checkout@" in step)
+    assert "if: needs.changes.outputs.code != 'false' || needs.changes.outputs.scanned == 'true'\n" in checkout
+
+
+@pytest.mark.parametrize("job", ["lowest-shard", "no-sqlalchemy-shard", "live"])
+def test_no_test_job_starts_after_a_failed_changes_job(job: str) -> None:
+    """Run 52652104919: `!cancelled()` started these eleven jobs after a red push run had failed every check."""
+    condition = next(line for line in JOBS[job].splitlines() if line.startswith("    if: "))
+    assert condition.endswith("&& needs.changes.outputs.code == 'true' && needs.changes.result == 'success' }}")
+
+
 def test_a_run_without_the_result_of_a_push_run_is_analysed_in_the_sonar_job() -> None:
-    """``code`` is false only for documentation or with a push run, and a push run is set after the analysis."""
+    """``code`` is false only for documentation or with a push run, and a push run is set after the scan."""
     for step in (step for step in _split_steps(JOBS["sonar"]) if "uses:" in step or "coverage combine" in step):
         assert "needs.changes.outputs.code != 'false'" in step, step
     for name in ANALYSIS:

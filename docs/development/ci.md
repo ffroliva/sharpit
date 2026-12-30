@@ -15,7 +15,7 @@ sharpit 0.3.0 passed the full local gate and still failed three of these jobs on
 |---|---|---|
 | `test` (Python 3.12, 3.13, 3.14; Windows 3.14) | the full suite on every leg; lint, format, pyright strict and the github.com link check on the Ubuntu 3.12 leg only (version-independent: pyright pins 3.12). uv's cache is on in every job. The suite runs in `test shard (os, python, i/n)` jobs; each required `test (os, python)` check only reports whether every shard passed (see *Shards* below) | `uv sync --locked --extra test && uv run ruff check && uv run ruff format --check && uv run pyright && uv run pytest -q -n auto` (add `--python 3.12` / `3.14` to change interpreter; `SHARPIT_SHARD=2/4` runs one shard) |
 | `coverage` | coverage for the code-scan, with the `sys.monitoring` tracer, in three `coverage shard (i/3)` jobs; `coverage` fails unless every shard passed, then `coverage combine`s their data into the `coverage.xml` sonar reads. Every overhead budget test skips itself while a tracer runs (`tests/overhead.py::paired`) and the plain `test` legs enforce it | `COVERAGE_CORE=sysmon COVERAGE_FILE="$TEMP/.coverage" uv run pytest -q -n auto --cov=sharpit --cov-report=xml`. Subprocess runs (pytester) are measured through `[tool.coverage.run] patch = ["subprocess"]`. `COVERAGE_FILE` must stay outside the repo: `no_side_effects` treats files in the cwd as writes |
-| `sonar` (needs `coverage`; for a release pull request the analysis runs in `changes`) | the code-scan quality gate (new-code coverage ≥ 85%, no new issues) and the ratchet: open issues on `main` never above `sonar-baseline.txt`; a pull request fails while `main` is below it | not reproducible offline; read the PR's quality gate and issues on the code-scan dashboard. When a merge fixed issues, `main` stays green and the next pull request fails until it lowers `sonar-baseline.txt` to the number `scripts/ci/sonar_ratchet.py` prints |
+| `sonar` (needs `coverage`; the scan of a release pull request runs in `changes`) | the code-scan quality gate (new-code coverage ≥ 85%, no new issues) and the ratchet: open issues on `main` never above `sonar-baseline.txt`; a pull request fails while `main` is below it | not reproducible offline; read the PR's quality gate and issues on the code-scan dashboard. When a merge fixed issues, `main` stays green and the next pull request fails until it lowers `sonar-baseline.txt` to the number `scripts/ci/sonar_ratchet.py` prints |
 | `lowest` | the lowest direct dependency versions sharpit claims to support (Python 3.12), in two `lowest shard (i/2)` jobs | `uv sync --extra test --no-dev --resolution lowest-direct --python 3.12 && uv run --no-sync pytest -q -n auto` (`--no-sync`: a plain `uv run` re-locks and undoes the resolution). Restore `uv.lock` afterwards if the sync rewrote it |
 | `no-sqlalchemy` | sharpit installs, imports and serves every panel without SQLAlchemy | `uv sync --locked --extra test --no-install-package sqlalchemy --no-install-package aiosqlite --no-install-package alembic --no-install-package greenlet && uv run --no-sync pytest -q -n auto -m "not needs_sqlalchemy"`. A test that needs SQLAlchemy uses `pytest.importorskip` and the `needs_sqlalchemy` marker |
 | `sharpit-gate` | dogfood: the example's fixed route passes `pytest --sharpit`, its planted N+1 fails it; reports uploaded as an artifact | `uv run --no-sync pytest examples/fastapi_sqla/tests_gate -k fixed --sharpit --sharpit-junit=sharpit-junit.xml` (must pass) and `-k n_plus_one --sharpit` (must fail) |
@@ -82,12 +82,13 @@ full matrix runs on every merge before anything ships.
   The pull request runs everything itself when its merge with the base differs from the head commit, when the push ran no
   suite (documentation only), when no push run is found or the data of a coverage shard is missing, and always for a fork
   or any other branch.
-- The Sonar analysis of such a release pull request, ratchet included, runs in its `changes` job during that wait. It
+- The Sonar scan of such a release pull request, quality gate included, runs in its `changes` job during that wait. It
   starts when every coverage shard in the latest attempt of the push run has passed and its data is there
-  (`push_run.py --coverage`); artifacts alone do not count, because a rerun keeps those of the attempt before it. The
-  analysis is in `changes` because every required check needs that job: none can turn green before the push run is over.
-  In return, a failed quality gate or ratchet fails `changes` and turns every required check red, not `sonar` alone; the
-  log of `changes` names the cause. Every other run is analysed in the `sonar` job, whose steps are the same
+  (`push_run.py --coverage`); artifacts alone do not count, because a rerun keeps those of the attempt before it. The scan
+  is in `changes` because every required check needs that job: none can turn green before the push run is over. In return,
+  a failed quality gate fails `changes` and turns every required check red, not `sonar` alone; the log of `changes` names
+  the cause. The ratchet stays in the `sonar` job, where `scripts/ci/ship_scan.py` looks for it, and runs only after a
+  scan of the same commit. Every other run is scanned in the `sonar` job, whose steps are the same
   (`tests/test_ci_layout.py` fails when the two drift).
 - GitHub Actions cannot read `matrix` in a job-level `if`, so the push-only rows are a second job, `test-shard-locked`,
   with `test-shard`'s steps line for line; `tests/test_ci_layout.py` fails when the two drift.
