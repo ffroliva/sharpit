@@ -3,18 +3,24 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
+import time
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from types import FunctionType
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.background import BackgroundTasks
 
 from conftest import SideEffectGuard
 from fastapi import FastAPI
 from sharpit import install
 from sharpit.engine.collectors.insights import profile
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
+from sharpit.engine.collectors.insights.resource_profile import sampler
 from sharpit.engine.collectors.insights.service import InsightsService, owner_digest
 from sharpit.engine.collectors.insights.sqlcapture import SqlCapture
 from sharpit.engine.guard import PANEL_ACCESS_DENIED
@@ -48,6 +54,12 @@ def _finding() -> Finding:
         "GET /x", "GET /x", True, "repeated a SELECT 3 times", 4, 3, ["Check the call site."], ["r-1"],
         ["call site"], [["a.py:1"]], [],
     )  # fmt: skip
+
+
+@pytest.fixture(autouse=True)
+def _no_session_is_left() -> Iterator[None]:
+    yield
+    sampler.SHARED.stop()
 
 
 def _client(*, seeded: bool = False, **options: Any) -> tuple[TestClient, Any]:
@@ -155,14 +167,15 @@ def test_insight_unknown_id_answers_bootui_not_found() -> None:
     )
 
 
-def test_resource_profile_get_is_the_unavailable_floor() -> None:
+def test_resource_profile_get_starts_no_session() -> None:
     client, _ = _client()
     response = client.get(PROFILE)
     assert response.status_code == 200
     body = response.json()
-    assert body["state"] == "UNAVAILABLE"
+    assert body["state"] == "IDLE"
     assert body["maxDurationSeconds"] == 30
-    assert body["reason"] == profile.NO_SAMPLER
+    assert body["reason"] is None
+    assert _samplers() == []
 
 
 def test_resource_profile_without_the_resources_source_names_the_setting() -> None:
@@ -170,23 +183,108 @@ def test_resource_profile_without_the_resources_source_names_the_setting() -> No
     assert client.get(PROFILE).json()["reason"] == profile.RESOURCES_OFF
 
 
+def _samplers() -> list[threading.Thread]:
+    return [t for t in threading.enumerate() if t.name == sampler.THREAD_NAME]
+
+
 def _started_since(before: set[int | None]) -> list[str]:
     """Threads started since ``before``, except AnyIO's worker pool, which grows on demand to run sync routes."""
     return [t.name for t in threading.enumerate() if t.ident not in before and t.name != "AnyIO worker thread"]
 
 
-@pytest.mark.parametrize("suffix", ["", "/stop"])
-def test_resource_profile_post_answers_the_floor_and_starts_nothing(suffix: str) -> None:
-    client, _ = _client(runtime_journal_sources="http,sql,resources", resources_jfr_max_duration="45s")
+def test_a_stop_without_a_session_and_a_start_without_its_source_start_nothing() -> None:
+    client, _ = _client()
+    other, _ = _client(runtime_journal_sources="http,sql")
     client.get(PROFILE)  # warm-up: the first sync route starts the AnyIO worker thread, which is not a sampler
     before = {t.ident for t in threading.enumerate()}
-    response = client.post(PROFILE + suffix)
-    assert response.status_code == 200
-    assert response.json()["state"] == "UNAVAILABLE"
-    assert response.json()["reason"] == profile.NO_SAMPLER
-    assert response.json()["maxDurationSeconds"] == 45
+    stopped = client.post(f"{PROFILE}/stop").json()
+    refused = other.post(PROFILE).json()
+    assert stopped["state"] == "IDLE"
+    assert refused["state"] == "UNAVAILABLE"
+    assert refused["reason"] == profile.RESOURCES_OFF
     # a thread that ends meanwhile is fine; a thread the POST started is not (a count equality flaked both ways on CI)
     assert _started_since(before) == []
+
+
+def test_the_length_of_a_session_is_the_settings_and_no_argument_of_the_request() -> None:
+    client, _ = _client(resources_jfr_max_duration="45s")
+    running = client.post(f"{PROFILE}?seconds=600&maxDurationSeconds=600", json={"maxDurationSeconds": 600}).json()
+    assert running["state"] == "RUNNING"
+    assert running["maxDurationSeconds"] == 45
+    assert running["endsAt"] - running["startedAt"] == 45_000
+    assert len(_samplers()) == 1
+
+
+def _busy(name: str) -> Callable[[], None]:
+    """A function of its own name that works until the running session has sampled it."""
+
+    def work() -> None:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            run = sampler.SHARED._run
+            kept = [] if run is None else list(run.samples.requests.values())
+            if any(label[1] == name for one in kept for label in list(one.frames)):
+                return
+
+    return FunctionType(work.__code__.replace(co_name=name, co_qualname=name), globals(), name, None, work.__closure__)
+
+
+# ported: JfrProfilerTests.aSessionJoinsEachRequestsSamplesToItsSegmentsOnPlatformAndVirtualThreads
+def test_a_session_lists_the_work_of_each_kind_of_endpoint_under_its_own_route() -> None:
+    client, _ = _client()
+    app = client.app
+    assert isinstance(app, FastAPI)
+    kinds = ("async", "sync", "background", "child")
+    work = {kind: _busy(f"work_{kind}") for kind in kinds}
+
+    @app.get("/async")
+    async def on_the_loop() -> None:
+        work["async"]()
+
+    @app.get("/sync")
+    def on_a_worker() -> None:
+        work["sync"]()
+
+    @app.get("/background")
+    async def with_a_background_task(tasks: BackgroundTasks) -> None:
+        tasks.add_task(work["background"])
+
+    @app.get("/child")
+    async def with_a_child_task() -> None:
+        async def child() -> None:
+            work["child"]()
+
+        await asyncio.create_task(child())
+
+    with client:
+        assert client.post(PROFILE).json()["state"] == "RUNNING"
+        for kind in kinds:
+            assert client.get(f"/{kind}").status_code == 200
+        done = client.post(f"{PROFILE}/stop").json()
+        assert client.get(PROFILE).json() == done
+    assert done["state"] == "COMPLETED"
+    listed = {
+        row["route"]: {frame["frame"].split(" ")[0].rpartition(".")[2] for frame in row["hotFrames"]}
+        for row in done["routes"]
+    }
+    assert {route: names & {f"work_{kind}" for kind in kinds} for route, names in listed.items()} == {
+        f"GET /{kind}": {f"work_{kind}"} for kind in kinds
+    }
+
+
+@pytest.mark.parametrize("end", ["uninstall", "shutdown"])
+def test_a_session_ends_with_its_application(end: str) -> None:
+    app = FastAPI()
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False)
+    client = TestClient(app, base_url="http://localhost", client=LOCAL)
+    with client:
+        assert client.post(PROFILE).json()["state"] == "RUNNING"
+        assert len(_samplers()) == 1
+        if end == "uninstall":
+            handle.uninstall_capture()
+            assert _samplers() == []
+    assert _samplers() == []
+    assert sampler.SHARED.session().state == "COMPLETED"
 
 
 @pytest.fixture

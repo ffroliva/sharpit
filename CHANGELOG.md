@@ -7,6 +7,14 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Profile resources in Runtime Insights, ported from BootUI and adapted for Python:
+  `POST /sharpit/api/runtime-insights/resource-profile` starts a session that reads the stacks of the application's
+  threads every 50 ms, `POST .../stop` ends it, and `GET` returns its state or its results. The report lists, for each
+  route, the samples of threads that were not waiting and the frames that had most of them. It covers `async` and `def`
+  endpoints, background tasks and tasks that a request starts; work whose request cannot be read counts as outside
+  requests. A session lasts `SHARPIT_RESOURCES_JFR_MAX_DURATION` (30 seconds by default, 1 to 600), one runs in the
+  process at a time, and nothing runs without one. Allocations and pinned threads are not measured in Python: those keys
+  are `null`. The profile is unavailable on a free-threaded Python build.
 - `--sharpit-runtime-gate request-input-in-sink` (ini `sharpit_runtime_gate`), ported from BootUI: a pytest session fails
   when a path or query value of a request reached a SQL text, a command, a file path, an outbound URL, an expression or a
   template unchanged. It also fails when the session cannot tell, which `--sharpit-allow-unknown` does not cover. The
