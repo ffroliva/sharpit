@@ -296,3 +296,22 @@ def test_a_passed_setup_is_not_searched(pytester: pytest.Pytester, monkeypatch: 
     assert seen == ["call", "teardown"]
     _run(pytester, "import pytest\n" + _fixture("raise OSError"))
     assert seen == ["call", "teardown", "setup", "teardown"]
+
+
+def test_refusal_baseline_and_sys_capture_checks_stay_in_process(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cost pin (TS-003): refusal, baseline and sys-capture checks run in process without spawning pytest."""
+    subprocesses = 0
+    real_subprocess = pytester.runpytest_subprocess
+
+    def counted(*args: object, **kwargs: object) -> object:
+        nonlocal subprocesses
+        subprocesses += 1
+        return real_subprocess(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(pytester, "runpytest_subprocess", counted)
+    test_a_run_without_captured_output_is_refused(pytester, "-s")
+    test_a_leak_that_moves_to_the_teardown_is_not_fixed(pytester, ())
+    test_a_child_process_is_read_or_the_run_says_it_is_not(pytester, "sys", ())
+    assert subprocesses == 0, f"secret-output checks spawned {subprocesses} subprocess pytest runs"
