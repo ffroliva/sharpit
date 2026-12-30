@@ -254,13 +254,10 @@ def scan_evaluation(inputs: Inputs) -> Evaluation:
     skip_reasons: dict[str, str] = {}
     findings: list[Finding] = []
     errors: list[RuleDefinition] = []
-    settled: list[SecurityRule] = []
-    for rule in RULES:
+    scoped = [(rule, _rule_scope(rule, inputs)) for rule in RULES]
+    settled = [rule for rule, scope in scoped if scope == "settled"]
+    for rule in (rule for rule, scope in scoped if scope == "run"):
         definition = rule.definition
-        scope = _rule_scope(rule, inputs)
-        if scope != "run":
-            settled += [rule] if scope == "settled" else []
-            continue
         try:
             found = rule.check(inputs)
         except Exception:  # noqa: BLE001 - one rule's failure is an analysis error; never a failed scan
