@@ -26,8 +26,8 @@ ROUTES_HIDDEN = (
 FRAMES_HIDDEN = "The frames are withheld under METADATA_ONLY exposure."
 NOT_SELECTED = f"Requests that request sampling did not select are counted under {NOT_RETAINED}."
 LIMITATIONS = (
-    "Work is counted in samples of threads that were not waiting, taken about every 50 ms (sys._current_frames), not "
-    "as a measured time.",
+    "Work is counted in samples of threads that were not waiting, taken about every 50 ms, less often with hundreds of "
+    "threads (sys._current_frames), not as a measured time.",
     "A thread inside a C call counts as not waiting, whether it blocks (time.sleep, a database driver) or works in a C "
     "extension that released the GIL: Python shows the line that made the call either way.",
     "Allocated memory and virtual-thread pinning are not measured in Python.",

@@ -630,6 +630,18 @@ def test_the_session_ends_by_itself_at_its_limit() -> None:
     _until(lambda: _threads() == [], "the thread ends")
 
 
+@pytest.mark.parametrize(("used", "read"), [(0.0, True), (0.29, True), (0.31, False)])
+def test_the_sampler_waits_while_it_has_used_more_than_its_share(used: float, read: bool) -> None:
+    now = iter([100.0])
+    timed = StackSampler(period=0.001, clock=lambda: next(now, 110.0), used=lambda: used)  # ten seconds later
+    samples, readings = _samples(), threading.Event()
+    samples.tick = readings.set  # type: ignore[method-assign]
+    timed.start(600, samples, _nothing)
+    seen = readings.wait(WAIT if read else 0.2)
+    timed.stop()
+    assert seen is read
+
+
 def test_the_session_ends_when_a_reading_raises(own: StackSampler) -> None:
     samples = _samples()
 
