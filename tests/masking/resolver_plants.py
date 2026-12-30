@@ -17,10 +17,7 @@ from opentelemetry.trace import SpanContext, SpanKind, TraceFlags, TraceState
 from opentelemetry.trace.status import Status, StatusCode
 from sqlalchemy.exc import IntegrityError
 
-from fastapi import FastAPI
-from sharpit import install
-from sharpit.engine.capture.traces import SpanDialectSource, span_buffer
-from sharpit.engine.context import application_family
+from sharpit.engine.capture.traces import SpanDialectSource
 from sharpit.engine.sources import sqlite
 from sharpit.engine.sources.dispatch import SqlEvent
 from sharpit.engine.sources.sqlite import SQLiteDialectSource
@@ -266,6 +263,10 @@ def _unmapped_name():
 
 
 def _two_seen_families():
+    from fastapi import FastAPI
+    from sharpit import install
+    from sharpit.engine.context import application_family
+
     handle = install(FastAPI(), enabled="ON", show_banner=False, engines=[_engine()])
     try:
         with sqlite.sqlite3.connect(":memory:") as connection:
@@ -319,6 +320,10 @@ def evaluate(row_name: str) -> Dialect:
 
 
 def unseen_database_limit() -> Dialect:
+    from fastapi import FastAPI
+    from sharpit import install
+    from sharpit.engine.capture.traces import span_buffer
+
     handle = install(FastAPI(), enabled="ON", show_banner=False, engines=[_engine()])
     try:
         event = _readable_span({"db.statement": "SELECT 1"})
