@@ -296,7 +296,7 @@ _mutant_workers: dict[Path, subprocess.Popen[str]] = {}
 def _mutant_worker_of(tree: Path) -> subprocess.Popen[str]:
     if tree not in _mutant_workers:
         _mutant_workers[tree] = subprocess.Popen(
-            [sys.executable, "-m", "tests.masking.mutant_worker", "--serve", str(tree)],
+            [sys.executable, "-m", "tests.masking.mutant_worker"],
             cwd=ROOT,
             env=_worker_env(tree.parent),
             stdin=subprocess.PIPE,
@@ -335,24 +335,17 @@ def _planted(tree: Path, mutant: Mutant) -> Iterator[Path]:
 
 
 def _worker_env(src: Path) -> dict[str, str]:
-    return {
-        **os.environ,
-        "PYTHONPATH": os.pathsep.join((str(src), str(ROOT), str(ROOT / "tests"), os.environ.get("PYTHONPATH", ""))),
-        "PYTHONIOENCODING": "utf-8",
-        "SHARPIT_MUTANT_SRC": str(src),
-        "PYTHONDONTWRITEBYTECODE": "1",
-    }
+    return {**os.environ, "PYTHONPATH": str(src), "SHARPIT_MUTANT_SRC": str(src), "PYTHONDONTWRITEBYTECODE": "1"}
 
 
-def _run_worker(tree: Path, surface: str, seeds: tuple[int, ...] = SEEDS, gate: str | None = None) -> dict[str, int]:
+def _run_worker(tree: Path, surface: str, gate: str, seeds: tuple[int, ...] = SEEDS) -> int:
     worker = _mutant_worker_of(tree)
     assert worker.stdin is not None
     assert worker.stdout is not None
-    spec = json.dumps({"surface": surface, "rows": ROWS, "seeds": seeds, "gate": gate})
     limit = threading.Timer(100, worker.kill)
     limit.start()
     try:
-        worker.stdin.write(f"{spec}\n")
+        worker.stdin.write(json.dumps({"surface": surface, "rows": ROWS, "seeds": seeds, "gate": gate}) + "\n")
         worker.stdin.flush()
         reply = worker.stdout.readline()
     finally:
@@ -371,9 +364,7 @@ def _base(surface: str, seeds: tuple[int, ...] = SEEDS) -> dict[str, int]:
 def _kill(mutant: Mutant, tree: Path, seeds: tuple[int, ...] = SEEDS) -> tuple[int, int]:
     """The failing-row count of the mutant's gate: unmutated, then mutated."""
     with _planted(tree, mutant):
-        return _base(mutant.surface, seeds)[mutant.gate], _run_worker(tree, mutant.surface, seeds, mutant.gate)[
-            mutant.gate
-        ]
+        return _base(mutant.surface, seeds)[mutant.gate], _run_worker(tree, mutant.surface, mutant.gate, seeds)
 
 
 def test_each_mutant_runs_on_an_otherwise_pristine_tree(tmp_path: Path) -> None:
@@ -458,6 +449,21 @@ def test_the_unmutated_counts_are_computed_once_per_surface(mutant_tree: Path, m
     for name in ("true", "false", "hash"):
         _kill(MUTANTS[name], mutant_tree)
     assert calls == 2, "one unmutated baseline is required for each surface"
+
+
+def test_a_run_keeps_nothing_of_the_mutant_before_it(mutant_tree: Path) -> None:
+    """The worker starts on the first mutant's build: that build's gates and masker must not serve the next run."""
+    _stop_mutant_worker(mutant_tree)
+    blank = Mutant(
+        "        tracked = Tracked(text, track=False)\n        self._run_passes(tracked, strict=False)\n",
+        '        return "blank"\n',
+        "mysql_query_text-mysql",
+        "shape",
+        "engine/masking.py",
+    )
+    base, mutated = _kill(blank, mutant_tree, (7,))
+    assert mutated > base
+    assert _run_worker(mutant_tree, blank.surface, blank.gate, (7,)) == base
 
 
 def test_mutants_reuse_worker_processes_across_runs(mutant_tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -972,11 +978,24 @@ NAMED_TESTS = {
 CRASH = re.compile(r"\b(?:UnboundLocal|Name|Attribute|Type|Syntax|Index|Key)Error\b")  # a crash is not a red
 
 
-def _assert_named_mutant_fails(name: str, tree: Path) -> None:
+def _assert_mutant_fails(name: str, node: str, tree: Path) -> None:
     with _planted(tree, NAMED_MUTANTS[name]):
-        code, output = run_node(tree, NAMED_TESTS[name])
-    assert code == 1, f"{name} survives its named test: {output[-1500:]}"
+        code, output = run_node(tree, node)
+    assert code == 1, f"{name} survives {node}: {output[-1500:]}"
+    assert f"FAILED {node}" in output, f"{node} did not run: {output[-1500:]}"
     assert not CRASH.search(output), f"{name} crashed its test, which proves nothing: {output[-1500:]}"
+
+
+def _assert_named_mutant_fails(name: str, tree: Path) -> None:
+    _assert_mutant_fails(name, NAMED_TESTS[name], tree)
+
+
+def test_a_named_test_that_cannot_start_kills_no_mutant(mutant_tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The worker loads no conftest: a node whose fixture is there ends with exit code 1 too."""
+    node = "tests/engine/test_console_contract.py::test_unknown_path_under_disabled_panel_is_forbidden"
+    monkeypatch.setitem(NAMED_TESTS, "array_space", node)
+    with pytest.raises(AssertionError, match="did not run"):
+        _assert_named_mutant_fails("array_space", mutant_tree)
 
 
 @pytest.mark.parametrize("name", NAMED_TESTS)
@@ -1048,10 +1067,7 @@ def test_every_lexer_branch_is_killed(name: str, mutant_tree: Path) -> None:
 @pytest.mark.parametrize("seed", (7, 8, 9))
 def test_each_mysql_family_cut_mutant_dies_at_seeds(name: str, witness: str, seed: int, mutant_tree: Path) -> None:
     node = f"tests/engine/sqltext/test_rules_mysql_family.py::test_family_cut_witness[{seed}-{witness}]"
-    with _planted(mutant_tree, NAMED_MUTANTS[name]):
-        code, output = run_node(mutant_tree, node)
-    assert code == 1, f"{name} survives seed {seed}: {output[-1500:]}"
-    assert not CRASH.search(output), f"{name} crashed seed {seed}: {output[-1500:]}"
+    _assert_mutant_fails(name, node, mutant_tree)
 
 
 def _files_run_by(*calls: Callable[[], object]) -> set[Path]:

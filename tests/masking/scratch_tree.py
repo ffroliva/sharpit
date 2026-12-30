@@ -1,8 +1,7 @@
-"""One compiled copy of the package that planted builds take turns on: a copy per build cost more than its run."""
+"""One copy of the package that planted builds take turns on: a copy per build cost more than its run."""
 
 from __future__ import annotations
 
-import compileall
 import json
 import os
 import re
@@ -17,12 +16,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 NODE_SECONDS = 120
 _workers: dict[Path, subprocess.Popen[str]] = {}  # the running ``node_worker`` of each copy
-
-
-def compiled(copy: Path) -> Path:
-    """``copy`` with its bytecode written, so that a run on it compiles only the module it plants."""
-    compileall.compile_dir(copy, quiet=2)
-    return copy
 
 
 def copied(package: Path, copy: Path) -> Path:

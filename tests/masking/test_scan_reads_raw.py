@@ -10,6 +10,7 @@ ambiguity check's read of the text with its backslashes removed (spec §3, r4). 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from unittest import mock
 
 import pytest
@@ -62,7 +63,7 @@ def _is_raw(text: str, raw: str) -> bool:
 
 
 _READS_THE_LEXER = "\0a masking pass read the lexer: its result cannot serve another surface"  # no row holds it
-_reads: dict[tuple[str, int], tuple[lexer._Pass, list[str]]] = {}  # pyright: ignore[reportPrivateUsage]
+_reads: dict[tuple[str, int], tuple[lexer._Pass, list[str], lexer.LexRules]] = {}  # pyright: ignore[reportPrivateUsage]
 _passes: dict[tuple[object, ...], tuple[str, list[tuple[int, int, int]]]] = {}
 _scans: dict[tuple[str, gates.Dialect], tuple[object, list[str]]] = {}
 _renders: dict[tuple[object, ...], tuple[str, list[str]]] = {}
@@ -75,19 +76,19 @@ def _copied(done: lexer._Pass) -> lexer._Pass:  # pyright: ignore[reportPrivateU
     return done._replace(out=out)
 
 
-def _read_once(seen: list[str]) -> Callable[[str, lexer.LexRules], object]:
+def _read_once(seen: list[str]) -> Callable[[str, lexer.LexRules], lexer._Pass]:  # pyright: ignore[reportPrivateUsage]
     """The lexer's entry, which puts each text it reads into ``seen``. The surfaces read the same texts, so the scan of
     one runs once: its result, and the reads made inside it, serve the next."""
     read = lexer._read  # pyright: ignore[reportPrivateUsage]
 
-    def spy(source: str, rules: lexer.LexRules) -> object:
+    def spy(source: str, rules: lexer.LexRules) -> lexer._Pass:  # pyright: ignore[reportPrivateUsage]
         key = (source, id(rules))
         known = _reads.get(key)
         if known is None:
             first = len(seen)
             seen.append(source)
             done = read(source, rules)
-            known = _reads[key] = _copied(done), seen[first:]
+            known = _reads[key] = _copied(done), seen[first:], rules  # held: its id is the key
         else:
             seen.extend(known[1])
         return _copied(known[0])
@@ -248,6 +249,16 @@ def test_a_result_that_serves_twice_is_the_result_itself(monkeypatch: pytest.Mon
     for _ in range(2):  # the second time nothing runs again
         assert {name: shown(name) for name in ALL_SURFACES} == expected
     sqlscan._normalized.cache_clear()  # pyright: ignore[reportPrivateUsage]
+
+
+def test_rules_made_for_one_read_do_not_get_the_result_of_others() -> None:
+    """The next rules can take the address of rules that are gone."""
+    once = _read_once([])
+    for source in ("select $a$x$a$", "select `a`", "select 1 # b"):
+        for dialect in (gates.Dialect.MYSQL_FAMILY, gates.Dialect.POSTGRESQL):
+            for rules in lexer.readings(dialect):
+                shared, own = once(source, replace(rules)), lexer._read(source, rules)  # pyright: ignore[reportPrivateUsage]
+                assert vars(shared.out) == vars(own.out), (source, dialect)
 
 
 def test_a_masking_pass_that_reads_the_lexer_fails_the_gate(monkeypatch: pytest.MonkeyPatch) -> None:
