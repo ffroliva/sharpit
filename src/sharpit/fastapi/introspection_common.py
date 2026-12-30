@@ -79,6 +79,11 @@ def as_objects(value: object) -> tuple[object, ...]:
     return ()
 
 
+def private_route_kind(route_type: type[object]) -> str:
+    """The class name of one of FastAPI's own route containers; empty for every other class."""
+    return route_type.__name__ if route_type.__module__ == "fastapi.routing" else ""
+
+
 def low_priority_routes(values: dict[str, object]) -> list[object]:
     """Read FastAPI's optional ``_low_priority_routes`` list statically; empty on older FastAPI or drift."""
     low = values.get("_low_priority_routes")
@@ -91,11 +96,8 @@ def frontend_group_items(
     """Extract static ``(methods, full_path, handler_obj, route)`` tuples from a FastAPI ``_FrontendRouteGroup``."""
     values = attrs(group)
     deps = as_objects(values.get("dependencies", ()))
-    routes = values.get("routes")
-    if not isinstance(routes, list):
-        return deps, []
     found: list[tuple[tuple[str, ...], str, object, object]] = []
-    for item in list(cast(list[object], routes)):
+    for item in as_objects(values.get("routes")):
         item_values = attrs(item)
         route_path = item_values.get("path")
         if not isinstance(route_path, str):

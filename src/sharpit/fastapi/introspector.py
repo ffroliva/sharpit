@@ -50,6 +50,7 @@ from sharpit.fastapi.introspection_common import (
     dotted,
     frontend_group_items,
     low_priority_routes,
+    private_route_kind,
     shown_methods,
 )
 from sharpit.fastapi.introspection_common import (
@@ -381,6 +382,11 @@ def _secured_route(
     )
 
 
+def _may_be_fastapi(app_type: type[object]) -> bool:
+    """A plain Starlette sub-app is not FastAPI: its routes' dependencies say nothing about its security."""
+    return issubclass(app_type, _fastapi_classes().apps) or not issubclass(app_type, Starlette)
+
+
 class FastApiIntrospector:
     def __init__(
         self,
@@ -519,19 +525,19 @@ class FastApiIntrospector:
         for route in cast(list[object], list(routes)):
             # Read the router's plain route list; never call effective-candidate methods.
             route_type: type[object] = type(route)
-            if route_type.__module__ == "fastapi.routing" and route_type.__name__ == "_IncludedRouter":
+            router_kind = private_route_kind(route_type)
+            if router_kind == "_IncludedRouter":
                 yield from self._walk_included(
                     route, prefix, host, path_apps, depth, mounts, (included_dependencies, in_fastapi), pending
                 )
                 continue
-            if route_type.__module__ == "fastapi.routing" and route_type.__name__ == "_FrontendRouteGroup":
+            if router_kind == "_FrontendRouteGroup":
                 pending.extend(self._walk_frontend(route, prefix, host, mounts, (included_dependencies, in_fastapi)))
                 continue
-            # Only a top-level mount can be sharpit's own; a host's nested mount at the same path is its own.
             route_mro = type(route).__mro__
             is_mount = Mount in route_mro
             is_host = Host in route_mro
-            if is_mount and top and _attrs(route).get("path") == self.exclude_mount:
+            if self._is_own_mount(route, is_mount, top):
                 continue
             if is_mount or is_host:
                 yield from self._walk_mounted(route, prefix, host, path_apps, depth, mounts, (is_mount, in_fastapi))
@@ -548,8 +554,12 @@ class FastApiIntrospector:
         if low_priority is None:
             yield from pending
 
+    def _is_own_mount(self, route: object, is_mount: bool, top: bool) -> bool:
+        """Only a top-level mount can be sharpit's own; a host's nested mount at the same path is its own."""
+        return is_mount and top and _attrs(route).get("path") == self.exclude_mount
+
     def _remember(
-        self, row: RouteInfo, mounts: tuple[tuple[int, str | None], ...], deps: tuple[object, ...], in_fastapi: bool
+        self, row: object, mounts: tuple[tuple[int, str | None], ...], deps: tuple[object, ...], in_fastapi: bool
     ) -> None:
         self._mounts_by_route[id(row)] = mounts
         self._included_dependencies_by_route[id(row)] = deps
@@ -638,11 +648,7 @@ class FastApiIntrospector:
         pattern = values.get("path_regex")
         regex = cast(re.Pattern[str], pattern).pattern if is_mount and isinstance(pattern, re.Pattern) else None
         nested_mounts = (*mounts, (id(route), regex))
-        # A plain Starlette sub-app is not FastAPI: its routes' dependencies say nothing about its security.
-        app_type = type(base_app)
-        child_fastapi = in_fastapi and (
-            issubclass(app_type, _fastapi_classes().apps) or not issubclass(app_type, Starlette)
-        )
+        child_fastapi = in_fastapi and _may_be_fastapi(type(base_app))
         if children and app_id not in path_apps and depth < MAX_DEPTH:
             rows = self._walk(
                 children,
