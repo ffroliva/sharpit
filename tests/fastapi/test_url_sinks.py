@@ -12,6 +12,7 @@ import inspect
 import json
 import os
 import secrets
+import socket
 import ssl
 import subprocess
 import sys
@@ -89,6 +90,9 @@ class _RecordingHandler(http.server.BaseHTTPRequestHandler):
         del format, args
 
 
+_SHUTDOWN_POLL_INTERVAL = 0.01
+
+
 @contextlib.contextmanager
 def _local_server() -> Iterator[tuple[str, list[bytes], list[str]]]:
     bodies: list[bytes] = []
@@ -99,7 +103,9 @@ def _local_server() -> Iterator[tuple[str, list[bytes], list[str]]]:
         received_paths = paths
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": _SHUTDOWN_POLL_INTERVAL}, daemon=True
+    )
     thread.start()
     try:
         host, port = server.server_address
@@ -108,6 +114,27 @@ def _local_server() -> Iterator[tuple[str, list[bytes], list[str]]]:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+@pytest.fixture(scope="module")
+def _shared_local_server() -> Iterator[tuple[str, list[bytes], list[str]]]:
+    with _local_server() as server:
+        yield server
+
+
+@pytest.fixture
+def local_server(_shared_local_server: tuple[str, list[bytes], list[str]]) -> tuple[str, list[bytes], list[str]]:
+    base, bodies, paths = _shared_local_server
+    bodies.clear()
+    paths.clear()
+    return base, bodies, paths
+
+
+def _closed_port_base() -> str:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        host, port = sock.getsockname()
+    return f"http://{host}:{port}"
 
 
 @pytest.fixture
@@ -148,34 +175,35 @@ def _sensor(client: TestClient, handle: Any = None) -> dict[str, Any]:
     return client.get(f"{API}/side-effects/sensor?sensor=security-sinks").json()
 
 
-def test_b5_one_urlopen_produces_one_row_and_unsent_request_is_checked(tmp_path: Path, live_audit: list[Any]) -> None:
+def test_b5_one_urlopen_produces_one_row_and_unsent_request_is_checked(
+    tmp_path: Path, live_audit: list[Any], local_server: tuple[str, list[bytes], list[str]]
+) -> None:
     del live_audit
     app, handle = _setup(tmp_path)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    base, _bodies, paths = local_server
 
-    with _local_server() as (base, _bodies, paths):
+    @app.get("/fetch")
+    def fetch(q: str) -> str:
+        with opener.open(f"{base}/items/{q}/42?token=secret99&search={q}#frag", timeout=5) as resp:
+            resp.read()
+        return "ok"
 
-        @app.get("/fetch")
-        def fetch(q: str) -> str:
-            with opener.open(f"{base}/items/{q}/42?token=secret99&search={q}#frag", timeout=5) as resp:
-                resp.read()
-            return "ok"
+    @app.get("/unsent")
+    def unsent(q: str) -> str:
+        # Userinfo causes Python 3.13 http.client.connect to reject before sending; urllib.Request still fires
+        with contextlib.suppress(Exception):
+            opener.open(f"http://user:pw@127.0.0.1:9/intent/{q}?k=v", timeout=1)
+        return "ok"
 
-        @app.get("/unsent")
-        def unsent(q: str) -> str:
-            # Userinfo causes Python 3.13 http.client.connect to reject before sending; urllib.Request still fires
-            with contextlib.suppress(Exception):
-                opener.open(f"http://user:pw@127.0.0.1:9/intent/{q}?k=v", timeout=1)
-            return "ok"
-
-        try:
-            with _client(app) as client:
-                assert client.get("/fetch?q=alice-smith").status_code == 200
-                rows_after_fetch = _sensor(client, handle)["rows"]
-                assert client.get("/unsent?q=bob-jones").status_code == 200
-                rows_after_unsent = _sensor(client, handle)["rows"]
-        finally:
-            handle.uninstall_capture()
+    try:
+        with _client(app) as client:
+            assert client.get("/fetch?q=alice-smith").status_code == 200
+            rows_after_fetch = _sensor(client, handle)["rows"]
+            assert client.get("/unsent?q=bob-jones").status_code == 200
+            rows_after_unsent = _sensor(client, handle)["rows"]
+    finally:
+        handle.uninstall_capture()
 
     assert len(paths) == 1
     assert len(rows_after_fetch) == 1
@@ -195,61 +223,60 @@ def test_b5_one_urlopen_produces_one_row_and_unsent_request_is_checked(tmp_path:
 
 
 def test_http_client_urllib3_and_requests_strip_userinfo_headers_and_mask_matrix_at_every_exposure(
-    tmp_path: Path, live_audit: list[Any]
+    tmp_path: Path, live_audit: list[Any], local_server: tuple[str, list[bytes], list[str]]
 ) -> None:
     del live_audit
     urllib3 = pytest.importorskip("urllib3")
     requests = pytest.importorskip("requests")
     app, handle = _setup(tmp_path, expose_values="FULL", mask_secrets=False)
     host_port_secret = "pa%3Assword9"
+    base, _bodies, _paths = local_server
+    host_port = base.removeprefix("http://")
+    host, port_s = host_port.split(":")
+    port = int(port_s)
 
-    with _local_server() as (base, _bodies, _paths):
-        host_port = base.removeprefix("http://")
-        host, port_s = host_port.split(":")
-        port = int(port_s)
-
-        @app.get("/hc")
-        def via_http_client(q: str) -> str:
-            conn = http.client.HTTPConnection(host, port, timeout=5)
-            try:
-                conn.request("POST", f"/hc/{q};jsessionid=XYZ?x={q}", body=b"payload=body")
-                conn.getresponse().read()
-            finally:
-                conn.close()
-            return "ok"
-
-        @app.get("/u3")
-        def via_urllib3(q: str) -> str:
-            pool = urllib3.PoolManager()
-            try:
-                resp = pool.request("GET", f"http://user:{host_port_secret}@{host_port}/u3/{q}?k={q}#frag", timeout=5)
-                _ = resp.data
-            finally:
-                pool.clear()
-            return "ok"
-
-        @app.get("/req")
-        def via_requests(q: str) -> str:
-            session = requests.Session()
-            session.trust_env = False
-            try:
-                session.get(
-                    f"http://user:{host_port_secret}@{host_port}/req/{q};sid=XYZ?k={q}#frag",
-                    headers={"Authorization": "Basic dXNlcjpwYTpzcw=="},
-                    timeout=5,
-                )
-            finally:
-                session.close()
-            return "ok"
-
+    @app.get("/hc")
+    def via_http_client(q: str) -> str:
+        conn = http.client.HTTPConnection(host, port, timeout=5)
         try:
-            with _client(app) as client:
-                assert client.get("/hc?q=alice-hc").status_code == 200
-                assert client.get("/u3?q=alice-u3").status_code == 200
-                assert client.get("/req?q=alice-rq").status_code == 200
-                rows = _sensor(client, handle)["rows"]
+            conn.request("POST", f"/hc/{q};jsessionid=XYZ?x={q}", body=b"payload=body")
+            conn.getresponse().read()
         finally:
-            handle.uninstall_capture()
+            conn.close()
+        return "ok"
+
+    @app.get("/u3")
+    def via_urllib3(q: str) -> str:
+        pool = urllib3.PoolManager()
+        try:
+            resp = pool.request("GET", f"http://user:{host_port_secret}@{host_port}/u3/{q}?k={q}#frag", timeout=5)
+            _ = resp.data
+        finally:
+            pool.clear()
+        return "ok"
+
+    @app.get("/req")
+    def via_requests(q: str) -> str:
+        session = requests.Session()
+        session.trust_env = False
+        try:
+            session.get(
+                f"http://user:{host_port_secret}@{host_port}/req/{q};sid=XYZ?k={q}#frag",
+                headers={"Authorization": "Basic dXNlcjpwYTpzcw=="},
+                timeout=5,
+            )
+        finally:
+            session.close()
+        return "ok"
+
+    try:
+        with _client(app) as client:
+            assert client.get("/hc?q=alice-hc").status_code == 200
+            assert client.get("/u3?q=alice-u3").status_code == 200
+            assert client.get("/req?q=alice-rq").status_code == 200
+            rows = _sensor(client, handle)["rows"]
+    finally:
+        handle.uninstall_capture()
 
     by_route = {r["attribution"]: r for r in rows}
     assert set(by_route) == {"GET /hc", "GET /u3", "GET /req"}
@@ -261,92 +288,94 @@ def test_http_client_urllib3_and_requests_strip_userinfo_headers_and_mask_matrix
         assert forbidden not in dumped
 
 
-def test_b1_generator_and_file_like_bodies_reach_server_unchanged(tmp_path: Path, live_audit: list[Any]) -> None:
+def test_b1_generator_and_file_like_bodies_reach_server_unchanged(
+    tmp_path: Path, live_audit: list[Any], local_server: tuple[str, list[bytes], list[str]]
+) -> None:
     del live_audit
     requests = pytest.importorskip("requests")
     app, handle = _setup(tmp_path)
+    base, bodies, _paths = local_server
+    host, port_s = base.removeprefix("http://").split(":")
+    port = int(port_s)
 
-    with _local_server() as (base, bodies, _paths):
-        host, port_s = base.removeprefix("http://").split(":")
-        port = int(port_s)
+    @app.get("/gen")
+    def send_gen(q: str) -> str:
+        def chunks() -> Iterator[bytes]:
+            yield b"first-"
+            yield b"second"
 
-        @app.get("/gen")
-        def send_gen(q: str) -> str:
-            def chunks() -> Iterator[bytes]:
-                yield b"first-"
-                yield b"second"
-
-            session = requests.Session()
-            session.trust_env = False
-            try:
-                session.post(f"{base}/upload/{q}", data=chunks(), timeout=5)
-            finally:
-                session.close()
-            return "ok"
-
-        @app.get("/filelike")
-        def send_filelike(q: str) -> str:
-            class FileBody:
-                def __init__(self, data: bytes) -> None:
-                    self._pos = 0
-                    self._data = data
-
-                def read(self, size: int = -1) -> bytes:
-                    if self._pos >= len(self._data):
-                        return b""
-                    end = len(self._data) if size < 0 else self._pos + size
-                    chunk = self._data[self._pos : end]
-                    self._pos = end
-                    return chunk
-
-            conn = http.client.HTTPConnection(host, port, timeout=5)
-            try:
-                conn.request(
-                    "POST",
-                    f"/upload/{q}",
-                    body=FileBody(b"file-body-content"),
-                    headers={"Content-Length": str(len(b"file-body-content"))},
-                )
-                conn.getresponse().read()
-            finally:
-                conn.close()
-            return "ok"
-
+        session = requests.Session()
+        session.trust_env = False
         try:
-            with _client(app) as client:
-                assert client.get("/gen?q=alice-gen").status_code == 200
-                assert client.get("/filelike?q=alice-file").status_code == 200
-                rows = _sensor(client, handle)["rows"]
+            session.post(f"{base}/upload/{q}", data=chunks(), timeout=5)
         finally:
-            handle.uninstall_capture()
+            session.close()
+        return "ok"
+
+    @app.get("/filelike")
+    def send_filelike(q: str) -> str:
+        class FileBody:
+            def __init__(self, data: bytes) -> None:
+                self._pos = 0
+                self._data = data
+
+            def read(self, size: int = -1) -> bytes:
+                if self._pos >= len(self._data):
+                    return b""
+                end = len(self._data) if size < 0 else self._pos + size
+                chunk = self._data[self._pos : end]
+                self._pos = end
+                return chunk
+
+        conn = http.client.HTTPConnection(host, port, timeout=5)
+        try:
+            conn.request(
+                "POST",
+                f"/upload/{q}",
+                body=FileBody(b"file-body-content"),
+                headers={"Content-Length": str(len(b"file-body-content"))},
+            )
+            conn.getresponse().read()
+        finally:
+            conn.close()
+        return "ok"
+
+    try:
+        with _client(app) as client:
+            assert client.get("/gen?q=alice-gen").status_code == 200
+            assert client.get("/filelike?q=alice-file").status_code == 200
+            rows = _sensor(client, handle)["rows"]
+    finally:
+        handle.uninstall_capture()
 
     assert bodies == [b"first-second", b"file-body-content"]
     assert len(rows) == 2
 
 
-def test_numeric_url_value_waits_for_confirmation_across_two_requests(tmp_path: Path, live_audit: list[Any]) -> None:
+def test_numeric_url_value_waits_for_confirmation_across_two_requests(
+    tmp_path: Path, live_audit: list[Any], local_server: tuple[str, list[bytes], list[str]]
+) -> None:
     del live_audit
     app, handle = _setup(tmp_path)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    base, _bodies, _paths = local_server
 
-    with _local_server() as (base, _bodies, _paths):
+    @app.get("/item")
+    def item(id: str) -> str:  # noqa: A002
+        with opener.open(f"{base}/orders?id={id}", timeout=5) as resp:
+            resp.read()
+        return "ok"
 
-        @app.get("/item")
-        def item(id: str) -> str:  # noqa: A002
-            with opener.open(f"{base}/orders?id={id}", timeout=5) as resp:
-                resp.read()
-            return "ok"
-
-        try:
-            with _client(app) as client:
-                assert client.get("/item?id=4242").status_code == 200
-                assert _sensor(client, handle)["rows"] == []
-                assert client.get("/item?id=4242").status_code == 200
-                assert _sensor(client, handle)["rows"] == []
-                assert client.get("/item?id=4343").status_code == 200
-                report = _sensor(client, handle)
-        finally:
-            handle.uninstall_capture()
+    try:
+        with _client(app) as client:
+            assert client.get("/item?id=4242").status_code == 200
+            assert _sensor(client, handle)["rows"] == []
+            assert client.get("/item?id=4242").status_code == 200
+            assert _sensor(client, handle)["rows"] == []
+            assert client.get("/item?id=4343").status_code == 200
+            report = _sensor(client, handle)
+    finally:
+        handle.uninstall_capture()
 
     rows = report["rows"]
     assert len(rows) == 1
@@ -393,65 +422,66 @@ def test_the_documents_say_which_urls_a_rewritten_value_is_missed_in(path: str, 
 
 @pytest.mark.parametrize("name", ["requests", "urllib3"])
 def test_requests_and_urllib3_resolve_a_path_before_it_is_compared(
-    tmp_path: Path, live_audit: list[Any], name: str
+    tmp_path: Path, live_audit: list[Any], name: str, local_server: tuple[str, list[bytes], list[str]]
 ) -> None:
     del live_audit
     library = pytest.importorskip(name)
     app, handle = _setup(tmp_path)
     get = library.PoolManager().urlopen if name == "urllib3" else library.request
-    with _local_server() as (base, _bodies, paths):
+    base, _bodies, paths = local_server
 
-        @app.get("/fetch")
-        def fetch(q: str) -> str:
-            get("GET", f"{base}/p/{q}")
-            return "ok"
+    @app.get("/fetch")
+    def fetch(q: str) -> str:
+        get("GET", f"{base}/p/{q}")
+        return "ok"
 
-        try:
-            with _client(app) as client:
-                client.get("/fetch", params={"q": "../admin"})
-                client.get("/fetch", params={"q": "alice-smith"})
-                rows = _sensor(client, handle)["rows"]
-        finally:
-            handle.uninstall_capture()
+    try:
+        with _client(app) as client:
+            client.get("/fetch", params={"q": "../admin"})
+            client.get("/fetch", params={"q": "alice-smith"})
+            rows = _sensor(client, handle)["rows"]
+    finally:
+        handle.uninstall_capture()
     assert paths == ["/admin", "/p/alice-smith"]
     assert [row["target"] for row in rows] == [f"{base}/p/{{q}}"]
 
 
-def test_url_sink_reads_have_no_side_effects(live_audit: list[Any], no_side_effects: SideEffectGuard) -> None:
+def test_url_sink_reads_have_no_side_effects(
+    live_audit: list[Any], no_side_effects: SideEffectGuard, local_server: tuple[str, list[bytes], list[str]]
+) -> None:
     import jinja2.environment  # noqa: F401 - the sensor watches it, so shutdown releases a monitoring tool id
 
     del live_audit
     app, handle = _setup(no_side_effects.state_dir.parent, state_dir=str(no_side_effects.state_dir))
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    base, _bodies, _paths = local_server
 
-    with _local_server() as (base, _bodies, _paths):
+    @app.get("/fetch")
+    def fetch(q: str) -> str:
+        with opener.open(f"{base}/items/{q}?k=v", timeout=5) as resp:
+            resp.read()
+        return "ok"
 
-        @app.get("/fetch")
-        def fetch(q: str) -> str:
-            with opener.open(f"{base}/items/{q}?k=v", timeout=5) as resp:
-                resp.read()
-            return "ok"
-
-        no_side_effects.unblock_network()
-        try:
-            with _client(app) as client:
-                assert client.get("/fetch?q=alice-smith").status_code == 200
-                no_side_effects.rebaseline()
-                no_side_effects.block_network()
-                sensor = _sensor(client, handle)
-                overview = client.get(f"{API}/side-effects").json()
-                mcp = client.post(
-                    f"{API}/mcp",
-                    json={
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "method": "tools/call",
-                        "params": {"name": "get_side_effects", "arguments": {}},
-                    },
-                ).json()
-                no_side_effects.finish()
-        finally:
-            handle.uninstall_capture()
+    no_side_effects.unblock_network()
+    try:
+        with _client(app) as client:
+            assert client.get("/fetch?q=alice-smith").status_code == 200
+            no_side_effects.rebaseline()
+            no_side_effects.block_network()
+            sensor = _sensor(client, handle)
+            overview = client.get(f"{API}/side-effects").json()
+            mcp = client.post(
+                f"{API}/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "get_side_effects", "arguments": {}},
+                },
+            ).json()
+            no_side_effects.finish()
+    finally:
+        handle.uninstall_capture()
 
     assert len(sensor["rows"]) == 1
     assert overview["available"] is True
@@ -475,7 +505,7 @@ def test_real_addaudithook_in_child_process_records_one_row_per_urlopen(tmp_path
             def log_message(self, *args): pass
 
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         base = f"http://127.0.0.1:{server.server_address[1]}"
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -520,28 +550,29 @@ def test_real_addaudithook_in_child_process_records_one_row_per_urlopen(tmp_path
     assert out["target"] == f"{out['base']}/p/{{q}}?t"
 
 
-def test_b6_internal_osv_and_epss_sends_are_never_checked(tmp_path: Path, live_audit: list[Any]) -> None:
+def test_b6_internal_osv_and_epss_sends_are_never_checked(
+    tmp_path: Path, live_audit: list[Any], local_server: tuple[str, list[bytes], list[str]]
+) -> None:
     del live_audit
     from sharpit.engine.collectors.vulns.epss import EpssClient
     from sharpit.engine.collectors.vulns.osv import OsvClient
 
     app, handle = _setup(tmp_path)
     plain_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    base, _bodies, paths = local_server
 
-    with _local_server() as (base, _bodies, paths):
+    @app.get("/internal-calls")
+    def run_internal_calls(q: str) -> str:
+        OsvClient(base_uri=f"{base}/osv/", timeout=5.0, opener=plain_opener).vuln(q)
+        EpssClient(base_uri=f"{base}/epss/", timeout=5.0, opener=plain_opener).scores([q])
+        return "ok"
 
-        @app.get("/internal-calls")
-        def run_internal_calls(q: str) -> str:
-            OsvClient(base_uri=f"{base}/osv/", timeout=5.0, opener=plain_opener).vuln(q)
-            EpssClient(base_uri=f"{base}/epss/", timeout=5.0, opener=plain_opener).scores([q])
-            return "ok"
-
-        try:
-            with _client(app) as client:
-                assert client.get("/internal-calls?q=CVE-2025-99999").status_code == 200
-                rows = _sensor(client, handle)["rows"]
-        finally:
-            handle.uninstall_capture()
+    try:
+        with _client(app) as client:
+            assert client.get("/internal-calls?q=CVE-2025-99999").status_code == 200
+            rows = _sensor(client, handle)["rows"]
+    finally:
+        handle.uninstall_capture()
 
     assert len(paths) == 2
     assert rows == []
@@ -555,9 +586,7 @@ def test_b11_refused_connection_checks_urllib_but_not_requests(tmp_path: Path, l
     requests = pytest.importorskip("requests")
     app, handle = _setup(tmp_path)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-
-    with _local_server() as (closed_base, _bodies, _paths):
-        pass
+    closed_base = _closed_port_base()
 
     @app.get("/refused-urllib")
     def refused_urllib(q: str) -> str:
@@ -618,7 +647,9 @@ def test_b6_osv_and_epss_with_redirect_and_error_produce_no_rows(tmp_path: Path,
             del format, args
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _RedirectAndErrorHandler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": _SHUTDOWN_POLL_INTERVAL}, daemon=True
+    )
     thread.start()
     host, port = server.server_address
     base = f"http://{host}:{port}"
@@ -650,7 +681,9 @@ def test_b6_osv_and_epss_with_redirect_and_error_produce_no_rows(tmp_path: Path,
     assert rows == []
 
 
-def test_handed_off_url_checked_while_open_not_after_finish(tmp_path: Path, live_audit: list[Any]) -> None:
+def test_handed_off_url_checked_while_open_not_after_finish(
+    tmp_path: Path, live_audit: list[Any], local_server: tuple[str, list[bytes], list[str]]
+) -> None:
     del live_audit
     import asyncio
 
@@ -659,60 +692,59 @@ def test_handed_off_url_checked_while_open_not_after_finish(tmp_path: Path, live
     release = threading.Event()
     done = threading.Event()
     workers: list[threading.Thread] = []
+    base, _bodies, _paths = local_server
 
-    with _local_server() as (base, _bodies, _paths):
+    @app.get("/open-task")
+    async def open_task(q: str) -> str:
+        async def child() -> None:
+            with opener.open(f"{base}/task/{q}", timeout=5) as resp:
+                resp.read()
 
-        @app.get("/open-task")
-        async def open_task(q: str) -> str:
-            async def child() -> None:
-                with opener.open(f"{base}/task/{q}", timeout=5) as resp:
-                    resp.read()
+        await asyncio.create_task(child())
+        return "ok"
 
-            await asyncio.create_task(child())
-            return "ok"
+    @app.get("/live-bg")
+    def live_bg(q: str, background_tasks: BackgroundTasks) -> str:
+        def bg_call() -> None:
+            with opener.open(f"{base}/bg/{q}", timeout=5) as resp:
+                resp.read()
 
-        @app.get("/live-bg")
-        def live_bg(q: str, background_tasks: BackgroundTasks) -> str:
-            def bg_call() -> None:
-                with opener.open(f"{base}/bg/{q}", timeout=5) as resp:
-                    resp.read()
+        background_tasks.add_task(bg_call)
+        return "ok"
 
-            background_tasks.add_task(bg_call)
-            return "ok"
+    @app.get("/post-response")
+    def post_response(q: str) -> str:
+        def later() -> None:
+            release.wait(timeout=5)
+            with opener.open(f"{base}/later/{q}", timeout=5) as resp:
+                resp.read()
+            done.set()
 
-        @app.get("/post-response")
-        def post_response(q: str) -> str:
-            def later() -> None:
-                release.wait(timeout=5)
-                with opener.open(f"{base}/later/{q}", timeout=5) as resp:
-                    resp.read()
-                done.set()
+        worker = threading.Thread(target=later, daemon=True)
+        workers.append(worker)
+        worker.start()
+        return "ok"
 
-            worker = threading.Thread(target=later, daemon=True)
-            workers.append(worker)
-            worker.start()
-            return "ok"
+    try:
+        with _client(app) as client:
+            assert client.get("/open-task?q=alice-task").status_code == 200
+            status_after_open = handle.context.capture.sensors.holder_status()
+            rows_after_open = _sensor(client, handle)["rows"]
 
-        try:
-            with _client(app) as client:
-                assert client.get("/open-task?q=alice-task").status_code == 200
-                status_after_open = handle.context.capture.sensors.holder_status()
-                rows_after_open = _sensor(client, handle)["rows"]
+            assert client.get("/live-bg?q=bob-bg").status_code == 200
+            status_after_bg = handle.context.capture.sensors.holder_status()
+            rows_after_bg = _sensor(client, handle)["rows"]
 
-                assert client.get("/live-bg?q=bob-bg").status_code == 200
-                status_after_bg = handle.context.capture.sensors.holder_status()
-                rows_after_bg = _sensor(client, handle)["rows"]
-
-                assert client.get("/post-response?q=carol-post").status_code == 200
-                release.set()
-                assert done.wait(timeout=5)
-                status_after_post = handle.context.capture.sensors.holder_status()
-                rows_after_post = _sensor(client, handle)["rows"]
-        finally:
+            assert client.get("/post-response?q=carol-post").status_code == 200
             release.set()
-            for worker in workers:
-                worker.join(timeout=5)
-            handle.uninstall_capture()
+            assert done.wait(timeout=5)
+            status_after_post = handle.context.capture.sensors.holder_status()
+            rows_after_post = _sensor(client, handle)["rows"]
+    finally:
+        release.set()
+        for worker in workers:
+            worker.join(timeout=5)
+        handle.uninstall_capture()
 
     assert status_after_open is not None
     assert status_after_open["checks"] == 2
@@ -760,24 +792,28 @@ async def _make(call: Any, url: str) -> None:
 @pytest.mark.parametrize("answers", [True, False], ids=["reachable", "unresolved"])
 @pytest.mark.parametrize("call", HTTPX_CALLS)
 def test_a_request_value_in_an_httpx_url_gives_one_row(
-    tmp_path: Path, live_audit: list[Any], call: str, answers: bool
+    tmp_path: Path,
+    live_audit: list[Any],
+    call: str,
+    answers: bool,
+    local_server: tuple[str, list[bytes], list[str]],
 ) -> None:
     del live_audit
     app, handle = _setup(tmp_path)
-    with _local_server() as (local, _bodies, paths):
-        base = local if answers else "http://probe.invalid"
+    local, _bodies, paths = local_server
+    base = local if answers else "http://probe.invalid"
 
-        @app.get("/fetch")
-        async def fetch(q: str) -> str:
-            await _make(HTTPX_CALLS[call], f"{base}/items/{q}/42?token=held-back&search={q}#frag")
-            return "ok"
+    @app.get("/fetch")
+    async def fetch(q: str) -> str:
+        await _make(HTTPX_CALLS[call], f"{base}/items/{q}/42?token=held-back&search={q}#frag")
+        return "ok"
 
-        try:
-            with _client(app) as client:
-                assert client.get("/fetch?q=alice-smith").status_code == 200
-                rows = _sensor(client, handle)["rows"]
-        finally:
-            handle.uninstall_capture()
+    try:
+        with _client(app) as client:
+            assert client.get("/fetch?q=alice-smith").status_code == 200
+            rows = _sensor(client, handle)["rows"]
+    finally:
+        handle.uninstall_capture()
 
     assert len(paths) == answers
     assert [(row["kind"], row["target"], row["parameter"], row["count"]) for row in rows] == [
@@ -868,7 +904,9 @@ ONE_CALL = ["urllib", "http.client", "requests", "urllib3", "httpx"]
 
 
 @pytest.mark.parametrize("name", ONE_CALL)
-def test_one_call_that_connects_and_sends_gives_one_row(tmp_path: Path, live_audit: list[Any], name: str) -> None:
+def test_one_call_that_connects_and_sends_gives_one_row(
+    tmp_path: Path, live_audit: list[Any], name: str, local_server: tuple[str, list[bytes], list[str]]
+) -> None:
     events: list[str] = []
     live_audit.append(lambda event, _args: events.append(event))
     app, handle = _setup(tmp_path)
@@ -890,19 +928,19 @@ def test_one_call_that_connects_and_sends_gives_one_row(tmp_path: Path, live_aud
         else:
             httpx.get(url, trust_env=False)
 
-    with _local_server() as (base, _bodies, _paths):
+    base, _bodies, _paths = local_server
 
-        @app.get("/fetch")
-        def fetch(q: str) -> str:
-            request(f"{base}/items/{q}?k={q}")
-            return "ok"
+    @app.get("/fetch")
+    def fetch(q: str) -> str:
+        request(f"{base}/items/{q}?k={q}")
+        return "ok"
 
-        try:
-            with _client(app) as client:
-                assert client.get("/fetch?q=alice-smith").status_code == 200
-                rows = _sensor(client, handle)["rows"]
-        finally:
-            handle.uninstall_capture()
+    try:
+        with _client(app) as client:
+            assert client.get("/fetch?q=alice-smith").status_code == 200
+            rows = _sensor(client, handle)["rows"]
+    finally:
+        handle.uninstall_capture()
     connects = [event for event in events if event in ("http.client.connect", "http.client.send")]
     assert connects == ([] if name == "httpx" else ["http.client.connect", "http.client.send"])
     assert [(row["target"], row["count"]) for row in rows] == [(f"{base}/items/{{q}}?k", 1)]
@@ -1032,28 +1070,30 @@ def test_userinfo_and_query_secrets_of_an_httpx_url_reach_no_output(tmp_path: Pa
     assert [(name, value) for name, text in surfaces.items() for value in held if value in text] == []
 
 
-def test_aiohttp_urls_give_one_row_a_hop(tmp_path: Path, live_audit: list[Any]) -> None:
+def test_aiohttp_urls_give_one_row_a_hop(
+    tmp_path: Path, live_audit: list[Any], local_server: tuple[str, list[bytes], list[str]]
+) -> None:
     """Runs where aiohttp is installed; ``tests/engine/sensors/test_url_clients.py`` covers the same path without it."""
     del live_audit
     aiohttp = pytest.importorskip("aiohttp")
     app, handle = _setup(tmp_path)
-    with _local_server() as (base, _bodies, paths):
+    base, _bodies, paths = local_server
 
-        @app.get("/fetch")
-        async def fetch(q: str) -> str:
-            async with aiohttp.ClientSession(base_url=base) as session:
-                await (await session.get(f"/items/{q}", params={"k": q})).read()
-            async with aiohttp.ClientSession() as session:
-                with contextlib.suppress(aiohttp.ClientConnectorError):
-                    await session.get(f"http://us:held-back@probe.invalid/{q}")
-            return "ok"
+    @app.get("/fetch")
+    async def fetch(q: str) -> str:
+        async with aiohttp.ClientSession(base_url=base) as session:
+            await (await session.get(f"/items/{q}", params={"k": q})).read()
+        async with aiohttp.ClientSession() as session:
+            with contextlib.suppress(aiohttp.ClientConnectorError):
+                await session.get(f"http://us:held-back@probe.invalid/{q}")
+        return "ok"
 
-        try:
-            with _client(app) as client:
-                assert client.get("/fetch?q=alice-smith").status_code == 200
-                rows = _sensor(client, handle)["rows"]
-        finally:
-            handle.uninstall_capture()
+    try:
+        with _client(app) as client:
+            assert client.get("/fetch?q=alice-smith").status_code == 200
+            rows = _sensor(client, handle)["rows"]
+    finally:
+        handle.uninstall_capture()
     assert paths == ["/items/alice-smith?k=alice-smith"]
     assert {(row["target"], row["count"]) for row in rows} == {
         (f"{base}/items/{{q}}?k", 1),
@@ -1257,27 +1297,30 @@ def test_aiohttp_compares_a_relative_url_and_keeps_no_target(tmp_path: Path, liv
 @pytest.mark.parametrize("value", ["Plain.word", "../Plain.word"], ids=["kept by the client", "resolved by the client"])
 @pytest.mark.parametrize("name", ["httpx", "aiohttp"])
 def test_a_credential_parameter_before_another_one_never_takes_or_hides_its_row(
-    tmp_path: Path, live_audit: list[Any], name: str, value: str
+    tmp_path: Path,
+    live_audit: list[Any],
+    name: str,
+    value: str,
+    local_server: tuple[str, list[bytes], list[str]],
 ) -> None:
     # adapted from: RequestValues.bridgeSensitiveName: the row must carry the name of the parameter it stands for
     del live_audit
     pytest.importorskip(name)
     send = _aiohttp_get if name == "aiohttp" else _httpx_get
     app, handle = _setup(tmp_path)
+    base, _bodies, _paths = local_server
 
-    with _local_server() as (base, _bodies, _paths):
+    @app.get("/fetch")
+    async def fetch(token: str, q: str) -> str:
+        await send(f"{base}/drop/../{token}/{q}")
+        return "ok"
 
-        @app.get("/fetch")
-        async def fetch(token: str, q: str) -> str:
-            await send(f"{base}/drop/../{token}/{q}")
-            return "ok"
-
-        try:
-            with _client(app) as client:
-                assert client.get(f"/fetch?token={value}&q=alice-smith").status_code == 200
-                rows = _sensor(client, handle)["rows"]
-        finally:
-            handle.uninstall_capture()
+    try:
+        with _client(app) as client:
+            assert client.get(f"/fetch?token={value}&q=alice-smith").status_code == 200
+            rows = _sensor(client, handle)["rows"]
+    finally:
+        handle.uninstall_capture()
 
     assert [(row["parameter"], row["count"]) for row in rows] == [("q", 1)]
     assert value not in json.dumps(rows)
