@@ -45,6 +45,8 @@ from sharpit.engine.capture.outbound_target import is_other_protocol, method_of,
 from sharpit.engine.capture.traces import span_buffer
 
 if TYPE_CHECKING:
+    from types import FrameType
+
     from sharpit.engine.context import SharpitContext
 
 SOURCE = "rest-client"
@@ -136,6 +138,7 @@ class _Client(NamedTuple):
 
 
 _URLLIB3 = frozenset({"urllib3"})
+_HTTPX = frozenset({"httpx.Client", "httpx.AsyncClient"})
 _CLIENTS = (
     _Client("httpx.Client", "httpx", "Client", "_send_handling_auth", _of_request, leaves=_leaves_process),
     _Client("httpx.AsyncClient", "httpx", "AsyncClient", "_send_handling_auth", _of_request, True, _leaves_process),
@@ -150,24 +153,50 @@ _HEAD = ("http.client", "HTTPConnection", "getresponse")
 _WATCHED = frozenset({"httpx", "requests", "urllib3", "aiohttp"})  # ``urllib.request`` is loaded with sharpit
 
 
+def _request_of(client: _Client, args: Args, kwargs: Kwargs) -> object:
+    if client.describe is not _of_request:
+        return None
+    return args[1] if len(args) > 1 else kwargs.get("request")
+
+
+def _in_requests_redirect(owner: object) -> bool:
+    """Whether a nested ``requests.Session.send`` was called directly by ``resolve_redirects``."""
+    frame: FrameType | None = sys._getframe(1)  # pyright: ignore[reportPrivateUsage]
+    while frame is not None:
+        if frame.f_locals.get("self") is owner:
+            return frame.f_code.co_name == "resolve_redirects"
+        frame = frame.f_back
+    return False
+
+
 class _Call:
     """A call in flight, for the clients it goes through."""
 
-    __slots__ = ("client", "ended", "epoch_ms", "head_ns", "owner", "started_ns", "token")
+    __slots__ = ("client", "ended", "epoch_ms", "head_ns", "owner", "request", "started_ns", "token")
 
-    def __init__(self, client: _Client, owner: object) -> None:
+    def __init__(self, client: _Client, owner: object, request: object = None) -> None:
         self.client = client
         self.owner = owner
+        self.request = request
         self.head_ns: int | None = None
         self.ended = False  # a task that outlives the call holds a copy of its context
         self.token: Token[_Call | None] | None = None
         self.epoch_ms = time.time_ns() // 1_000_000
         self.started_ns = time.perf_counter_ns()
 
-    def is_the_same(self, client: _Client, owner: object) -> bool:
+    def is_the_same(self, client: _Client, owner: object, request: object) -> bool:
         """Whether ``client``, called inside this call, is a part of it: a transport, a redirect or a second layer. A
-        call of another client in there, such as one that fetches a token, is its own."""
-        return client.label in self.client.goes_through or (client.label == self.client.label and owner is self.owner)
+        call of another client in there, or another request of the same httpx or requests client, such as one that
+        fetches a token, is its own."""
+        if client.label in self.client.goes_through:
+            return True
+        if client.label != self.client.label or owner is not self.owner:
+            return False
+        if client.label in _HTTPX:
+            return request is not None and request is self.request
+        if client.label == "requests":
+            return (request is not None and request is self.request) or _in_requests_redirect(owner)
+        return True
 
 
 _OPEN: ContextVar[_Call | None] = ContextVar("sharpit_outbound_call", default=None)
@@ -307,12 +336,13 @@ def _begin(client: _Client, args: Args, kwargs: Kwargs) -> _Call | None:
     try:
         if INTERNAL.get():
             return None
+        request = _request_of(client, args, kwargs)
         outer = _OPEN.get()
-        if outer is not None and not outer.ended and outer.is_the_same(client, args[0]):
+        if outer is not None and not outer.ended and outer.is_the_same(client, args[0], request):
             return None
         if not client.leaves(args, kwargs):
             return None
-        call = _Call(client, args[0])
+        call = _Call(client, args[0], request)
         call.token = _OPEN.set(call)
         return call
     except Exception:  # noqa: BLE001 - never an error into the host's call
@@ -323,7 +353,8 @@ def _begin(client: _Client, args: Args, kwargs: Kwargs) -> _Call | None:
 def _end(call: _Call, args: Args, kwargs: Kwargs, response: object, error: BaseException | None) -> None:
     ended_ns = time.perf_counter_ns()
     call.ended = True
-    token, call.token, call.owner = call.token, None, None  # a copied context keeps the call, not the host's client
+    # a copied context keeps the call, not the host's client or request
+    token, call.token, call.owner, call.request = call.token, None, None, None
     try:
         if token is not None:
             _OPEN.reset(token)
