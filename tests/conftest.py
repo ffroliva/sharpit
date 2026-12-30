@@ -267,6 +267,7 @@ TIMING_MODULES = (
     "test_outbound_overhead.py",  # the wrap of an HTTP client, per call
     "test_gc_pause_overhead.py",  # the garbage-collection callback, per collection and per request end
     "test_live_activity_overhead.py",  # lane L3.13: the Live Activity read over a full journal, wall budget
+    "test_resource_profile_overhead.py",  # the stack sampler: one reading of all threads
 )  # every module that times a budget (tests/test_overhead_harness.py keeps this complete)
 
 
