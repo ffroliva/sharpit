@@ -5,6 +5,7 @@ from __future__ import annotations
 import compileall
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -121,6 +122,14 @@ def run_node(copy: Path, node: str) -> tuple[int, str]:
     return code, output
 
 
+_ASSERTION_FAILURE = re.compile(r":\d+: AssertionError\b")
+
+
+def _failed_node(output: str, node: str) -> bool:
+    marker = f"FAILED {node}"
+    return any(line == marker or line.startswith(f"{marker} ") for line in output.splitlines())
+
+
 def plant_fails(copy: Path, node: str, module: str, anchor: str, replacement: str) -> None:
     """``node`` fails on its own assertion once ``anchor`` in ``module`` is replaced; the module is put back."""
     target = copy / module
@@ -130,5 +139,6 @@ def plant_fails(copy: Path, node: str, module: str, anchor: str, replacement: st
         target.write_text(source.replace(anchor, replacement, 1), encoding="utf-8")
         code, output = run_node(copy, node)
     assert code == 1, output[-2000:]
-    assert "AssertionError" in output, output[-2000:]
+    assert _failed_node(output, node), output[-2000:]
+    assert _ASSERTION_FAILURE.search(output), output[-2000:]
     assert "1 failed" in output, output[-2000:]
