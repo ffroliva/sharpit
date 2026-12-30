@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import uuid
 from typing import Annotated, Any, cast
 
@@ -681,3 +682,34 @@ def test_facts_of_a_dropped_row_do_not_pass_to_a_later_route():
     introspector = FastApiIntrospector(app)
     assert not any(route.schemes for route in introspector.security_model().routes)
     assert introspector.security_facts().scheme_urls == ()
+
+
+@pytest.mark.parametrize("read", ["security_model", "api_model", "security_facts", "providers"])
+def test_a_second_read_during_the_first_changes_nothing(read: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Panels that load together share one introspector: each read keeps the facts of its own walk."""
+    router = APIRouter()
+
+    @router.get("/orders")
+    def orders() -> list[int]:
+        return []
+
+    app, shop = FastAPI(), FastAPI()
+    shop.include_router(router, dependencies=[Depends(OAuth2PasswordBearer("token"))])
+    app.mount("/shop", shop)
+    shared = FastApiIntrospector(app, "/sharpit")
+    undisturbed = getattr(FastApiIntrospector(app, "/sharpit"), read)()
+    walk, walks = FastApiIntrospector._entries, list[int]()
+
+    def walk_then_another_read(self: FastApiIntrospector) -> Any:
+        entries = walk(self)
+        walks.append(1)
+        if len(walks) == 1:  # the first read has its rows and not yet used them
+            other = threading.Thread(target=shared.routes)
+            other.start()
+            other.join()
+        return entries
+
+    monkeypatch.setattr(FastApiIntrospector, "_entries", walk_then_another_read)
+    disturbed = getattr(shared, read)()
+    assert len(walks) >= 2
+    assert disturbed == undisturbed

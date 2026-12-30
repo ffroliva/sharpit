@@ -24,6 +24,13 @@ class PagingContext:
     page_size: int | None
 
 
+def query_text(raw: object) -> str:
+    """The raw query string; another type than the bytes ASGI names is the host's object, and none of it runs."""
+    if type(raw) is bytes:
+        return raw.decode("latin-1")
+    return raw if type(raw) is str else ""
+
+
 def paging_of(scope: Mapping[str, Any]) -> PagingContext | None:
     route = scope.get("route")
     path = getattr(route, "path", None)
@@ -32,9 +39,7 @@ def paging_of(scope: Mapping[str, Any]) -> PagingContext | None:
     names = frozenset(name for param in query_params if isinstance((name := getattr(param, "alias", None)), str))
     if not isinstance(path, str) or not names.intersection({"skip", "limit", "offset", "page", "page_size"}):
         return None
-    raw_query = scope.get("query_string", b"")
-    query = raw_query.decode("latin-1") if isinstance(raw_query, bytes) else str(raw_query)
-    values = parse_qs(query, keep_blank_values=True)
+    values = parse_qs(query_text(scope.get("query_string")), keep_blank_values=True)
     size: int | None = None
     for name in ("limit", "page_size"):
         if name not in names or name not in values or len(values[name]) != 1:

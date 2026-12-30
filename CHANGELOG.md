@@ -389,6 +389,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Panels that load at the same time no longer disturb each other's reading of the application's routes. A protected
+  route could appear as opaque and without a security scheme.
+- A complete streaming response is no longer recorded as an error because the server reports the disconnect that
+  follows every finished response. A client that leaves before the end still counts.
+- A request whose query string is not the bytes that ASGI names keeps its row in HTTP exchanges. Text is read as it is;
+  any other object counts as empty, and none of its methods run.
 - MySQL reads that hit the wall-clock timeout now copy the collected section list before appending skipped sections, so
   a worker thread that finishes later cannot mutate the returned report or duplicate section entries.
 - OSV advisory lookups refuse a blank id, `.` and `..` before a request is made: the request left `/v1/vulns/`.

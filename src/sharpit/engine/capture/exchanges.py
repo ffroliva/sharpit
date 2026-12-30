@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from sharpit.engine.capture.correlation import RequestInfo
+from sharpit.engine.capture.correlation import RequestInfo, query_text
 from sharpit.engine.capture.journal_events import (
     AFTER_RESPONSE_ERROR,
     AFTER_RESPONSE_ERROR_ORIGIN,
@@ -138,7 +138,7 @@ def exchange_row(
     started_epoch_ns: int,
     method: str,
     path: str,
-    query_string: bytes,
+    query_string: object,
     status: int,
     duration_ms: int,
     size: int,
@@ -157,7 +157,7 @@ def exchange_row(
     ``childrenSampled``, as in the journal: false for a request kept only for how it, or work of it, ended."""
     shown_path = _cut(masker.mask_request_path(path), MAX_PATH)
     route_label, route_source = route_of(route, shown_path)
-    raw_query = query_string.decode("latin-1")
+    raw_query = query_text(query_string)
     query = masker.mask_query(raw_query) if raw_query else None
     query = None if query is None else _cut(query, MAX_QUERY)
     name = _user_name(user)

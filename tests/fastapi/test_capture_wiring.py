@@ -1395,3 +1395,36 @@ def test_the_request_end_guard_reports_an_exception_and_goes_on() -> None:
     with capture_mod._request_end_guard(wiring):
         raise error
     wiring.hook_failed.assert_called_once_with("request end", error)
+
+
+def test_a_disconnect_after_the_whole_answer_is_no_error():
+    """A server reports the disconnect of every finished response, and a streaming response listens for it."""
+    handle = _handle()
+
+    async def app(_scope: Scope, receive: Receive, send: Send) -> None:
+        await send(_start(200))
+        await send({"type": "http.response.body", "body": b"whole"})
+        await receive()
+
+    asyncio.run(_run(handle.context, app, [{"type": "http.disconnect"}]))
+    assert _buffer(handle).get(_rows(handle)[0]["id"])["error"] is False  # pyright: ignore[reportOptionalSubscript]
+
+
+class _QueryOfTheHost:
+    def decode(self, *_: object) -> str:
+        pytest.fail("a method of the host's query was called")
+
+    def __str__(self) -> str:
+        pytest.fail("the host's query was converted")
+
+
+@pytest.mark.parametrize(("raw", "shown"), [("page=2", "page=2"), (_QueryOfTheHost(), None), (None, None)])
+def test_a_query_that_is_not_bytes_keeps_its_row_and_runs_nothing(raw: object, shown: str | None):
+    handle = _handle()
+
+    async def app(_scope: Scope, _receive: Receive, send: Send) -> None:
+        await send(_start(200))
+        await send({"type": "http.response.body", "body": b""})
+
+    asyncio.run(_run(handle.context, app, scope=_scope(query_string=raw)))
+    assert [row["query"] for row in _rows(handle)] == [shown]
