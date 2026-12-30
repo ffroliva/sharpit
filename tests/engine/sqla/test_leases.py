@@ -313,6 +313,79 @@ def test_a_pool_that_opened_every_connection_before_the_capture_is_not_followed_
     assert facts.doubts == (leases.SEEN_LATE,)
 
 
+def test_a_pool_of_size_one_with_overflow_registered_at_install_has_no_late_doubt(tmp_path: Path):
+    from fastapi.testclient import TestClient
+
+    first = sa.create_engine(f"sqlite:///{tmp_path / 'one.db'}", pool_size=1, max_overflow=10)
+    app = FastAPI()
+
+    @app.get("/q")
+    def query() -> dict[str, bool]:
+        with first.connect() as conn:
+            conn.exec_driver_sql("select 1")
+        return {"ok": True}
+
+    handle = install(
+        app,
+        enabled="ON",
+        show_banner=False,
+        config_scan=False,
+        engines=[first],
+        runtime_journal_sources=("http", "sql", "connection"),
+    )
+    second = sa.create_engine(f"sqlite:///{tmp_path / 'two.db'}", pool_size=1, max_overflow=10)
+    other = _handle(second)
+    try:
+        assert TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000)).get("/q").status_code == 200
+        with second.connect():
+            pass
+        facts, other_facts = _facts(handle), _facts(other)
+        assert (facts.maximum, facts.most, facts.doubts) == (11, 1, ())
+        assert (other_facts.maximum, other_facts.most, other_facts.doubts) == (11, 1, ())
+    finally:
+        first.dispose()
+        second.dispose()
+
+
+def test_a_pool_of_size_one_used_before_install_keeps_the_late_doubt(tmp_path: Path):
+    engine = sa.create_engine(f"sqlite:///{tmp_path / 'used.db'}", pool_size=1, max_overflow=10)
+    try:
+        with engine.connect():
+            pass
+        handle = _handle(engine)
+        with engine.connect():
+            pass
+        facts = _facts(handle)
+        assert facts.most < facts.maximum
+        assert facts.doubts == (leases.SEEN_LATE,)
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize("how", ["discovered", "after_use"])
+def test_a_pool_of_size_one_registered_late_keeps_the_late_doubt(tmp_path: Path, how: str):
+    handle = install(
+        FastAPI(),
+        enabled="ON",
+        show_banner=False,
+        config_scan=False,
+        runtime_journal_sources=("connection",),
+    )
+    engine = sa.create_engine(f"sqlite:///{tmp_path / f'{how}.db'}", pool_size=1, max_overflow=10)
+    try:
+        if how == "discovered":
+            with engine.connect():
+                pass
+        else:
+            engine.raw_connection().close()
+            handle.context.capture.engine_registry.add(engine)
+        facts = _facts(handle)
+        assert facts.most < facts.maximum
+        assert facts.doubts == (leases.SEEN_LATE,)
+    finally:
+        engine.dispose()
+
+
 def test_a_sample_does_not_take_the_lock_of_the_pool(pooled: Any, monkeypatch: pytest.MonkeyPatch):
     """``checkedout()`` takes the lock every caller of the pool shares."""
     counted: list[int] = []

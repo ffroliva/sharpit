@@ -299,6 +299,8 @@ def add(ctx: SharpitContext, *, statements: bool, discovery: bool) -> bool:
         if isinstance(registry, EngineRegistry):
             for engine in ctx.engines:
                 registry.add(engine)
+            for _, engine in registry.engines():
+                _leases.observe(engine.pool)
         if statements:
             _attached_contexts.add(ctx.context_id)
     return True

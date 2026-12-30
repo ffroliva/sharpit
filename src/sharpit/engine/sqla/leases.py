@@ -177,6 +177,12 @@ def marks_of(pool: Any) -> PoolMarks:
     return marks if marks is not None else _marks.setdefault(id(pool), PoolMarks(pool))
 
 
+def observe(pool: Any) -> None:
+    """Create a pool's marks once the listeners are on, before its first checkout changes ``overflow()``."""
+    if _following:
+        marks_of(pool)
+
+
 def _collected(key: int, marks: PoolMarks) -> None:
     """The pool is gone. One without a doubt or a leak leaves no record."""
     global _left_out, _lost, _leaks_lost  # noqa: PLW0603
