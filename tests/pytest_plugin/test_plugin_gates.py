@@ -91,7 +91,8 @@ def test_lazy_performances():
 """
     )
 
-    result = pytester.runpytest_subprocess(
+    pytester.syspathinsert()
+    result = pytester.runpytest_inprocess(
         "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report=report.json", "-q"
     )
 
@@ -189,7 +190,8 @@ def test_lazy_performances():
 """
     )
 
-    result = pytester.runpytest_subprocess(
+    pytester.syspathinsert()
+    result = pytester.runpytest_inprocess(
         "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report=report.json", "-q"
     )
 
@@ -244,7 +246,8 @@ async def test_async_performances():
 """
     )
 
-    result = pytester.runpytest_subprocess(
+    pytester.syspathinsert()
+    result = pytester.runpytest_inprocess(
         "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report=report.json", "-q"
     )
 
@@ -291,7 +294,8 @@ def test_batched_eager_loads():
 """
     )
 
-    result = pytester.runpytest_subprocess(
+    pytester.syspathinsert()
+    result = pytester.runpytest_inprocess(
         "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report=report.json", "-q"
     )
 
@@ -337,7 +341,8 @@ def test_batched_eager_loads():
 """
     )
 
-    result = pytester.runpytest_subprocess(
+    pytester.syspathinsert()
+    result = pytester.runpytest_inprocess(
         "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report=report.json", "-q"
     )
 
@@ -386,15 +391,18 @@ def test_committed_dismissals_are_honoured(pytester: pytest.Pytester) -> None:
         "--sharpit-report=report.json",
         "-q",
     ]
-    first = pytester.runpytest_subprocess(*args)
-    assert first.ret == 1
-    before = json.loads((pytester.path / "report.json").read_text())
-    n_plus_one = next(f["fingerprint"] for f in before["findings"] if f["advisor"] == "test-runtime")
-    rest_rule = next(f["ruleId"] for f in before["findings"] if f["advisor"] == "rest-api")
+    pytester.syspathinsert()
     state_dir = pytester.path / ".sharpit"
-    state_dir.mkdir(exist_ok=True)
-    (state_dir / "sharpit.yml").write_text(f"dismissedRules:\n  - {n_plus_one}\n  - {rest_rule}\n")
-    second = pytester.runpytest_subprocess(*args)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("SHARPIT_STATE_DIR", str(state_dir))
+        first = pytester.runpytest_inprocess(*args)
+        assert first.ret == 1
+        before = json.loads((pytester.path / "report.json").read_text())
+        n_plus_one = next(f["fingerprint"] for f in before["findings"] if f["advisor"] == "test-runtime")
+        rest_rule = next(f["ruleId"] for f in before["findings"] if f["advisor"] == "rest-api")
+        state_dir.mkdir(exist_ok=True)
+        (state_dir / "sharpit.yml").write_text(f"dismissedRules:\n  - {n_plus_one}\n  - {rest_rule}\n")
+        second = pytester.runpytest_inprocess(*args)
     assert second.ret == 0, second.stdout.str() + second.stderr.str()
     after = json.loads((pytester.path / "report.json").read_text())
     assert next(f["dismissed"] for f in after["findings"] if f["fingerprint"] == n_plus_one)
@@ -505,7 +513,7 @@ def test_rerun_last_attempt_decides(pytester: pytest.Pytester) -> None:
         """
     )
 
-    result = pytester.runpytest_subprocess(
+    result = pytester.runpytest_inprocess(
         "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report=report.json", "-q"
     )
 
@@ -521,7 +529,7 @@ def test_rerun_last_attempt_decides(pytester: pytest.Pytester) -> None:
 def test_terminal_summary_block_rendered(pytester: pytest.Pytester) -> None:
     pytester.makepyfile("def test_empty(): pass")
 
-    result = pytester.runpytest_subprocess(
+    result = pytester.runpytest_inprocess(
         "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report=custom.json", "-q"
     )
 
@@ -690,39 +698,52 @@ def test_plugin_hook_raises_session_continues(
 ) -> None:
     pytester.makeconftest(
         f"""
+        import pytest
         import sharpit.pytest_plugin as plugin
         from sharpit.engine.testsession.sink import TestSessionSink
         from sharpit.engine.testsession import gates
         from sharpit.engine import sqla
 
+        _restore = []
+        def _swap(owner, attr, replacement):
+            _restore.append((owner, attr, getattr(owner, attr)))
+            setattr(owner, attr, replacement)
+
         def broken(*args, **kwargs): raise RuntimeError('injected')
         if {patch!r} == 'begin_test':
-            TestSessionSink.begin_test = broken
+            _swap(TestSessionSink, 'begin_test', broken)
         elif {patch!r} == 'phase':
-            plugin._phase = broken
+            _swap(plugin, '_phase', broken)
         elif {patch!r} == 'makereport':
-            gates.evaluate_test = broken
+            _swap(gates, 'evaluate_test', broken)
         elif {patch!r} == 'sessionstart':
             if plugin._active_state is not None:
                 plugin._active_state.sqlalchemy_attached = False
-            sqla.attach_session = broken
+            _swap(sqla, 'attach_session', broken)
         elif {patch!r} == 'testnodedown':
-            plugin._collect_worker_data = broken
+            _swap(plugin, '_collect_worker_data', broken)
         elif {patch!r} == 'terminal_summary':
-            plugin.Counter = broken
+            _swap(plugin, 'Counter', broken)
         elif {patch!r} == 'worker_advisors':
-            plugin.assess = broken
+            _swap(plugin, 'assess', broken)
+
+        @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+        def pytest_unconfigure(config):
+            yield
+            for owner, attr, original in reversed(_restore):
+                setattr(owner, attr, original)
         """
     )
     app_arg = ""
     if advisors:
         pytester.makepyfile(appmod="from fastapi import FastAPI\napp=FastAPI()\n@app.get('/x')\ndef x(): return 1")
         app_arg = "--sharpit-app=appmod:app"
+        pytester.syspathinsert()
     pytester.makepyfile("def test_continues(): assert True")
     args = ["-n", "2"] if xdist else []
     if not advisors:
         args.append("--sharpit-no-advisors")
-    result = pytester.runpytest_subprocess(
+    result = pytester.runpytest_inprocess(
         *args,
         "--sharpit",
         "--sharpit-allow-unknown",
