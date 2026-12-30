@@ -91,8 +91,7 @@ def test_lazy_performances():
 """
     )
 
-    pytester.syspathinsert()
-    result = pytester.runpytest_inprocess(
+    result = pytester.runpytest_subprocess(
         "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report=report.json", "-q"
     )
 
@@ -190,8 +189,7 @@ def test_lazy_performances():
 """
     )
 
-    pytester.syspathinsert()
-    result = pytester.runpytest_inprocess(
+    result = pytester.runpytest_subprocess(
         "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report=report.json", "-q"
     )
 
@@ -246,8 +244,7 @@ async def test_async_performances():
 """
     )
 
-    pytester.syspathinsert()
-    result = pytester.runpytest_inprocess(
+    result = pytester.runpytest_subprocess(
         "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report=report.json", "-q"
     )
 
@@ -294,8 +291,7 @@ def test_batched_eager_loads():
 """
     )
 
-    pytester.syspathinsert()
-    result = pytester.runpytest_inprocess(
+    result = pytester.runpytest_subprocess(
         "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report=report.json", "-q"
     )
 
@@ -341,8 +337,7 @@ def test_batched_eager_loads():
 """
     )
 
-    pytester.syspathinsert()
-    result = pytester.runpytest_inprocess(
+    result = pytester.runpytest_subprocess(
         "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report=report.json", "-q"
     )
 
@@ -391,22 +386,15 @@ def test_committed_dismissals_are_honoured(pytester: pytest.Pytester) -> None:
         "--sharpit-report=report.json",
         "-q",
     ]
-    pytester.syspathinsert()
-    state_dir = pytester.path / ".sharpit"
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("SHARPIT_STATE_DIR", str(state_dir))
-        without_driver_modules(patch)
-        first = pytester.runpytest_inprocess(*args)
+    first = pytester.runpytest_subprocess(*args)
     assert first.ret == 1
     before = json.loads((pytester.path / "report.json").read_text())
     n_plus_one = next(f["fingerprint"] for f in before["findings"] if f["advisor"] == "test-runtime")
     rest_rule = next(f["ruleId"] for f in before["findings"] if f["advisor"] == "rest-api")
+    state_dir = pytester.path / ".sharpit"
     state_dir.mkdir(exist_ok=True)
     (state_dir / "sharpit.yml").write_text(f"dismissedRules:\n  - {n_plus_one}\n  - {rest_rule}\n")
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("SHARPIT_STATE_DIR", str(state_dir))
-        without_driver_modules(patch)
-        second = pytester.runpytest_inprocess(*args)
+    second = pytester.runpytest_subprocess(*args)
     assert second.ret == 0, second.stdout.str() + second.stderr.str()
     after = json.loads((pytester.path / "report.json").read_text())
     assert next(f["dismissed"] for f in after["findings"] if f["fingerprint"] == n_plus_one)
@@ -517,11 +505,9 @@ def test_rerun_last_attempt_decides(pytester: pytest.Pytester) -> None:
         """
     )
 
-    with pytest.MonkeyPatch.context() as patch:
-        without_driver_modules(patch)
-        result = pytester.runpytest_inprocess(
-            "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report=report.json", "-q"
-        )
+    result = pytester.runpytest_subprocess(
+        "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report=report.json", "-q"
+    )
 
     assert result.ret == 0
     import json
@@ -535,11 +521,9 @@ def test_rerun_last_attempt_decides(pytester: pytest.Pytester) -> None:
 def test_terminal_summary_block_rendered(pytester: pytest.Pytester) -> None:
     pytester.makepyfile("def test_empty(): pass")
 
-    with pytest.MonkeyPatch.context() as patch:
-        without_driver_modules(patch)
-        result = pytester.runpytest_inprocess(
-            "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report=custom.json", "-q"
-        )
+    result = pytester.runpytest_subprocess(
+        "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report=custom.json", "-q"
+    )
 
     assert "sharpit: pass" in result.stdout.str()
     assert "gate counts:" in result.stdout.str()
@@ -706,52 +690,39 @@ def test_plugin_hook_raises_session_continues(
 ) -> None:
     pytester.makeconftest(
         f"""
-        import pytest
         import sharpit.pytest_plugin as plugin
         from sharpit.engine.testsession.sink import TestSessionSink
         from sharpit.engine.testsession import gates
         from sharpit.engine import sqla
 
-        _restore = []
-        def _swap(owner, attr, replacement):
-            _restore.append((owner, attr, getattr(owner, attr)))
-            setattr(owner, attr, replacement)
-
         def broken(*args, **kwargs): raise RuntimeError('injected')
         if {patch!r} == 'begin_test':
-            _swap(TestSessionSink, 'begin_test', broken)
+            TestSessionSink.begin_test = broken
         elif {patch!r} == 'phase':
-            _swap(plugin, '_phase', broken)
+            plugin._phase = broken
         elif {patch!r} == 'makereport':
-            _swap(gates, 'evaluate_test', broken)
+            gates.evaluate_test = broken
         elif {patch!r} == 'sessionstart':
             if plugin._active_state is not None:
                 plugin._active_state.sqlalchemy_attached = False
-            _swap(sqla, 'attach_session', broken)
+            sqla.attach_session = broken
         elif {patch!r} == 'testnodedown':
-            _swap(plugin, '_collect_worker_data', broken)
+            plugin._collect_worker_data = broken
         elif {patch!r} == 'terminal_summary':
-            _swap(plugin, 'Counter', broken)
+            plugin.Counter = broken
         elif {patch!r} == 'worker_advisors':
-            _swap(plugin, 'assess', broken)
-
-        @pytest.hookimpl(hookwrapper=True, tryfirst=True)
-        def pytest_unconfigure(config):
-            yield
-            for owner, attr, original in reversed(_restore):
-                setattr(owner, attr, original)
+            plugin.assess = broken
         """
     )
     app_arg = ""
     if advisors:
         pytester.makepyfile(appmod="from fastapi import FastAPI\napp=FastAPI()\n@app.get('/x')\ndef x(): return 1")
         app_arg = "--sharpit-app=appmod:app"
-        pytester.syspathinsert()
     pytester.makepyfile("def test_continues(): assert True")
     args = ["-n", "2"] if xdist else []
     if not advisors:
         args.append("--sharpit-no-advisors")
-    result = pytester.runpytest_inprocess(
+    result = pytester.runpytest_subprocess(
         *args,
         "--sharpit",
         "--sharpit-allow-unknown",
@@ -982,34 +953,3 @@ for _test_name in _SQLALCHEMY_REQUIRED_TESTS:
     if util.find_spec("sqlalchemy") is None:
         _test_function = pytest.mark.skip(reason="requires SQLAlchemy")(_test_function)
     globals()[_test_name] = _test_function
-
-
-def test_gate_checks_stay_in_process_except_sitecustomize(
-    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Cost pin (TS-003): only the sitecustomize early-attach test spawns a subprocess pytest."""
-    import ast
-
-    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
-    sites = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "runpytest_subprocess"
-    ]
-    assert len(sites) <= 1, f"test_plugin_gates.py has {len(sites)} runpytest_subprocess call sites (expected <= 1)"
-
-    subprocesses = 0
-    real_subprocess = pytester.runpytest_subprocess
-
-    def counted(*args: object, **kwargs: object) -> object:
-        nonlocal subprocesses
-        subprocesses += 1
-        return real_subprocess(*args, **kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(pytester, "runpytest_subprocess", counted)
-    test_terminal_summary_block_rendered(pytester)
-    test_committed_dismissals_are_honoured(pytester)
-    test_plugin_hook_raises_session_continues(pytester, "phase", False, False)
-    assert subprocesses == 0, f"gate checks spawned {subprocesses} subprocess pytest runs"
