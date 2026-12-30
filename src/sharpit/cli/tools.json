@@ -655,6 +655,68 @@
       ]
     },
     {
+      "name": "clear_resource_profile_baseline",
+      "command": "resource-profile baseline clear",
+      "schema": "NONE",
+      "panel": "runtime-insights",
+      "action": true,
+      "summary": "Clear any retained Profile resources baseline for this application.",
+      "description": "Clear any retained Profile resources baseline for this application. An action: ask the user for approval first; refused while Runtime Insights or sharpit is read-only. Idempotent when no baseline is retained.",
+      "example": "sharpit resource-profile baseline clear",
+      "arguments": [],
+      "required": []
+    },
+    {
+      "name": "pin_resource_profile_baseline",
+      "command": "resource-profile baseline pin",
+      "schema": "NONE",
+      "panel": "runtime-insights",
+      "action": true,
+      "summary": "Pin the latest completed Profile resources session as the baseline for differential comparison.",
+      "description": "Pin the latest completed Profile resources session as the baseline for differential comparison. An action: obtain user approval first; refused while Runtime Insights or sharpit is read-only, and refused as a tool error if no completed Profile resources session exists for this application yet. Later sessions compare against this pinned baseline until clear_resource_profile_baseline is called. It lives in the memory of the process: a restart or a reload clears it.",
+      "example": "sharpit resource-profile baseline pin",
+      "arguments": [],
+      "required": []
+    },
+    {
+      "name": "start_resource_profile",
+      "command": "resource-profile start",
+      "schema": "NONE",
+      "panel": "runtime-insights",
+      "action": true,
+      "summary": "Start a bounded Profile resources session in Runtime Insights.",
+      "description": "Start a bounded Profile resources session in Runtime Insights. An action: obtain explicit user approval before starting a session; refused while Runtime Insights or sharpit is read-only. Samples the stacks of Python threads that are not waiting, about every 50 ms, bounded by SHARPIT_RESOURCES_JFR_MAX_DURATION (default 30s), joined to requests when the session completes or stop_resource_profile ends it. There is no duration argument, and one session runs in the process at a time: a second start joins it. Poll get_resource_profile until state is COMPLETED after exercising the agreed workload, or call stop_resource_profile once the workload finishes. A later session is compared with the previous completed one unless a baseline was explicitly pinned with pin_resource_profile_baseline. Refused while low-footprint mode is active; call disable_low_footprint first with approval.",
+      "example": "sharpit resource-profile start",
+      "arguments": [],
+      "required": []
+    },
+    {
+      "name": "get_resource_profile",
+      "command": "resource-profile status",
+      "schema": "QUERY",
+      "panel": "runtime-insights",
+      "action": false,
+      "summary": "Read Runtime Insights' Profile resources session state, route samples, and differential baseline comparison without starting a session.",
+      "description": "Read Runtime Insights' Profile resources session state, route samples, and differential baseline comparison without starting a session. Returns state (IDLE, RUNNING, COMPLETED, FAILED, or UNAVAILABLE), sampler (sys._current_frames), samples of Python threads that were not waiting (cpuSamples), those outside a request, up to 20 sampled routes with top application frames, baselinePinned, and comparison against the PINNED or PREVIOUS_RECORDING baseline (per-route status GREW, SHRANK, NEW, GONE, or UNCHANGED, sample share delta, and hot frame changes). Optional query filters routes and comparison rows by route, frame, or status (grew, shrank, new, gone, unchanged). The numbers are statistical sample counts, never exact CPU or wall-clock time: a thread inside a C call counts whether it blocks or works. Work through SQLAlchemy's asyncio extension counts as outside a request. Allocated memory and thread pinning are not measured in Python: their keys are null, not zero.",
+      "example": "sharpit resource-profile status",
+      "arguments": [
+        "query"
+      ],
+      "required": []
+    },
+    {
+      "name": "stop_resource_profile",
+      "command": "resource-profile stop",
+      "schema": "NONE",
+      "panel": "runtime-insights",
+      "action": true,
+      "summary": "Stop the running Profile resources session immediately and return its joined route samples and baseline comparison.",
+      "description": "Stop the running Profile resources session immediately and return its joined route samples and baseline comparison. An action: use with user approval to end a session started by start_resource_profile once the agreed workload finishes; refused while Runtime Insights or sharpit is read-only. Without a stop a session ends by itself after SHARPIT_RESOURCES_JFR_MAX_DURATION (default 30s).",
+      "example": "sharpit resource-profile stop",
+      "arguments": [],
+      "required": []
+    },
+    {
       "name": "get_rest_api_report",
       "command": "rest-api report",
       "schema": "NONE",

@@ -15,6 +15,13 @@ and the project uses [Semantic Versioning](https://semver.org/).
   requests. A session lasts `SHARPIT_RESOURCES_JFR_MAX_DURATION` (30 seconds by default, 1 to 600), one runs in the
   process at a time, and nothing runs without one. Allocations and pinned threads are not measured in Python: those keys
   are `null`. The profile is unavailable on a free-threaded Python build.
+- A finished Profile resources session is compared with the one before it, or with a pinned baseline:
+  `POST /sharpit/api/runtime-insights/resource-profile/baseline` pins the last finished session and `DELETE` clears the
+  baseline, each answering 409 with the reason when it is refused. The comparison lists the routes and frames that grew,
+  shrank, are new or are gone. A baseline lives in the memory of the process and belongs to one application.
+- The tool `get_resource_profile` (MCP and `sharpit resource-profile status`), whose query filters routes, frames and
+  statuses of the comparison, and four actions, over MCP and the command line: `sharpit resource-profile start` and `stop`, and
+  `sharpit resource-profile baseline pin` and `clear`.
 - `--sharpit-runtime-gate request-input-in-sink` (ini `sharpit_runtime_gate`), ported from BootUI: a pytest session fails
   when a path or query value of a request reached a SQL text, a command, a file path, an outbound URL, an expression or a
   template unchanged. It also fails when the session cannot tell, which `--sharpit-allow-unknown` does not cover. The

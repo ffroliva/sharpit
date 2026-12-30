@@ -83,6 +83,11 @@ MATCHED_TOOLS = (
     "get_scheduled_tasks",
     "get_runtime_insights",
     "get_runtime_insight",
+    "clear_resource_profile_baseline",
+    "pin_resource_profile_baseline",
+    "start_resource_profile",
+    "get_resource_profile",
+    "stop_resource_profile",
 )
 PARTIAL_TOOLS = (
     "get_live_activity",
@@ -176,11 +181,6 @@ MISSING_TOOLS = (
     "start_pentest_targets",
     "get_pentest_targets",
     "stop_pentest_targets",
-    "clear_resource_profile_baseline",
-    "pin_resource_profile_baseline",
-    "start_resource_profile",
-    "get_resource_profile",
-    "stop_resource_profile",
 )
 # W6 floor (DEFAULT TAKEN 2): registered with BootUI's schema, action flag and panel, but the matrix row stays partial
 # because sharpit has no agent sensors yet, so they carry no bootui mark
@@ -224,6 +224,11 @@ pytestmark = [
     pytest.mark.bootui("cli:pentest scan"),
     pytest.mark.bootui("cli:profile diff"),
     pytest.mark.bootui("cli:request-profile"),
+    pytest.mark.bootui("cli:resource-profile baseline clear"),
+    pytest.mark.bootui("cli:resource-profile baseline pin"),
+    pytest.mark.bootui("cli:resource-profile start"),
+    pytest.mark.bootui("cli:resource-profile status"),
+    pytest.mark.bootui("cli:resource-profile stop"),
     pytest.mark.bootui("cli:rest-api report"),
     pytest.mark.bootui("cli:rest-api scan"),
     pytest.mark.bootui("cli:security report"),
@@ -241,6 +246,7 @@ pytestmark = [
     pytest.mark.bootui("cli:vulnerabilities scan"),
     pytest.mark.bootui("tool:architecture_scan"),
     pytest.mark.bootui("tool:clear_exceptions"),
+    pytest.mark.bootui("tool:clear_resource_profile_baseline"),
     pytest.mark.bootui("tool:clear_sql_traces"),
     pytest.mark.bootui("tool:clear_traces"),
     pytest.mark.bootui("tool:clear_transactions"),
@@ -261,6 +267,7 @@ pytestmark = [
     pytest.mark.bootui("tool:get_postgresql_report"),
     pytest.mark.bootui("tool:get_profile_diff"),
     pytest.mark.bootui("tool:get_request_profile"),
+    pytest.mark.bootui("tool:get_resource_profile"),
     pytest.mark.bootui("tool:get_rest_api_report"),
     pytest.mark.bootui("tool:get_runtime_insight"),
     pytest.mark.bootui("tool:get_runtime_insights"),
@@ -272,12 +279,15 @@ pytestmark = [
     pytest.mark.bootui("tool:oracle_read"),
     pytest.mark.bootui("tool:pause_sql_trace_recording"),
     pytest.mark.bootui("tool:pause_transaction_recording"),
+    pytest.mark.bootui("tool:pin_resource_profile_baseline"),
     pytest.mark.bootui("tool:postgresql_read"),
     pytest.mark.bootui("tool:pentest_scan"),
     pytest.mark.bootui("tool:rest_api_scan"),
     pytest.mark.bootui("tool:resume_sql_trace_recording"),
     pytest.mark.bootui("tool:resume_transaction_recording"),
     pytest.mark.bootui("tool:security_scan"),
+    pytest.mark.bootui("tool:start_resource_profile"),
+    pytest.mark.bootui("tool:stop_resource_profile"),
     pytest.mark.bootui("tool:vulnerabilities_scan"),
 ]
 
@@ -399,7 +409,7 @@ DESCRIPTION_ADOPTED_24: tuple[str, ...] = (
     "get_runtime_insight",
     "get_runtime_insights",
 )
-MATCHED_TOOLS_PIN = 40  # a lane that moves a tool into MATCHED_TOOLS raises this in the same commit
+MATCHED_TOOLS_PIN = 45  # a lane that moves a tool into MATCHED_TOOLS raises this in the same commit
 
 
 @pytest.mark.parametrize("name", DESCRIPTION_MATCHED)

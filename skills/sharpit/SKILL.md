@@ -141,7 +141,7 @@ keyword is the same name in lower case.
 | `SHARPIT_VULNERABILITIES_ENABLED` | `vulnerabilities_enabled` | `true` | allow on-demand vulnerability scans, whichever provider is selected; an invalid value disables them |
 | `SHARPIT_VULNERABILITIES_PROVIDER` | `vulnerabilities_provider` | `osv` | vulnerability provider; `osv`, `nexus-iq`, `dependency-track` or `snyk`. Any other value disables scanning and never falls back to OSV; `nexus-iq` needs the `SHARPIT_VULNERABILITIES_NEXUS_IQ_*` settings, `dependency-track` the `SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_*` ones, `snyk` the `SHARPIT_VULNERABILITIES_SNYK_*` ones |
 | `SHARPIT_VULNERABILITIES_OSV_ENABLED` | `vulnerabilities_osv_enabled` | `true` | allow the scan when the provider is `osv` |
-| `SHARPIT_MCP_ENABLED` | `mcp_enabled` | `OFF` | turn on the MCP endpoint (read tools and `pentest_scan`) |
+| `SHARPIT_MCP_ENABLED` | `mcp_enabled` | `OFF` | turn on the MCP endpoint (read tools and five actions) |
 | `SHARPIT_FREE_ON_IDLE_ENABLED` / `SHARPIT_FREE_ON_IDLE_TIMEOUT` | `free_on_idle_enabled` / `free_on_idle_timeout` | `true` / `300` | suspend capture hooks after API inactivity |
 | `SHARPIT_PANELS_<ID>_ENABLED` / `_READ_ONLY` | `panels={"<id>": {...}}` | on / off | per-panel switches, e.g. `SHARPIT_PANELS_LOGGERS_READ_ONLY=true` |
 
@@ -177,8 +177,8 @@ the panels below; trust `/panels` over this table if they ever disagree:
 | Beans | `GET {api}/beans` | dependency providers and their `dependencies` |
 | Dependencies | `GET {api}/vulnerabilities`, `POST {api}/vulnerabilities/scan`, `POST` and `DELETE {api}/vulnerabilities/triage` | installed distributions against OSV, scored with EPSS; the UI route is `/dependencies`, while the panel id, API routes, CLI commands and settings retain `vulnerabilities` names |
 | Live Memory | `GET {api}/live-memory/footprint`, `POST {api}/live-memory/footprint` (`{"enabled": bool}`) | inspect or pause sharpit's capture hooks; status is available over MCP and CLI, while enable/disable are CLI and route actions only |
-| MCP server | `GET {api}/mcp-server`, `POST {api}/mcp` | MCP for agents: the read tools and `pentest_scan` |
-| CLI | `GET {api}/cli`, `POST {api}/cli/tools/{tool}` | the whole tool catalogue, including the 23 action tools (see Actions below; MCP serves one of them), over plain HTTP. The `sharpit` command-line client runs against this endpoint: it supports the advertised tools plus `tools` and `mcp status|enable|disable` (see Command-line client below; `sharpit --help` for usage) |
+| MCP server | `GET {api}/mcp-server`, `POST {api}/mcp` | MCP for agents: the read tools and five actions |
+| CLI | `GET {api}/cli`, `POST {api}/cli/tools/{tool}` | the whole tool catalogue, including the 27 action tools (see Actions below; MCP serves five of them), over plain HTTP. The `sharpit` command-line client runs against this endpoint: it supports the advertised tools plus `tools` and `mcp status|enable|disable` (see Command-line client below; `sharpit --help` for usage) |
 | Data | `GET {api}/data/repositories`, `GET {api}/data/repositories/{name}` | SQLAlchemy mapped classes: table, primary-key type, relationships. Needs `install(app, models=Base)` and SQLAlchemy 2.0+. MCP: `get_data_repositories` |
 | PostgreSQL | `GET {api}/postgresql`, `POST {api}/postgresql/read` | vital signs, sessions, statements, indexes, tables, vacuum, replication, settings. Read only on the POST, in one read-only transaction with statement and lock timeouts, a read budget and row limits; GET returns the last read. MCP: `get_postgresql_report` |
 | Java Agent, Code Inventory, Code Paths, Side Effects | `GET {api}/java-agent`, `POST {api}/java-agent/sensors/{id}`, `GET {api}/code-inventory[/changes\|/methods\|/dependencies]`, `GET {api}/code-paths[/route\|/beans\|/requests/{id}\|/probes]`, `POST {api}/code-paths/probes[/{id}/stop]`, `DELETE {api}/code-paths/probes/{id}`, `GET {api}/side-effects[/sensor]` | Side Effects shows process, file and opt-in security-sinks rows. The `security-sinks` sensor has two halves: security checks, which need no request values (MD5, MD2 or SHA-1 asked of `hashlib.new`, DES, Triple DES or RC4 in any mode and AES, Blowfish or RC2 in ECB mode asked of `cryptography` or PyCryptodome, and external entities turned on for an `xml.sax` parser; not observed: `hashlib.md5()`, `hashlib.sha1()`, `hashlib.file_digest()`, `hmac`, the digests of other libraries, another cipher in ECB mode, a constructor written in C or Rust such as `AESGCM`, what these libraries ask of themselves, the ciphers of other libraries, `lxml`, another SAX reader, and a handler set on a `pyexpat` parser), and request-value matching (`SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES`, off by default), which checks commands, file paths, SQL statements, expressions given to `eval`, `exec` and `compile`, templates given to Jinja2 as text, and outbound URLs observed through `urllib`, `http.client`/`urllib3`, `httpx`, `httpx2` and `aiohttp`. MCP: `get_side_effects` while a Side Effects sensor records; CLI: `sharpit side-effects`. |
@@ -236,7 +236,7 @@ front of the app can store it with the response.
 ## MCP endpoint (for AI agents)
 
 Off by default. Enable with `SHARPIT_MCP_ENABLED=ON`, then point an MCP client that speaks streamable HTTP at
-`http://127.0.0.1:8000/sharpit/api/mcp` (POST only). It exposes 51 read tools and one action, `pentest_scan` (one in-process GET and OPTIONS probe), as BootUI does: an agent cannot change a logger or clear a buffer through MCP, and runs `pentest_scan` only with the user's approval. The same guard chain applies, so remote agents need the bearer token. Search tools take
+`http://127.0.0.1:8000/sharpit/api/mcp` (POST only). It exposes 52 read tools and five actions, as BootUI does: `pentest_scan` (one in-process GET and OPTIONS probe) and `start_resource_profile`, `stop_resource_profile`, `pin_resource_profile_baseline` and `clear_resource_profile_baseline` (Profile resources). An agent cannot change a logger or clear a buffer through MCP, and runs these five only with the user's approval. The same guard chain applies, so remote agents need the bearer token. Search tools take
 `query` and `limit` (capped by `SHARPIT_MCP_MAX_RESULTS`), and `get_config`, `get_mappings`, `get_loggers` and `get_beans` also `offset`. The names and the read or action split match BootUI 2.3.0
 where BootUI has the same tool; the descriptions are in `website/docs/mcp.md`.
 
@@ -247,7 +247,7 @@ where BootUI has the same tool; the descriptions are in `website/docs/mcp.md`.
 - Database: `get_sql_traces`, `get_sql_trace_insights`, `get_sqlalchemy_statistics`, `get_transactions`,
   `get_database_connection_pools`, `get_database_connection_pool_sizing`, `get_alembic_migrations`,
   `get_postgresql_report`, `get_mysql_report`, `get_oracle_report`.
-- Runtime: `get_health`, `get_threads`, `get_startup_timeline`, `get_scheduled_tasks`, `get_traces`, `get_low_footprint`, `get_metrics`, `get_runtime_insights`, `get_runtime_insight`.
+- Runtime: `get_health`, `get_threads`, `get_startup_timeline`, `get_scheduled_tasks`, `get_traces`, `get_low_footprint`, `get_metrics`, `get_runtime_insights`, `get_runtime_insight`, `get_resource_profile`.
 - AI Framework: `get_ai_overview` (CLI: `ai overview`).
 - Email: `get_emails` (CLI: `mail`).
 - Pentesting: `get_pentest_report` (CLI: `pentest report`; cached report, never probes).
@@ -261,9 +261,9 @@ where BootUI has the same tool; the descriptions are in `website/docs/mcp.md`.
   `get_architecture_report`, `get_architecture_rule_violations`; `get_fastapi_report`,
   `get_fastapi_rule_violations`; `get_fastapi_security`.
 
-### Actions (CLI endpoint only, never MCP)
+### Actions
 
-23 action tools change state, call out or scan. MCP serves one of them, `pentest_scan`; all are reachable through `POST {api}/cli/tools/<tool>`
+27 action tools change state, call out or scan. MCP serves five actions, `pentest_scan` and `start_resource_profile`, `stop_resource_profile`, `pin_resource_profile_baseline` and `clear_resource_profile_baseline`; all are reachable through `POST {api}/cli/tools/<tool>`
 (`SHARPIT_CLI_ENABLED`, on by default), behind the same guard chain; Live Memory controls are also available through its guarded API route, and the CLI endpoint serves every read tool above.
 An action is refused when sharpit is read-only (`SHARPIT_READ_ONLY=true`: "sharpit is read-only via SHARPIT_READ_ONLY=true") or its panel is read-only (`SHARPIT_PANELS_<ID>_READ_ONLY=true`: "Panel is read-only via SHARPIT_PANELS_<ID>_READ_ONLY=true"), and when its panel is disabled; a read tool still answers on a read-only panel.
 
@@ -277,6 +277,10 @@ An action is refused when sharpit is read-only (`SHARPIT_READ_ONLY=true`: "sharp
   one; refused otherwise; switching `security-sinks` on never enables request-value matching, which needs
   `SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true` at startup);
   `start_method_probe` is not advertised.
+- Profile resources (Runtime Insights): `start_resource_profile` samples the stacks of Python threads that are not waiting, about every 50 ms, for
+  `SHARPIT_RESOURCES_JFR_MAX_DURATION` (30 seconds by default; no argument changes it) or until `stop_resource_profile`; `pin_resource_profile_baseline` keeps the
+  last finished session as the baseline of later ones and `clear_resource_profile_baseline` drops it. Ask for approval first, then read
+  `get_resource_profile` (CLI: `resource-profile status|start|stop`, `resource-profile baseline pin|clear`).
 
 Live Memory also accepts `POST {api}/live-memory/footprint` with `{"enabled": bool}`; its `get_low_footprint` status tool is on MCP and CLI, while the two action tools are CLI and route only. `SHARPIT_FREE_ON_IDLE_ENABLED` defaults to `true`; `SHARPIT_FREE_ON_IDLE_TIMEOUT` defaults to 300 seconds.
 

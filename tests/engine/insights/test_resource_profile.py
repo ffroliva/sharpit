@@ -927,15 +927,15 @@ def test_the_two_finished_reports_are_kept_for_a_comparison(own: StackSampler, m
 
     service = _service(own)
     first = _finished(service, monkeypatch, lambda samples: samples.add(None, None))
-    assert service.previous is None
+    assert service.baseline is None
     second = _finished(service, monkeypatch, lambda samples: [samples.add(None, None) for _ in range(3)])
-    assert service.previous is not None
+    assert service.baseline is not None
     assert service.latest is not None
-    assert (service.previous["cpuSamples"], service.latest["cpuSamples"]) == (1, 3)
-    assert (first["comparison"], second["comparison"]) == (None, None)
-    compared = compare_profiles(service.latest, service.previous)
+    assert (service.baseline["cpuSamples"], service.latest["cpuSamples"]) == (1, 3)
+    compared = compare_profiles(service.latest, service.baseline)
     assert compared is not None
     assert compared["deltaCpuSamples"] == 2
+    assert (first["comparison"], second["comparison"]) == (None, compared)
 
 
 def test_metadata_only_exposure_hides_the_frames_and_reads_none(

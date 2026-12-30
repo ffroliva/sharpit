@@ -90,6 +90,15 @@ BASE_CLI_COMMANDS = {
 }
 
 
+MCP_ACTIONS = {  # written out, not read from the code: the actions that MCP may serve
+    "pentest_scan",
+    "start_resource_profile",
+    "stop_resource_profile",
+    "pin_resource_profile_baseline",
+    "clear_resource_profile_baseline",
+}
+
+
 def catalogue_lane_tools() -> tuple[Any, ...]:
     """The tools the implemented lane modules add (``engine/tools04/<id>.py``) in full catalogue order."""
     return panels04.tool_definitions()[0]
@@ -112,7 +121,7 @@ def expected_panel_ids() -> list[str]:
 def expected_mcp_tool_names() -> list[str]:
     return [
         *BASE_MCP_TOOL_NAMES,
-        *(t.name for t in lane_tools() if not t.action or t.name == "pentest_scan"),
+        *(t.name for t in lane_tools() if not t.action or t.name in MCP_ACTIONS),
         "get_low_footprint",
     ]
 

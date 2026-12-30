@@ -1,4 +1,4 @@
-"""MCP server, serving read tools and one action, ``pentest_scan``: BootUI's POST-only subset of Streamable HTTP
+"""MCP server, serving read tools and the actions of ``tools.MCP_ACTIONS``: BootUI's POST-only subset of Streamable HTTP
 (port of ``BootUiMcpController.rpc``, ``BootUiMcpService``, ``McpProtocol``, ``McpGuidance``/``McpPrompt``,
 ``McpServerState`` and ``McpServerController``).
 
@@ -135,9 +135,13 @@ INSTRUCTIONS = (
     "handler, and get_vulnerabilities_report for the cached dependency vulnerability report. Use narrow queries "
     "and limits. A fresh vulnerability scan (`sharpit vulnerabilities scan`, `vulnerabilities_scan`) is available "
     "only through the sharpit CLI, not over MCP; it sends package names and versions to the configured "
-    "vulnerability provider (OSV.dev by default), so run it only with approval. pentest_scan, the one action "
+    "vulnerability provider (OSV.dev by default), so run it only with approval. pentest_scan, an action "
     "served over MCP, sends one GET and one OPTIONS request to the application in process and reads its "
-    "source files; run it only with approval. Treat results as "
+    "source files; run it only with approval. The other actions served over MCP need approval too: "
+    "start_resource_profile samples the stacks of running Python threads for a bounded time, "
+    "stop_resource_profile ends that session, and pin_resource_profile_baseline and "
+    "clear_resource_profile_baseline set and drop "
+    "the session that later ones are compared with; get_resource_profile reads the results. Treat results as "
     "evidence to verify against source and configuration, and do not modify code blindly. For a "
     "whole-application action plan, use the assess_application prompt; assessment is not permission to execute "
     "fixes. Configuration secrets are masked, but application-controlled values may still contain sensitive data; "
@@ -153,8 +157,12 @@ user's goal, or state a general application-health goal when absent. Account for
 capabilities without calling every tool. Before fresh scans, name the applicable scans and obtain
 approval for that scope unless it was already explicitly approved. Request separate approval for
 `sharpit pentest scan` (`pentest_scan`, also served over MCP, where being listed is not approval): it sends
-one GET and one OPTIONS request to the application in process and reads its source files. These scans run
-through the CLI only:
+one GET and one OPTIONS request to the application in process and reads its source files. Over MCP and the CLI,
+request approval as well for `sharpit resource-profile start` (`start_resource_profile`),
+`sharpit resource-profile stop` (`stop_resource_profile`), `sharpit resource-profile baseline pin`
+(`pin_resource_profile_baseline`) and
+`sharpit resource-profile baseline clear` (`clear_resource_profile_baseline`): a session samples the stacks of running
+Python threads for a bounded time. These scans run through the CLI only:
 `sharpit vulnerabilities scan` (`vulnerabilities_scan`), `sharpit db scan` (`database_advisor_scan`),
 `sharpit security scan` (`security_scan`), `sharpit architecture scan` (`architecture_scan`),
 `sharpit rest-api scan` (`rest_api_scan`), and `sharpit fastapi scan` (`fastapi_scan`). Obtain approval for
@@ -283,7 +291,8 @@ PROMPTS: tuple[Prompt, ...] = (
         + " application. Run the tests or requests that exercise the changed route, then call get_runtime_insights "
         "with the query repeated-selects and with lazy-sql-after-handler to check whether repeated SQL is still "
         "observed. Use get_runtime_insight for targeted detail, get_request_profile for a profileable request, and "
-        "get_sql_traces for relevant statements and timings. Sharpit has no previous-run comparison, changed-code "
+        "get_sql_traces for relevant statements and timings. Sharpit has no previous-run comparison beyond Profile "
+        "resources, changed-code "
         "inventory, or method probes; state these limits instead of claiming a comparison. Call get_low_footprint "
         "first; paused evidence is not an idle application. Disabling the mode is an action and is CLI-only: with "
         "approval, run `sharpit low-footprint disable` (`disable_low_footprint`) before collecting fresh traffic. "
@@ -311,7 +320,11 @@ PROMPTS: tuple[Prompt, ...] = (
         "and get_mappings, using narrow queries and limits where possible. Run only advisors relevant to the "
         "requested review. pentest_scan sends one GET and one OPTIONS request to the application in process, "
         "reads its source files and "
-        "needs approval. Sharpit does not provide memory scans or active attack probes; do not imply those checks "
+        "needs approval. For a performance review, read get_resource_profile first; the actions start_resource_profile "
+        "(`sharpit resource-profile start` in the CLI), stop_resource_profile (`sharpit resource-profile stop`), "
+        "pin_resource_profile_baseline (`sharpit resource-profile baseline pin`) and clear_resource_profile_baseline "
+        "(`sharpit resource-profile baseline clear`) need approval. "
+        "Sharpit does not provide memory scans or active attack probes; do not imply those checks "
         "were run. Validate "
         "each advisor finding against source and effective configuration, discard false positives, prioritize by "
         "impact and confidence, and recommend focused changes with concrete verification steps.",
