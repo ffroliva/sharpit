@@ -157,14 +157,12 @@ def _task_state(task: Any) -> str:
 def _collect(ctx: SharpitContext, max_frames: int, cap: int, names_only: bool) -> tuple[list[dict[str, Any]], int]:
     """On the loop: every task but the reader itself and sharpit's own SSE streams."""
     me = asyncio.current_task()
+    tasks = [t for t in asyncio.all_tasks() if t is not me and not t.get_context().get(SSE_TASK, False)]
+    tasks.sort(key=lambda t: t.get_name())
+    # The raw order only picks the MAX_TASKS rows that are masked: masking every name would hold up the host's loop.
     mask_name = _name_masker(ctx)
-    tasks = [
-        (mask_name(t.get_name()), t)
-        for t in asyncio.all_tasks()
-        if t is not me and not t.get_context().get(SSE_TASK, False)
-    ]
-    tasks.sort(key=lambda pair: pair[0])
-    return [task_info(ctx, t, max_frames, names_only=names_only, name=name) for name, t in tasks[:cap]], len(tasks)
+    named = sorted(((mask_name(t.get_name()), t) for t in tasks[:MAX_TASKS]), key=lambda pair: pair[0])
+    return [task_info(ctx, t, max_frames, names_only=names_only, name=name) for name, t in named[:cap]], len(tasks)
 
 
 def _tasks(
