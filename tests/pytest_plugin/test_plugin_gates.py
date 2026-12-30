@@ -953,3 +953,34 @@ for _test_name in _SQLALCHEMY_REQUIRED_TESTS:
     if util.find_spec("sqlalchemy") is None:
         _test_function = pytest.mark.skip(reason="requires SQLAlchemy")(_test_function)
     globals()[_test_name] = _test_function
+
+
+def test_gate_checks_stay_in_process_except_sitecustomize(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cost pin (TS-003): only the sitecustomize early-attach test spawns a subprocess pytest."""
+    import ast
+
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    sites = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "runpytest_subprocess"
+    ]
+    assert len(sites) <= 1, f"test_plugin_gates.py has {len(sites)} runpytest_subprocess call sites (expected <= 1)"
+
+    subprocesses = 0
+    real_subprocess = pytester.runpytest_subprocess
+
+    def counted(*args: object, **kwargs: object) -> object:
+        nonlocal subprocesses
+        subprocesses += 1
+        return real_subprocess(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(pytester, "runpytest_subprocess", counted)
+    test_terminal_summary_block_rendered(pytester)
+    test_committed_dismissals_are_honoured(pytester)
+    test_plugin_hook_raises_session_continues(pytester, "phase", False, False)
+    assert subprocesses == 0, f"gate checks spawned {subprocesses} subprocess pytest runs"
