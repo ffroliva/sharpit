@@ -128,9 +128,10 @@ def pytest_runtest_makereport(item: Any, call: Any) -> Any:
         test.budget = budget
         from sharpit.engine import sqla
 
-        sqla.apply_relationship_facts(test)
-        sqla.apply_unbounded_read_facts(test)
-        relativize_sql_locations(test, item.config.rootpath)
+        if report_obj.when == "call":
+            sqla.apply_relationship_facts(test)
+            sqla.apply_unbounded_read_facts(test)
+            relativize_sql_locations(test, item.config.rootpath)
         teardown = report_obj.when == "teardown"
         # the call's findings are in its own report already
         reported = {finding["fingerprint"] for finding in test.findings} if teardown else set[str]()
