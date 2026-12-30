@@ -387,6 +387,10 @@ def test_url_match_text_and_url_of_parity_over_awkward_urls() -> None:
         "https://[fe80::1]/a?q=alice",
         "HTTP://API.Example.COM:80/a;m=1?k1&k2=alice&",
         "http://h.example/a%00b?k%001=v%001",
+        "http://h.example/a?",
+        "http://h.example/a??",
+        "http://h.example/a?#frag",
+        "http://h.example/" + "a" * (MAX_FIRST_LINE - 18) + "?q=alice",  # the cut leaves an empty query
     ]
     for raw in urls:
         parsed = Url.of(raw)
@@ -397,6 +401,7 @@ def test_url_match_text_and_url_of_parity_over_awkward_urls() -> None:
         b"GET http://user:pw@Target.Example:80/a;m=1?q=alice#frag HTTP/1.1\r\nHost: x\r\n\r\n",
         b"GET //evil.example/path?q=alice HTTP/1.1\r\nHost: api.example.com\r\n\r\n",
         b"GET /items? HTTP/1.1\r\nHost: api.example.com\r\n\r\n",
+        b"GET http://h.example/items? HTTP/1.1\r\nHost: h.example\r\n\r\n",
         b"GET /items#frag HTTP/1.1\r\nHost: api.example.com\r\n\r\n",
         b"CONNECT target.example:443 HTTP/1.1\r\n\r\n",
         b"OPTIONS * HTTP/1.1\r\n\r\n",
@@ -404,6 +409,23 @@ def test_url_match_text_and_url_of_parity_over_awkward_urls() -> None:
     for line in lines:
         parsed = Url.from_request_line(conn, line)
         assert send_match_text(conn, line) == (parsed.text if parsed is not None else None)
+
+
+@pytest.mark.parametrize(
+    ("event", "args"),
+    [
+        ("urllib.Request", ("http://h.example/alice-x?", None, None, "GET")),
+        ("http.client.send", (_HostConn("proxy.local", 8080), b"GET http://h.example/alice-x? HTTP/1.1\r\n\r\n")),
+    ],
+)
+def test_a_url_with_an_empty_query_keeps_its_target(event: str, args: tuple[Any, ...]) -> None:
+    req = RequestInfo("r1", "ctx", "GET", "/", None, 0, None, scope={"query_string": b"q=alice-x"})
+    token = REQUEST.set(req)
+    try:
+        sensor = SecuritySinksSensor(SinkMatcher("ctx", on=True, owner=lambda _s: "app:fn"))
+        assert [row["target"] for row in sensor.record(event, args)] == ["http://h.example/{q}"]
+    finally:
+        REQUEST.reset(token)
 
 
 def test_sensor_redacts_query_before_slash_and_absolute_form_proxy() -> None:
