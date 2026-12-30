@@ -322,19 +322,26 @@ class EngineRegistry:
             url = sync.url
             host = f"{url.host}:{url.port}" if url.host and url.port else url.host or ""
             name = f"{url.get_backend_name()}+{sync.dialect.driver}://{host}/{url.database or ''}"
-            name = self._masker.mask_text(name) or name
+            name = self._masker.mask_name(name)
             taken = set(self._names.values())
             unique, n = name, 1
             while unique in taken:
                 n += 1
                 unique = f"{name}#{n}"
             self._names[sync] = unique
+            self._pool_names.setdefault(sync.pool, unique)  # ``dispose()`` can replace it before anybody asks
             self.seen_any = True
             self._bases[sync] = name
             self._snapshot = tuple((weakref.ref(key), value) for key, value in self._names.items())
+        from sharpit.engine.sqla import leases as _leases
+
+        _leases.observe(sync.pool)
 
     def holds(self, engine: object) -> bool:
-        return any(ref() is engine for ref, _ in self._snapshot)
+        for ref, _ in self._snapshot:  # noqa: SIM110 - runs per transaction; ``any`` adds a generator
+            if ref() is engine:
+                return True
+        return False
 
     def name_of_pool(self, pool: object) -> str | None:
         """The display name of the registered engine that owns ``pool`` (what the connection-pools panel shows).

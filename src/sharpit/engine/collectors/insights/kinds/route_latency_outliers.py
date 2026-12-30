@@ -6,15 +6,18 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from sharpit.engine.capture import outbound
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
 from sharpit.engine.collectors.insights.requests import Request, project_requests
 from sharpit.engine.collectors.insights.snapshot import Snapshot
 from sharpit.engine.collectors.insights.sql_readability import read_statement
 from sharpit.engine.collectors.insights.text import counted, millis
+from sharpit.engine.sqltext import MASK
 
 KIND = "route-latency-outliers"
 TITLE = "Slow route outliers vs. baseline"
 MINIMUM_TIER = "REQUEST_ID"
+UNKNOWN = "unknown"  # a cell whose value was not measured
 READS: frozenset[str] = frozenset({"http"})
 OPTIONAL_READS: frozenset[str] = frozenset({"sql", "connection", "cache", "rest-client", "orm"})
 IMPLEMENTED = True
@@ -24,12 +27,24 @@ MIN_PRELIMINARY_WARM_REQUESTS = 2
 MIN_OUTLIER_MULTIPLIER = 4
 MIN_OUTLIER_DELTA_NANOS = 100_000_000
 MAX_DISTINGUISHING_SQL_SHAPES = 5
+MAX_OUTLIER_CANDIDATES = 3
+MIN_UNATTRIBUTED_GAP_NANOS = 50_000_000
 COLUMNS = ["Dimension", "Outlier", "Baseline", "Delta"]
 CHECKS = [
     "Open the outlier request in Live Activity to inspect its timeline and the Compared with baseline request card.",
     "Compare the distinguishing SQL shapes, cache misses, and outbound calls between the outlier and the "
     "baseline request.",
 ]
+# BootUI's texts count the connection wait as recorded; here it is not measured, so it is a possible cause
+POOL_WAIT = "A wait for a pooled connection is not measured and can be part of it (see `pool-demand`)."
+UNATTRIBUTED_CHECK = (
+    f"Most of the latency gap is outside recorded SQL and HTTP client calls. {POOL_WAIT} Also check handler CPU work "
+    "(such as password hashing or serialization) and unrecorded I/O."
+)
+UNATTRIBUTED_CHECK_NO_HTTP = (
+    f"Most of the latency gap is outside recorded SQL. {POOL_WAIT} Also check handler CPU work (such as password "
+    "hashing or serialization), outbound HTTP calls, and other unrecorded I/O."
+)
 
 
 @dataclass
@@ -46,20 +61,36 @@ class _Metrics:
     cache_misses: int = 0
     rest_calls: int = 0
     rest_nanos: int = 0
+    ai_nanos: int = 0
+    messaging_nanos: int = 0
     orm: bool = False
     orm_flushes: int = 0
     orm_auto_flushes: int = 0
+    orm_unknown_flushes: int = 0
+    orm_incomplete: bool = False  # a session does not know its statements or its flush time
+    orm_flush_nanos: int = 0
+    orm_statement_nanos: int = 0
     orm_entities_measured: bool = False
     orm_entities_unmeasured: bool = False
+    orm_entities_bound: bool = False  # the peak is at least orm_max_entities
     orm_max_entities: int = 0
 
     @classmethod
     def of(cls, request: Request) -> _Metrics:
         result = cls()
         for source, add in _METRIC_ADDITIONS.items():
-            for event in request.children[source]:
+            for event in request.children.get(source, ()):
                 add(result, event)
         return result
+
+
+def _is_sql_write(event: dict[str, object]) -> bool:
+    if event.get("failed") is True or event.get("provenance") not in {"EXECUTION", "PREPARATION"}:
+        return False
+    text = event.get("sql")
+    # by verb, not by table: a quoted table name is masked. The journal holds the lexer's shape under every exposure
+    # (no literal, no comment), so ";" separates statements
+    return isinstance(text, str) and any(read_statement(part).is_write for part in text.split(";"))
 
 
 def _add_sql(result: _Metrics, event: dict[str, object]) -> None:
@@ -97,14 +128,28 @@ def _add_rest(result: _Metrics, event: dict[str, object]) -> None:
     result.rest_nanos += max(0, _integer(event.get("durationNanos")))
 
 
+def _add_ai(result: _Metrics, event: dict[str, object]) -> None:
+    result.ai_nanos += max(0, _integer(event.get("durationNanos")))
+
+
+def _add_messaging(result: _Metrics, event: dict[str, object]) -> None:
+    result.messaging_nanos += max(0, _integer(event.get("durationNanos")))
+
+
 def _add_orm(result: _Metrics, event: dict[str, object]) -> None:
     result.orm = True
     result.orm_flushes += _integer(event.get("flushes"))
     result.orm_auto_flushes += _integer(event.get("partialFlushes"))
+    result.orm_unknown_flushes += _integer(event.get("unknownFlushes"))
+    result.orm_incomplete |= event.get("statementsIncomplete") is True
+    for nanos in ("flushNanos", "partialFlushNanos", "unknownFlushNanos"):
+        result.orm_flush_nanos += max(0, _integer(event.get(nanos)))
+    result.orm_statement_nanos += max(0, _integer(event.get("statementNanos")))
     entities = _integer(event.get("entitiesInContext"), -1)
     if entities >= 0:
         result.orm_entities_measured = True
         result.orm_max_entities = max(result.orm_max_entities, entities)
+        result.orm_entities_bound |= event.get("entitiesLowerBound") is True
     else:
         result.orm_entities_unmeasured = True
 
@@ -114,8 +159,25 @@ _METRIC_ADDITIONS: dict[str, Callable[[_Metrics, dict[str, object]], None]] = {
     "connection": _add_connection,
     "cache": _add_cache,
     "rest-client": _add_rest,
+    "ai": _add_ai,
+    "messaging": _add_messaging,
     "orm": _add_orm,
 }
+
+
+@dataclass(frozen=True, slots=True)
+class _SelectedOutlier:
+    outlier: Request
+    baseline: Request
+    target_metrics: _Metrics
+    baseline_metrics: _Metrics
+    highlights: list[str]
+    rows: list[list[str]]
+    unattributed_nanos: int
+    cohort_count: int
+    outlier_count: int
+    warm_p50_nanos: int
+    status_class: int
 
 
 def _integer(value: object, default: int = 0) -> int:
@@ -128,6 +190,19 @@ def _signed(value: int) -> str:
 
 def _signed_ms(nanos: int) -> str:
     return ("+" if nanos >= 0 else "-") + millis(abs(nanos))
+
+
+def _safe_method(request: Request) -> bool:
+    return (request.method or "").upper() in {"GET", "HEAD"}
+
+
+def _writing_requests(warm: list[Request]) -> set[str]:
+    """The ids of the unsafe-method requests that ran or prepared a write, read once for every candidate."""
+    return {
+        r.request_id
+        for r in warm
+        if not _safe_method(r) and any(_is_sql_write(event) for event in r.children.get("sql", ()))
+    }
 
 
 def _shape_diffs(target: _Metrics, baseline: _Metrics) -> list[tuple[str, int, int]]:
@@ -144,9 +219,25 @@ def _shape_diffs(target: _Metrics, baseline: _Metrics) -> list[tuple[str, int, i
     ]
 
 
+def _explained_delta_nanos(target: _Metrics, base: _Metrics, snapshot: Snapshot, *, sql_verified: bool) -> int:
+    """The time the outlier spent more in recorded work. A source without an event holds zero nanos on both sides."""
+    deltas = [
+        ("connection", target.connection_wait - base.connection_wait),
+        ("rest-client", target.rest_nanos - base.rest_nanos),
+        ("ai", target.ai_nanos - base.ai_nanos),
+        ("messaging", target.messaging_nanos - base.messaging_nanos),
+        ("orm", target.orm_flush_nanos - base.orm_flush_nanos),
+    ]
+    if sql_verified:
+        deltas.append(("sql", target.sql_nanos - base.sql_nanos))
+    else:
+        deltas.append(("orm", target.orm_statement_nanos - base.orm_statement_nanos))
+    return sum(max(0, delta) for source, delta in deltas if snapshot.available(source))
+
+
 def _compare(
     slowest: Request, baseline: Request, p50: int, target: _Metrics, base: _Metrics, snapshot: Snapshot
-) -> tuple[list[str], list[list[str]]]:
+) -> tuple[list[str], list[list[str]], int]:
     rows = [
         [
             "Request",
@@ -166,7 +257,23 @@ def _compare(
         source_highlights, source_rows = difference(target, base, snapshot)
         highlights.extend(source_highlights)
         rows.extend(source_rows)
-    return highlights, rows
+    sql_verified = snapshot.available("sql") and not target.unverified_sql and not base.unverified_sql
+    explained = _explained_delta_nanos(target, base, snapshot, sql_verified=sql_verified)
+    total_delta = max(0, (slowest.duration_nanos or 0) - (baseline.duration_nanos or 0))
+    unattributed = max(0, total_delta - explained)
+    unmeasured_sql = target.unverified_sql and not target.orm
+    mostly_unattributed = (
+        bool(highlights)
+        and not unmeasured_sql
+        and not (target.orm_incomplete or base.orm_incomplete)  # part of the gap may be theirs
+        and total_delta > 0
+        and unattributed >= MIN_UNATTRIBUTED_GAP_NANOS
+        and explained * 2 < total_delta
+    )
+    if mostly_unattributed:
+        highlights.append(f"+{millis(unattributed)} ms outside recorded child calls")
+        rows.append(["Unattributed gap (ms)", "—", "—", f"+{millis(unattributed)}"])
+    return highlights, rows, unattributed if mostly_unattributed else 0
 
 
 def _sql_diff(target: _Metrics, base: _Metrics, snapshot: Snapshot) -> tuple[list[str], list[list[str]]]:
@@ -193,7 +300,10 @@ def _sql_diff(target: _Metrics, base: _Metrics, snapshot: Snapshot) -> tuple[lis
         return [f"+{counted(delta, 'SQL execution')} ({_signed_ms(nanos)} ms)"], rows
     if nanos >= 10_000_000:
         return [f"{_signed_ms(nanos)} ms in SQL"], rows
-    return ([f"different SQL query shape `{shapes[0][0]}`"] if shapes else []), rows
+    if not shapes:
+        return [], rows
+    shape = shapes[0][0]  # a mask inside the sentence would hide the highlights after it
+    return ["different SQL query shape" + ("" if MASK in shape else f" `{shape}`")], rows
 
 
 def _connection_diff(target: _Metrics, base: _Metrics, snapshot: Snapshot) -> tuple[list[str], list[list[str]]]:
@@ -243,23 +353,37 @@ def _orm_diff(target: _Metrics, base: _Metrics, snapshot: Snapshot) -> tuple[lis
     highlights: list[str] = []
     rows: list[list[str]] = []
     flushes, auto = target.orm_flushes - base.orm_flushes, target.orm_auto_flushes - base.orm_auto_flushes
-    if flushes or auto:
+    if not (_flushes_known(target) and _flushes_known(base)):
+        rows.append(["ORM (flushes / auto-flushes)", _flush_counts(target), _flush_counts(base), UNKNOWN])
+    elif flushes or auto:
         rows.append(
             [
-                "Hibernate (flushes / auto-flushes)",
-                f"{target.orm_flushes} / {target.orm_auto_flushes}",
-                f"{base.orm_flushes} / {base.orm_auto_flushes}",
+                "ORM (flushes / auto-flushes)",
+                _flush_counts(target),
+                _flush_counts(base),
                 f"{_signed(flushes)} flushes, {_signed(auto)} auto-flushes",
             ]
         )
         if auto > 0:
             highlights.append(f"+{counted(auto, 'auto-flush', 'auto-flushes')}")
         elif flushes > 0:
-            highlights.append(f"+{counted(flushes, 'Hibernate flush', 'Hibernate flushes')}")
+            highlights.append(f"+{counted(flushes, 'ORM flush', 'ORM flushes')}")
     entity_highlights, entity_rows = _orm_entity_diff(target, base)
     highlights.extend(entity_highlights)
     rows.extend(entity_rows)
     return highlights, rows
+
+
+def _flushes_known(metrics: _Metrics) -> bool:
+    return not (metrics.orm_incomplete or metrics.orm_unknown_flushes)
+
+
+def _flush_counts(metrics: _Metrics) -> str:
+    return f"{metrics.orm_flushes} / {metrics.orm_auto_flushes}" if _flushes_known(metrics) else UNKNOWN
+
+
+def _entity_peak(metrics: _Metrics) -> str:
+    return f"{'at least ' if metrics.orm_entities_bound else ''}{metrics.orm_max_entities}"
 
 
 def _orm_entity_diff(target: _Metrics, base: _Metrics) -> tuple[list[str], list[list[str]]]:
@@ -272,34 +396,102 @@ def _orm_entity_diff(target: _Metrics, base: _Metrics) -> tuple[list[str], list[
     ):
         delta = target.orm_max_entities - base.orm_max_entities
         if delta:
+            bound = target.orm_entities_bound or base.orm_entities_bound  # the difference of two bounds bounds nothing
             rows.append(
-                ["Peak entities in context", str(target.orm_max_entities), str(base.orm_max_entities), _signed(delta)]
+                [
+                    "Peak entities in context",
+                    _entity_peak(target),
+                    _entity_peak(base),
+                    UNKNOWN if bound else _signed(delta),
+                ]
             )
-            if delta > 0 and not highlights:
+            if delta > 0 and not bound:
                 highlights.append(f"+{counted(delta, 'entity', 'entities')} in context")
     return highlights, rows
 
 
-def _outlier_pair(warm: list[Request]) -> tuple[Request, Request, int, int, int] | None:
-    warm_2xx = [r for r in warm if r.status is not None and 200 <= r.status < 300]
-    if len(warm_2xx) < MIN_PRELIMINARY_WARM_REQUESTS:
+def _slowest_successful(warm: list[Request], max_count: int) -> list[Request]:
+    top: list[Request] = []
+    for req in warm:
+        if req.status is None or not (200 <= req.status < 400):
+            continue
+        dur = req.duration_nanos or 0
+        insert_at = len(top)
+        while insert_at > 0 and dur >= (top[insert_at - 1].duration_nanos or 0):
+            insert_at -= 1
+        if insert_at < max_count:
+            top.insert(insert_at, req)
+            if len(top) > max_count:
+                top.pop()
+    return top
+
+
+def _slowest_across_cohorts(warm: list[Request], max_per_cohort: int, writing: set[str]) -> list[Request]:
+    by_cohort: dict[int, list[Request]] = {}
+    for req in warm:
+        if req.status is None or not (200 <= req.status < 400):
+            continue
+        key = (req.status // 100) * 10 + (req.request_id in writing)
+        by_cohort.setdefault(key, []).append(req)
+    candidates: list[Request] = []
+    for cohort in by_cohort.values():
+        candidates.extend(_slowest_successful(cohort, max_per_cohort))
+    candidates.sort(key=lambda r: r.duration_nanos or 0, reverse=True)
+    return candidates
+
+
+def _comparable_cohort(candidate: Request, warm: list[Request], writing: set[str]) -> list[Request] | None:
+    status_class = (candidate.status or 0) // 100
+    status_cohort = [r for r in warm if r.status is not None and r.status // 100 == status_class]
+    if len(status_cohort) < MIN_PRELIMINARY_WARM_REQUESTS:
         return None
-    p50 = sorted(r.duration_nanos or 0 for r in warm_2xx)[(len(warm_2xx) - 1) // 2]
+    if _safe_method(candidate):
+        return status_cohort
+    has_sql_writes = candidate.request_id in writing
+    matching = [r for r in status_cohort if (r.request_id in writing) == has_sql_writes]
+    if len(matching) >= MIN_PRELIMINARY_WARM_REQUESTS:
+        return matching
+    return None if has_sql_writes else status_cohort
+
+
+def _evaluate_candidate(
+    candidate: Request, warm: list[Request], writing: set[str], snapshot: Snapshot
+) -> _SelectedOutlier | None:
+    cohort = _comparable_cohort(candidate, warm, writing)
+    if cohort is None:
+        return None
+    p50 = sorted(r.duration_nanos or 0 for r in cohort)[(len(cohort) - 1) // 2]
     threshold = max(p50 * MIN_OUTLIER_MULTIPLIER, p50 + MIN_OUTLIER_DELTA_NANOS)
-    slowest = max(enumerate(warm), key=lambda pair: (pair[1].duration_nanos or 0, pair[0]))[1]
-    if (slowest.duration_nanos or 0) < threshold:
+    if (candidate.duration_nanos or 0) < threshold:
         return None
-    candidates = [r for r in warm_2xx if r is not slowest]
-    if not candidates:
+    others = [r for r in cohort if r is not candidate]
+    if not others:
         return None
-    baseline = min(enumerate(candidates), key=lambda pair: (abs((pair[1].duration_nanos or 0) - p50), -pair[0]))[1]
-    return slowest, baseline, p50, threshold, len(warm_2xx)
+    baseline = min(enumerate(others), key=lambda pair: (abs((pair[1].duration_nanos or 0) - p50), -pair[0]))[1]
+    target_metrics, baseline_metrics = _Metrics.of(candidate), _Metrics.of(baseline)
+    highlights, rows, unattributed = _compare(candidate, baseline, p50, target_metrics, baseline_metrics, snapshot)
+    if not highlights:
+        return None
+    outlier_count = sum((r.duration_nanos or 0) >= threshold for r in cohort)
+    return _SelectedOutlier(
+        outlier=candidate,
+        baseline=baseline,
+        target_metrics=target_metrics,
+        baseline_metrics=baseline_metrics,
+        highlights=highlights,
+        rows=rows,
+        unattributed_nanos=unattributed,
+        cohort_count=len(cohort),
+        outlier_count=outlier_count,
+        warm_p50_nanos=p50,
+        status_class=(candidate.status or 0) // 100,
+    )
 
 
 def evaluate(snapshot: Snapshot) -> Evaluation:
     by_route: dict[str, list[Request]] = defaultdict(list)
     eligible = 0
-    for request in project_requests(snapshot, "sql", "connection", "cache", "rest-client", "orm"):
+    for request in project_requests(snapshot, "sql", "connection", "cache", "rest-client", "orm", "ai", "messaging"):
         by_route[request.route].append(request)
     findings: list[Finding] = []
     for route, requests in by_route.items():
@@ -307,52 +499,77 @@ def evaluate(snapshot: Snapshot) -> Evaluation:
             continue
         warm = requests[1:]
         eligible += len(warm)
-        if not (comparison := _outlier_pair(warm)):
+        writing = _writing_requests(warm)
+        top_slow = _slowest_across_cohorts(warm, MAX_OUTLIER_CANDIDATES, writing)
+        if not top_slow:
             continue
-        finding = _route_finding(route, warm, comparison, snapshot)
-        if finding is not None:
-            findings.append(finding)
+        selected = next(
+            (hit for candidate in top_slow if (hit := _evaluate_candidate(candidate, warm, writing, snapshot))), None
+        )
+        if selected is None:
+            continue
+        overall_max = max(
+            (r.duration_nanos or 0 for r in warm if r.status is not None and 200 <= r.status < 400), default=0
+        )
+        findings.append(_route_finding(route, warm, selected, overall_max, snapshot))
     return Evaluation(eligible, findings)
 
 
 def _route_finding(
     route: str,
     warm: list[Request],
-    comparison: tuple[Request, Request, int, int, int],
+    selected: _SelectedOutlier,
+    overall_max_warm_nanos: int,
     snapshot: Snapshot,
-) -> Finding | None:
-    slowest, baseline, p50, threshold, warm_2xx_count = comparison
-    target_metrics, baseline_metrics = _Metrics.of(slowest), _Metrics.of(baseline)
-    highlights, rows = _compare(slowest, baseline, p50, target_metrics, baseline_metrics, snapshot)
-    if not highlights:
-        return None
-    limitations = _limitations(snapshot, target_metrics, baseline_metrics)
-    sufficient = warm_2xx_count >= MIN_WARM_REQUESTS
-    sentence = _finding_sentence(route, slowest, baseline, p50, warm_2xx_count, highlights, sufficient)
+) -> Finding:
+    slowest = selected.outlier
+    baseline = selected.baseline
+    limitations = _limitations(snapshot, selected.target_metrics, selected.baseline_metrics)
+    sufficient = selected.cohort_count >= MIN_WARM_REQUESTS
+    cohort_label = "warm 3xx request" if selected.status_class == 3 else "warm 2xx request"
+    request_noun = "slowest request" if (slowest.duration_nanos or 0) >= overall_max_warm_nanos else "slow request"
+    sentence = _finding_sentence(
+        route,
+        slowest,
+        baseline,
+        selected.warm_p50_nanos,
+        selected.cohort_count,
+        cohort_label,
+        request_noun,
+        selected.highlights,
+        sufficient,
+    )
+    checks = list(CHECKS)
+    if selected.unattributed_nanos >= MIN_UNATTRIBUTED_GAP_NANOS:
+        checks.append(UNATTRIBUTED_CHECK if snapshot.available("rest-client") else UNATTRIBUTED_CHECK_NO_HTTP)
     return Finding(
         route,
         route,
         sufficient,
         sentence,
         len(warm),
-        sum((request.duration_nanos or 0) >= threshold for request in warm),
-        CHECKS,
+        selected.outlier_count,
+        checks,
         [slowest.request_id, baseline.request_id],
         COLUMNS,
-        rows,
+        selected.rows,
         limitations,
     )
 
 
 def _limitations(snapshot: Snapshot, target: _Metrics, baseline: _Metrics) -> list[str]:
     result: list[str] = []
-    if int(snapshot.status.get("evictedEvents", 0)) != 0:
+    if not snapshot.first_request_is_cold:
         result.append(
             "Events were evicted or cleared, so the route's first retained request may not be its cold first "
             "request in this run."
         )
     if target.unverified_sql or baseline.unverified_sql:
-        result.append("Unverified SQL preparations do not establish JDBC execution counts or database time.")
+        result.append("Unverified SQL preparations do not establish DBAPI execution counts or database time.")
+    if not snapshot.available("rest-client"):
+        result.append("Outbound HTTP calls are not recorded, so their time is not compared here.")
+    elif target.rest_calls or baseline.rest_calls:
+        result.append(outbound.LIMITATION)
     return result
 
 
@@ -362,18 +579,20 @@ def _finding_sentence(
     baseline: Request,
     p50: int,
     count: int,
+    cohort_label: str,
+    request_noun: str,
     highlights: list[str],
     sufficient: bool,
 ) -> str:
     if sufficient:
         return (
-            f"On `{route}`, slowest request `{slowest.request_id}` took "
+            f"On `{route}`, {request_noun} `{slowest.request_id}` took "
             f"{millis(slowest.duration_nanos or 0)} ms against "
             f"{millis(baseline.duration_nanos or 0)} ms in warm baseline `{baseline.request_id}` "
-            f"(warm median {millis(p50)} ms across {counted(count, 'warm 2xx request')}): {', '.join(highlights)}."
+            f"(warm median {millis(p50)} ms across {counted(count, cohort_label)}): {', '.join(highlights)}."
         )
     return (
         f"On `{route}`, request `{slowest.request_id}` took {millis(slowest.duration_nanos or 0)} ms against "
         f"{millis(baseline.duration_nanos or 0)} ms in `{baseline.request_id}` ({', '.join(highlights)}), over "
-        f"{counted(count, 'warm 2xx request')}; comparing against a warm baseline needs {MIN_WARM_REQUESTS}."
+        f"{counted(count, cohort_label)}; comparing against a warm baseline needs {MIN_WARM_REQUESTS}."
     )

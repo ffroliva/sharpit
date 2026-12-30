@@ -13,11 +13,13 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from sharpit.engine import sqla as _sqla
-from sharpit.engine.capture.correlation import INTERNAL, REQUEST
+from sharpit.engine.capture.correlation import INTERNAL, REQUEST, TEST
 from sharpit.engine.sources import dispatch  # the module, not its names: dispatch imports this package
 from sharpit.engine.sqla import _lock
 from sharpit.engine.sqla import connections as _connections
+from sharpit.engine.sqla import leases as _leases
 from sharpit.engine.sqla import orm as _orm
+from sharpit.engine.sqla import session_events as _session_events
 from sharpit.engine.sqla.dialect_source import connection_dialect
 from sharpit.engine.sqla.inspect import EngineRegistry
 from sharpit.engine.sqla.orm import (
@@ -37,7 +39,8 @@ if TYPE_CHECKING:
     from sharpit.engine.context import SharpitContext
 
 STATEMENT_EVENTS = ("before_cursor_execute", "after_cursor_execute", "handle_error")
-POOL_EVENTS = ("checkout", "checkin")  # the connection journal event: follow a connection, offer it when released
+# the connection journal event: follow a connection, offer it when released, drop it when detached
+POOL_EVENTS = ("checkout", "checkin", "detach")
 DISCOVERY_EVENT = "engine_connect"
 DISCOVERY_PANELS = (
     "alembic",
@@ -45,10 +48,12 @@ DISCOVERY_PANELS = (
     "health",
     "postgresql",
     "mysql",
+    "oracle",
     "database-advisor",
     "sqlalchemy-statistics",
 )  # panels that read the registered engines
 START_KEY = "sharpit_sql_start"
+_ORM_MODULE = "sqlalchemy.orm"
 
 _discovery_contexts: weakref.WeakValueDictionary[str, SharpitContext] = weakref.WeakValueDictionary()
 # what the listener reads per event: a plain tuple, refreshed on every change (iterating the dict is slow)
@@ -84,9 +89,10 @@ def before_cursor_execute(
     try:
         if INTERNAL.get():
             return
-        _record_relationship(context)
+        if TEST.get() is not None:  # inline: outside a test session there is no relationship to record
+            _record_relationship(context)
         targets = dispatch.recording(conn.engine)  # routed once here; the after hook delivers to the same targets
-        if not targets and dispatch.session_sink() is None:
+        if not targets and dispatch.session_sink() is None and getattr(conn, _session_events.OWNER, None) is None:
             return
         start = (time.perf_counter_ns(), targets)
         if context is not None:
@@ -130,9 +136,14 @@ def _emit(
     rowcount: int,
     error: BaseException | None,
     batch_size: int | None = None,
+    context: Any = None,
 ) -> None:
     started, targets = state
     duration = time.perf_counter_ns() - started
+    if getattr(conn, _session_events.OWNER, None) is not None:  # inline: Core pays one lookup
+        _session_events.statement(conn, duration, context)
+        if not targets and dispatch.session_sink() is None:
+            return  # nobody else takes the statement
     try:
         connection_id: str | None = hex(id(conn.connection.dbapi_connection))
     except Exception:  # noqa: BLE001 - an invalidated connection has no DBAPI connection
@@ -162,10 +173,12 @@ def after_cursor_execute(
     conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool
 ) -> None:
     try:
-        start = _pop_start(conn, context)
+        start = None if context is None else context.__dict__.pop("_sharpit_start", None)  # inline: the usual case
+        if start is None:
+            start = _pop_start(conn, context)
         if start is not None:
             parameters, rows = _named(parameters, context, executemany)
-            _emit(start, conn, statement, parameters, executemany, getattr(cursor, "rowcount", -1), None, rows)
+            _emit(start, conn, statement, parameters, executemany, getattr(cursor, "rowcount", -1), None, rows, context)
     except Exception as exc:  # noqa: BLE001
         dispatch.routing_failed(exc)
 
@@ -174,12 +187,15 @@ def handle_error(exception_context: Any) -> None:
     try:
         context = exception_context.execution_context
         conn = exception_context.connection
-        start = _pop_start(conn, context) if conn is not None else None
+        if conn is None:  # no connection: a connect failed, or a pre-ping
+            _connections.failed(exception_context)
+            return
+        start = _pop_start(conn, context)
         if start is not None:
             error = exception_context.sqlalchemy_exception or exception_context.original_exception
             executemany = bool(getattr(context, "executemany", False))
             parameters, rows = _named(exception_context.parameters, context, executemany)
-            _emit(start, conn, exception_context.statement or "", parameters, executemany, -1, error, rows)
+            _emit(start, conn, exception_context.statement or "", parameters, executemany, -1, error, rows, context)
     except Exception as exc:  # noqa: BLE001
         dispatch.routing_failed(exc)
 
@@ -191,13 +207,14 @@ _LISTENERS: dict[str, Callable[..., None]] = {
     "handle_error": handle_error,
     "checkout": _connections.checkout,
     "checkin": _connections.checkin,
+    "detach": _connections.detach,
 }
 
 
-def _records_connections(ctx: SharpitContext) -> bool:
-    """Whether ``ctx``'s journal is configured for ``connection`` (BootUI ``journal.records(CONNECTION)``)."""
+def _journals(ctx: SharpitContext, source: str) -> bool:
+    """Whether ``ctx``'s journal is configured for ``source`` (BootUI ``journal.records(CONNECTION)``)."""
     journal = ctx.capture.journal
-    return journal is not None and (journal.sources is None or _connections.SOURCE in journal.sources)
+    return journal is not None and (journal.sources is None or source in journal.sources)
 
 
 def _target(sa: Any, name: str) -> Any:
@@ -213,7 +230,7 @@ def _sync_listeners() -> None:
     sa = _sqla.sqlalchemy_module()
     if sa is None:
         return
-    followed = any(_records_connections(c) for c in _statement_contexts.values())
+    followed = any(_journals(c, _connections.SOURCE) for c in _statement_contexts.values())
     wanted = {
         DISCOVERY_EVENT: bool(_discovery_contexts),
         **dict.fromkeys(STATEMENT_EVENTS, bool(_statement_contexts) or _session),
@@ -224,8 +241,13 @@ def _sync_listeners() -> None:
         present = sa.event.contains(target, name, fn)
         if wanted[name] and not present:
             sa.event.listen(target, name, fn)
+            if name == POOL_EVENTS[-1]:
+                _leases.follow()
         elif present and not wanted[name]:
             sa.event.remove(target, name, fn)
+    if not followed:
+        _leases.forget()
+    _session_events.sync(sa, any(_journals(c, _session_events.SOURCE) for c in _statement_contexts.values()))
 
 
 def _rollback_add(
@@ -277,6 +299,8 @@ def add(ctx: SharpitContext, *, statements: bool, discovery: bool) -> bool:
         if isinstance(registry, EngineRegistry):
             for engine in ctx.engines:
                 registry.add(engine)
+            for _, engine in registry.engines():
+                _leases.observe(engine.pool)
         if statements:
             _attached_contexts.add(ctx.context_id)
     return True
@@ -285,7 +309,8 @@ def add(ctx: SharpitContext, *, statements: bool, discovery: bool) -> bool:
 def remove(ctx: SharpitContext) -> None:
     with _lock:
         dispatch.remove_context(ctx)
-        _statement_contexts.pop(ctx.context_id, None)
+        if _statement_contexts.pop(ctx.context_id, None) is not None:
+            ctx.capture.connections_interrupted = True
         _discovery_contexts.pop(ctx.context_id, None)
         _sync_listeners()
 
@@ -323,7 +348,7 @@ def attach_session() -> bool:
         _session = True
         _sync_listeners()
         sa = _sqla.sqlalchemy_module()
-        orm = sys.modules.get("sqlalchemy.orm")
+        orm = sys.modules.get(_ORM_MODULE)
         if sa is not None and orm is not None and not sa.event.contains(orm.Mapper, "load", _mapper_load):
             sa.event.listen(orm.Mapper, "load", _mapper_load)
     return True
@@ -334,7 +359,7 @@ def detach_session() -> None:
     with _lock:
         _session = False
         sa = _sqla.sqlalchemy_module()
-        orm = sys.modules.get("sqlalchemy.orm")
+        orm = sys.modules.get(_ORM_MODULE)
         if sa is not None and orm is not None and sa.event.contains(orm.Mapper, "load", _mapper_load):
             sa.event.remove(orm.Mapper, "load", _mapper_load)
         _unbounded_read_missing_capture.clear()
@@ -360,6 +385,24 @@ def following_connections(ctx: SharpitContext) -> bool:
     with _lock:
         armed = attached()
         return ctx.context_id in _statement_contexts and all(armed[name] for name in POOL_EVENTS)
+
+
+def following_sessions(ctx: SharpitContext) -> bool:
+    """Whether the ORM session listeners run for ``ctx``: the ``orm`` journal event can be produced."""
+    with _lock:
+        sa = _sqla.sqlalchemy_module()
+        return sa is not None and ctx.context_id in _statement_contexts and _session_events.attached(sa)
+
+
+def sessions_unavailable_reason(ctx: SharpitContext) -> str | None:
+    """Why no ORM session is recorded though SQLAlchemy is there and not suspended, else ``None``."""
+    if ctx.capture.sql_trace is None:  # the session listeners come with the statement listeners
+        return f"{_sqla.tracing_unavailable_reason(ctx) or 'The SQL Trace panel is disabled'}."
+    if _sqla.sqlalchemy_module() is None or _sqla.SQLALCHEMY in ctx.capture.suspended_sources:
+        return None
+    if _ORM_MODULE not in sys.modules:
+        return "sqlalchemy.orm is not imported by this application."
+    return None if following_sessions(ctx) else "sqlalchemy.orm was imported after the listeners were attached."
 
 
 def following_statements(ctx: SharpitContext) -> bool:

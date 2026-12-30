@@ -136,3 +136,47 @@ def test_explain_after_an_unreadable_route_is_best_effort():
     unreadable = SecuredRoute((), "(any)", "app.routes:Custom", opaque=True, path_regex=None)
     items = SecuredRoute(("GET",), "/items", "app.main:items", path_regex="^/items$")
     assert explain(_model(unreadable, items), "GET", "/items", "/sharpit")["bestEffort"] is True
+
+
+def test_no_authentication_mechanism_is_reported_as_none_found() -> None:
+    model = _model(_route(), _route(unknown=True, path="/custom"))
+    report = security_report(model)
+    assert "authenticationMechanismFound" in report
+    assert report["authenticationMechanismFound"] is False
+    assert report["springSecurityPresent"] is True
+
+    endpoints = endpoints_report(model)
+    assert "authenticationMechanismFound" in endpoints
+    assert endpoints["authenticationMechanismFound"] is False
+    assert endpoints["springSecurityPresent"] is True
+
+    absent_report = security_report(None)
+    assert "authenticationMechanismFound" in absent_report
+    assert absent_report["authenticationMechanismFound"] is False
+    assert absent_report["springSecurityPresent"] is False
+
+    absent_endpoints = endpoints_report(SecurityModel(False, (), (), (), ()))
+    assert "authenticationMechanismFound" in absent_endpoints
+    assert absent_endpoints["authenticationMechanismFound"] is False
+    assert absent_endpoints["springSecurityPresent"] is False
+
+
+def test_authentication_mechanism_found_with_security_dependency() -> None:
+    model = _model(_route(SecurityScheme(BEARER, True, ())))
+    report = security_report(model)
+    assert "authenticationMechanismFound" in report
+    assert report["authenticationMechanismFound"] is True
+    assert report["springSecurityPresent"] is True
+
+    endpoints = endpoints_report(model)
+    assert "authenticationMechanismFound" in endpoints
+    assert endpoints["authenticationMechanismFound"] is True
+    assert endpoints["springSecurityPresent"] is True
+
+    optional_model = _model(_route(SecurityScheme(BEARER, False, ())))
+    assert security_report(optional_model)["authenticationMechanismFound"] is True
+    assert endpoints_report(optional_model)["authenticationMechanismFound"] is True
+
+    backend_model = _model(_route(), backends=("app.auth.JWTBackend",))
+    assert security_report(backend_model)["authenticationMechanismFound"] is True
+    assert endpoints_report(backend_model)["authenticationMechanismFound"] is True

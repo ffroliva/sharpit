@@ -357,7 +357,7 @@ def test_mysql_restore_failure_invalidates() -> None:
 
 
 def test_other_dialect_read_only_unavailable() -> None:
-    conn = _RecordingConn(dialect=_FakeDialect(name="oracle"))
+    conn = _RecordingConn(dialect=_FakeDialect(name="mssql"))
 
     result, ran = _read(conn)
 

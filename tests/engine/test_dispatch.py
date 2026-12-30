@@ -6,7 +6,8 @@ Every case is derived: the routing rules moved out of ``sqla`` unchanged (they h
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+import sys
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
@@ -17,6 +18,8 @@ from fastapi import FastAPI  # noqa: E402
 from sharpit import install  # noqa: E402
 from sharpit.engine import sqla  # noqa: E402
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST, TEST, RequestInfo  # noqa: E402
+from sharpit.engine.capture.frames import is_application_frame  # noqa: E402
+from sharpit.engine.capture.sqltrace import MAX_CALL_SITE_FRAMES  # noqa: E402
 from sharpit.engine.sources import dispatch  # noqa: E402
 from sharpit.engine.sources.dispatch import SqlEvent  # noqa: E402
 from sharpit.engine.sqla import listeners as sqla_listeners  # noqa: E402
@@ -254,3 +257,57 @@ def test_context_paused_or_suspended_between_routing_and_recording_records_nothi
     dispatch.deliver(_event("select 'suspended'"), targets)
     assert _sql(handle) == []
     assert sites == []
+
+
+def _non_app_executor() -> Callable[[int, Any, Any], Any]:
+    namespace: dict[str, Any] = {}
+    source = (
+        "def execute_nested(depth, conn, statement):\n"
+        "    if depth <= 1:\n"
+        "        return conn.execute(statement)\n"
+        "    return execute_nested(depth - 1, conn, statement)\n"
+    )
+    exec(compile(source, "<library>", "exec"), namespace)
+    return namespace["execute_nested"]
+
+
+def test_sqla_listener_finds_application_frame_at_last_counted_depth() -> None:
+    engine = sa.create_engine("sqlite://")
+    handle = _install(engines=[engine])
+    recorder = handle.context.capture.sql_trace
+    assert recorder is not None
+
+    sqla_depths: list[int] = []
+
+    def measure_depth(*_args: object) -> None:
+        frame = sys._getframe(1)  # noqa: SLF001 - SQLAlchemy dispatcher frame directly above after_cursor_execute
+        depth = 0
+        while frame is not None and not is_application_frame(frame.f_code.co_filename):
+            depth += 1
+            frame = frame.f_back
+        sqla_depths.append(depth)
+
+    sa.event.listen(sa.engine.Engine, "after_cursor_execute", measure_depth)
+    try:
+        with engine.connect() as conn:
+            conn.execute(sa.text("select 0"))
+    finally:
+        sa.event.remove(sa.engine.Engine, "after_cursor_execute", measure_depth)
+
+    assert len(sqla_depths) == 1
+    pad = MAX_CALL_SITE_FRAMES - 1 - sqla_depths[0]
+    assert pad >= 1
+
+    execute_nested = _non_app_executor()
+    recorder.clear()
+    with engine.connect() as conn:
+        execute_nested(pad, conn, sa.text("select 64"))
+        execute_nested(pad + 1, conn, sa.text("select 65"))
+
+    entries = recorder.report([])["entries"]
+    assert len(entries) == 2
+    site_at_64 = entries[1]["callSite"]
+    site_at_65 = entries[0]["callSite"]
+    assert site_at_64 is not None
+    assert site_at_64.startswith(f"{__name__}:test_sqla_listener_finds_application_frame_at_last_counted_depth:")
+    assert site_at_65 is None

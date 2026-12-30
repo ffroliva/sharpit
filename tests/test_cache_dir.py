@@ -12,7 +12,7 @@ def test_no_cache_write_lands_in_the_cwd(pytester: pytest.Pytester) -> None:
     pytester.makeconftest(
         f"""
 import sys
-sys.path.insert(0, {str(repo_root)!r})
+sys.path[:0] = [{str(repo_root)!r}, {str(repo_root / "tests")!r}]
 from tests.conftest import pytest_sessionstart
 """
     )
@@ -46,7 +46,7 @@ def test_the_session_hook_runs_without_the_cache_plugin(pytester: pytest.Pyteste
     pytester.makeconftest(
         f"""
 import sys
-sys.path.insert(0, {str(repo_root)!r})
+sys.path[:0] = [{str(repo_root)!r}, {str(repo_root / "tests")!r}]
 from tests.conftest import pytest_sessionstart
 """
     )

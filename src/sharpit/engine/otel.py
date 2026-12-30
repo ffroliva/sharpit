@@ -15,6 +15,7 @@ from typing import Any, Protocol
 
 NO_SDK = "OpenTelemetry SDK is not imported by this application"
 NOT_SDK_PROVIDER = "The global tracer provider is not an SDK TracerProvider"
+_TRACE_MODULE = "opentelemetry.trace"
 _MISSING = object()
 
 
@@ -28,7 +29,7 @@ def otel_sdk() -> Any | None:
 
 
 def _sdk_provider() -> Any | None:
-    trace = sys.modules.get("opentelemetry.trace")
+    trace = sys.modules.get(_TRACE_MODULE)
     if otel_sdk() is None or trace is None:
         return None
     # The getter may load OTEL_PYTHON_TRACER_PROVIDER's entry point and install it.
@@ -48,9 +49,20 @@ def _sdk_provider() -> Any | None:
     return provider if callable(getattr(provider, "add_span_processor", None)) else None
 
 
+def current_span() -> Any | None:
+    """The span in flight in this context, else ``None``; never imports OTel."""
+    trace, context_api = sys.modules.get(_TRACE_MODULE), sys.modules.get("opentelemetry.context")
+    try:
+        if trace is None or (context_api is not None and not context_api.get_current()):
+            return None
+        return trace.get_current_span()
+    except Exception:  # noqa: BLE001 - a host's tracing never changes what is recorded
+        return None
+
+
 def current_trace_id() -> str | None:
     """The trace id (32 lower-case hex) of the span in flight in this context, else ``None``; never imports OTel."""
-    trace = sys.modules.get("opentelemetry.trace")
+    trace = sys.modules.get(_TRACE_MODULE)
     if trace is None:
         return None
     context_api = sys.modules.get("opentelemetry.context")

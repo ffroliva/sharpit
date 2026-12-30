@@ -15,19 +15,20 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from vulnfakes import FakeOpener, Reply, fixture_text
 
 import sharpit.engine.collectors.vulns.service as vuln_service
 from conftest import SideEffectGuard, golden
 from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.collectors.vulns.deadline import ScanDeadline
 from sharpit.engine.collectors.vulns.epss import EpssClient
-from sharpit.engine.collectors.vulns.inventory import Package
+from sharpit.engine.collectors.vulns.inventory import InventoryRead, Package
 from sharpit.engine.collectors.vulns.osv import ADVISORY_MAX_BYTES, OsvClient
+from sharpit.engine.collectors.vulns.provider import ScanOutcome
 from sharpit.engine.collectors.vulns.service import OPERATION, VulnerabilityService, _valid_withdrawal  # pyright: ignore[reportPrivateUsage]
 from sharpit.engine.collectors.vulns.vex import CycloneDxVexFile, VulnerabilityTriage
 from sharpit.engine.singleflight import ActionBusy, SingleFlight
 from sharpit.settings import SharpitSettings
+from vulns.vulnfakes import FakeOpener, Reply, fixture_text
 
 JINJA = Package("jinja2", "3.1.3", None)
 FLASK = Package("flask", "3.0.0", None)
@@ -104,7 +105,11 @@ class FakeOsv:
 
 
 def service(
-    osv: FakeOsv, packages: list[Package], state_dir: Path, flight: SingleFlight | None = None, **settings: Any
+    osv: FakeOsv,
+    packages: list[Package] | InventoryRead,
+    state_dir: Path,
+    flight: SingleFlight | None = None,
+    **settings: Any,
 ) -> VulnerabilityService:
     configured = SharpitSettings(**settings)
     timeout = configured.vulnerabilities_request_timeout
@@ -112,7 +117,7 @@ def service(
         configured,
         OsvClient("http://osv.test", timeout, osv.opener),
         EpssClient("http://epss.test", timeout, osv.opener),
-        lambda: list(packages),
+        lambda: packages if isinstance(packages, InventoryRead) else list(packages),
         DismissalStore(state_dir),
         flight or SingleFlight(),
     )
@@ -594,8 +599,9 @@ def test_scan_releases_lock_after_unexpected_opener_exception(tmp_state_dir: Pat
     flight = SingleFlight()
     svc = service(osv, [JINJA], tmp_state_dir, flight)
     osv.opener.handler = lambda _request: RuntimeError("fake opener failure")
-    with pytest.raises(RuntimeError, match="fake opener failure"):
-        svc.scan()
+    failed = svc.scan()["scan"]
+    assert failed["status"] == "ERROR"
+    assert failed["message"] == "OSV.dev scan failed because of an unexpected provider error."
     assert flight.active == ""
     osv.opener.handler = osv.__call__
     assert svc.scan()["scan"]["status"] == "SCANNED"
@@ -721,12 +727,156 @@ def test_epss_deadline_keeps_earlier_scores_and_marks_only_expired_scan_partial(
     assert "The vulnerability scan did not complete within its configured limits." in report["evidence"]["limitations"]
 
 
+class _SteppedClock:
+    now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_epss_deadline_joins_the_other_limitations_in_one_sentence(
+    tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    clock = _SteppedClock()
+    monkeypatch.setattr(vuln_service, "ScanDeadline", lambda timeout: ScanDeadline(timeout, clock))
+    doc = {
+        "id": "V-1",
+        "aliases": ["CVE-2024-00001"],
+        "database_specific": {"severity": "HIGH"},
+        "affected": [{"package": {"ecosystem": "PyPI", "name": JINJA.name}, "versions": [JINJA.version]}],
+    }
+    osv = FakeOsv(ids={JINJA.name: ["V-1"]}, docs={"V-1": doc})
+    original = osv.__call__
+
+    def answer(request: urllib.request.Request) -> Reply:
+        if urllib.parse.urlsplit(request.full_url).path != "/data/v1/epss":
+            return original(request)
+        clock.now = 3.0
+        return 200, json.dumps({"data": []})
+
+    osv.opener.handler = answer
+    packages = [JINJA, Package("requests", "2.0.0", None)]
+    svc = service(osv, packages, tmp_state_dir, vulnerabilities_scan_timeout=2.0, vulnerabilities_max_packages=1)
+    message = svc.scan()["scan"]["message"]
+    assert message.startswith(
+        "Scan completed against OSV.dev, but configured package or advisory limits were applied; "
+        "the scan deadline was reached. EPSS: "
+    )
+
+
+def test_deadline_passing_between_the_provider_and_epss_is_partial(
+    tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    clock = _SteppedClock()
+    monkeypatch.setattr(vuln_service, "ScanDeadline", lambda timeout: ScanDeadline(timeout, clock))
+    svc = service(FakeOsv(), [JINJA], tmp_state_dir, vulnerabilities_scan_timeout=2.0)
+    provider_scan = svc.provider.scan
+
+    def scan_then_expire(request):
+        outcome = provider_scan(request)
+        clock.now = 3.0
+        return outcome
+
+    monkeypatch.setattr(svc.provider, "scan", scan_then_expire)
+    scan = svc.scan()["scan"]
+    assert scan["status"] == "PARTIAL"
+    assert scan["message"] == "Scan completed against OSV.dev, but the scan deadline was reached."
+
+
 def test_empty_inventory(tmp_state_dir: Path):
     osv = FakeOsv()
     report = service(osv, [], tmp_state_dir).scan()
     assert (report["scan"]["status"], report["scan"]["message"]) == (
         "SCANNED",
         "No PyPI distributions were discovered to scan.",
+    )
+    assert osv.opener.requests == []
+
+
+ONE_UNREADABLE = "1 installed distribution could not be read and is missing from this inventory."
+TWO_UNREADABLE = "2 installed distributions could not be read and are missing from this inventory."
+
+
+# ported: OsvVulnerabilityScannerTests.completedNoMatchEvidenceDoesNotClaimCompleteInventoryCoverage
+# new: the scan is PARTIAL and says how many distributions are missing, where BootUI's status stays SCANNED
+@pytest.mark.parametrize(("unreadable", "text"), [(1, ONE_UNREADABLE), (2, TWO_UNREADABLE)])
+def test_an_unreadable_distribution_makes_a_clean_scan_partial(unreadable: int, text: str, tmp_state_dir: Path):
+    report = service(FakeOsv(), InventoryRead([JINJA], unreadable), tmp_state_dir).scan()
+    assert report["scan"]["status"] == "PARTIAL"
+    assert report["scan"]["message"] == f"Scan completed against OSV.dev. {text}"
+    assert report["evidence"]["coverageComplete"] is False
+    assert report["evidence"]["limitations"] == [
+        f"Dependency inventory coverage is incomplete: {text.partition(' and ')[0]}."
+    ]
+    coverage = report["coverage"]
+    assert coverage["status"] == "INCOMPLETE"
+    assert (coverage["archivesFound"], coverage["archivesIdentified"]) == (1 + unreadable, 1)
+    assert coverage["archivesUnidentified"] == unreadable
+    assert (coverage["unidentifiedArchives"], coverage["unidentifiedArchivesTruncated"]) == ([], True)
+
+
+# the genuine case: an inventory read in full stays complete
+def test_an_inventory_read_in_full_is_a_complete_scan(tmp_state_dir: Path):
+    report = service(FakeOsv(), InventoryRead([JINJA]), tmp_state_dir).scan()
+    assert (report["scan"]["status"], report["scan"]["message"]) == ("SCANNED", "Scan completed against OSV.dev.")
+    assert (report["coverage"]["status"], report["evidence"]["limitations"]) == ("COMPLETE", [])
+
+
+# new: nobody knows how many distributions a folder holds that could not be listed, so it is named as a folder
+@pytest.mark.parametrize(
+    ("unreadable", "folders", "text"),
+    [
+        (1, 1, "1 folder of the Python path could not be read and is missing from this inventory."),
+        (2, 2, "2 folders of the Python path could not be read and are missing from this inventory."),
+        (
+            3,
+            1,
+            "2 installed distributions and 1 folder of the Python path could not be read and are missing from this "
+            "inventory.",
+        ),
+    ],
+)
+def test_a_folder_that_could_not_be_listed_makes_a_clean_scan_partial(
+    unreadable: int, folders: int, text: str, tmp_state_dir: Path
+):
+    svc = service(FakeOsv(), InventoryRead([JINJA], unreadable, folders), tmp_state_dir)
+    before, report = svc.report(), svc.scan()
+    assert before["scan"]["message"].endswith(f"known vulnerabilities. {text}")
+    assert report["scan"]["status"] == "PARTIAL"
+    assert report["scan"]["message"] == f"Scan completed against OSV.dev. {text}"
+    assert report["evidence"]["limitations"] == [
+        f"Dependency inventory coverage is incomplete: {text.partition(' and are ')[0].partition(' and is ')[0]}."
+    ]
+    assert report["coverage"]["status"] == "INCOMPLETE"
+
+
+def test_an_empty_inventory_with_an_unlisted_folder_names_the_folder(tmp_state_dir: Path):
+    scan = service(FakeOsv(), InventoryRead([], 1, 1), tmp_state_dir).scan()["scan"]
+    assert scan["status"] == "PARTIAL"
+    assert "1 folder of the Python path could not be read" in scan["message"]
+
+
+def test_the_report_before_a_scan_counts_unreadable_distributions(tmp_state_dir: Path):
+    svc = service(FakeOsv(), InventoryRead([JINJA], 2), tmp_state_dir)
+    for report in (svc.report(), svc.report()):  # the second one uses the inventory kept by the first
+        assert report["scan"]["status"] == "NOT_SCANNED"
+        assert report["scan"]["message"].endswith(f"known vulnerabilities. {TWO_UNREADABLE}")
+        assert report["coverage"]["status"] == "INCOMPLETE"
+
+
+def test_an_unreadable_distribution_leaves_a_failed_scan_an_error(tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch):
+    svc = service(FakeOsv(), InventoryRead([JINJA], 1), tmp_state_dir)
+    monkeypatch.setattr(svc.provider, "scan", lambda _request: ScanOutcome.error("Scan failed.", 0, []))
+    scan = svc.scan()["scan"]
+    assert (scan["status"], scan["message"]) == ("ERROR", f"Scan failed. {ONE_UNREADABLE}")
+
+
+def test_an_inventory_without_a_readable_distribution_is_not_a_finished_scan(tmp_state_dir: Path):
+    osv = FakeOsv()
+    scan = service(osv, InventoryRead([], 1), tmp_state_dir).scan()["scan"]
+    assert (scan["status"], scan["message"]) == (
+        "PARTIAL",
+        f"No PyPI distributions were discovered to scan. {ONE_UNREADABLE}",
     )
     assert osv.opener.requests == []
 

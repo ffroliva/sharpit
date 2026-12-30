@@ -17,14 +17,19 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
+from sharpit.engine.capture.route_totals import RouteTotalsSnapshot
+from sharpit.engine.sqla.leases import OpenConnections, Pools
 from sharpit.settings_registry import JOURNAL_SOURCES
 
 if TYPE_CHECKING:
+    from sharpit.engine.collectors.insights.orm_totals import OrmTotals
     from sharpit.engine.collectors.insights.requests import Request, RequestIndex
+    from sharpit.engine.collectors.insights.transaction_windows import TransactionWindows
 
-# W7 A2 (#134), W5a P-http, P-sql, P-exception, W7 E, P-log, P-connection, L3.9 P-transaction
+# W7 A2 (#134), W5a P-http, P-sql, P-exception, W7 E, P-log, P-connection, L3.9 P-transaction, the ORM session events,
+# the garbage-collection pauses, the outgoing HTTP calls
 PRODUCED_SOURCES: frozenset[str] = frozenset(
-    {"ai", "connection", "exception", "http", "log", "mail", "sql", "transaction"}
+    {"ai", "connection", "exception", "gc", "http", "log", "mail", "orm", "rest-client", "sql", "transaction"}
 )
 
 
@@ -71,9 +76,17 @@ class Snapshot:
     loss_horizon: int | None = None  # the latest start of an evicted or cleared unit-of-work event; None while none
     clears: int = 0
     http_suspended: bool = False
+    cleared_events: bool = False
     sql_capture_recorded: bool = True
     sql_capture_complete: bool = True
     open_transactions: tuple[dict[str, object], ...] = ()
+    pools: Pools = Pools()  # ``poolFacts``
+    open_connections: OpenConnections = OpenConnections()  # ``openConnections``: read before the journal
+    # how many of a source's first records the journal kept only because they failed or were slow. A statistic over
+    # ``records`` leaves them out; ``requests`` has none: every request that started after the loss horizon is retained.
+    reserved: Mapping[str, int] = field(default_factory=dict[str, int])
+    # the run's requests per route at the moment ``records`` was read; None while http is no evidence here
+    route_totals: RouteTotalsSnapshot | None = None
 
     @cached_property
     def request_index(self) -> RequestIndex:
@@ -82,8 +95,23 @@ class Snapshot:
 
         return RequestIndex(self.records.get("http", ()), self.loss_horizon)
 
+    @cached_property
+    def orm_totals(self) -> dict[str, OrmTotals]:
+        """Each request's ORM session totals by request id, summed once however many kinds read them."""
+        from sharpit.engine.collectors.insights.orm_totals import totals_by_request  # noqa: PLC0415 - as above
+
+        return totals_by_request(self)
+
+    @cached_property
+    def transaction_windows(self) -> dict[str, TransactionWindows]:
+        """The transactions of each request that has one, by request id, placed once however many kinds read them."""
+        from sharpit.engine.collectors.insights.transaction_windows import windows_by_request  # noqa: PLC0415 - as above
+
+        return windows_by_request(self)
+
     @property
     def requests(self) -> tuple[Request, ...]:
+        """The requests whose work was recorded; ``request_index.all_requests`` has the others that were kept."""
         return self.request_index.requests
 
     @property
@@ -91,7 +119,7 @@ class Snapshot:
         """http events were recorded but none kept its request id (the exposure withheld them). A request left out
         before a loss kept its id, so it is not this."""
         index = self.request_index
-        return not index.requests and not index.left_out and bool(self.records.get("http"))
+        return not index.all_requests and not index.left_out and bool(self.records.get("http"))
 
     def journaled(self, source: str) -> bool:
         """BootUI ``records``: the journal records ``source`` (a source with its panel off is still journaled)."""
@@ -119,6 +147,16 @@ class Snapshot:
             return self.shared_pools(data_source)
         except Exception:  # noqa: BLE001 - as ``pool_size``: unknown is not shared
             return None
+
+    @property
+    def unsampled(self) -> int:
+        """The requests that sampling left out: their routine work is in no record."""
+        return int(self.status.get("unsampledRequests", 0))
+
+    @property
+    def first_request_is_cold(self) -> bool:
+        """Whether each route's first retained request is the first it served in this run (``firstRequestIsCold``)."""
+        return int(self.status.get("evictedEvents", 0)) == 0 and self.clears == 0
 
     def dropped(self, source: str) -> int:
         return int(self.status["dropped"].get(source, 0))
@@ -154,9 +192,14 @@ def project(
     unarmed = frozenset(enabled_produced) - set(produced) - set(disabled)
     hidden = {s: off for s in produced if (off := hidden_panels(s, panel_enabled))}
     completeness: dict[str, int] = {}
-    status, records, newest, horizon = journal.view([s for s in produced if s not in hidden], completeness=completeness)
+    totals: list[RouteTotalsSnapshot] = []
+    status, records, newest, horizon = journal.view(
+        [s for s in produced if s not in hidden], completeness=completeness, totals=totals
+    )
+    # BootUI's journal refuses an event of a disabled source without counting it; sharpit's counts it, so it is left out
+    dropped = {s: n for s, n in status["dropped"].items() if s in enabled or s not in JOURNAL_SOURCES}
     return Snapshot(
-        status,
+        {**status, "dropped": dropped, "droppedEvents": sum(dropped.values())},
         records,
         newest,
         ai_token_threshold,
@@ -168,4 +211,7 @@ def project(
         horizon,
         completeness["clears"],
         bool(completeness["httpSuspended"]),
+        bool(completeness.get("clearedEvents", 0)),
+        reserved={s: completeness.get(f"reserved:{s}", 0) for s in records},
+        route_totals=totals[0] if "http" in records else None,
     )

@@ -1,6 +1,7 @@
 <script lang="ts">
   import PanelShell from '../components/PanelShell.svelte';
   import { errorText, get } from '../lib/api';
+  import { requestsNotCheckedNotice } from '../lib/sampling';
   import type {
     Panel,
     SideEffectsReport,
@@ -193,6 +194,15 @@
     (summary?.sensors ?? []).filter((s) => s.state === 'recording').length,
   );
 
+  const summaryNotChecked = $derived(
+    summary?.available ? requestsNotCheckedNotice(summary.requestsNotSampled) : null,
+  );
+
+  function sensorNotChecked(report: SideEffectsSensorReport | null | undefined): string | null {
+    if (!report?.available) return summaryNotChecked;
+    return requestsNotCheckedNotice(report.requestsNotSampled) ?? summaryNotChecked;
+  }
+
   function canLoadSensor(sensor: SideEffectsSensor): boolean {
     return sensor.state !== 'not-available';
   }
@@ -271,7 +281,7 @@
   function apartLabel(sensor: SideEffectsSensor): string {
     if (sensor.id === 'thread-locals') return 'Holders not resolved';
     if (sensor.id === 'security-sinks') return 'Requested by libraries';
-    return sensor.id === 'thread-activity' ? 'Libraries and the JDK' : 'Class path, JDK, and logging';
+    return sensor.id === 'thread-activity' ? 'Libraries and the standard library' : 'Import path, standard library, and logging';
   }
 
   function sensorRows(report: SideEffectsSensorReport | null): SideEffectsRow[] {
@@ -543,6 +553,9 @@
         that blocked an event loop, reported, never refused. Thread activity rows show the threads and executors a
         route started, and those still running when its request ended; never what a thread holds.
       </p>
+      {#if summaryNotChecked}
+        <p class="notice warn sm side-effects-not-checked" role="status">{summaryNotChecked}</p>
+      {/if}
       {#if summary.limitations && summary.limitations.length > 0}
         <details class="side-effects-limitations">
           <summary>What these sensors cannot see ({summary.limitations.length})</summary>
@@ -605,8 +618,13 @@
               <div class="empty" role="status"><p class="muted">Loading…</p></div>
             {:else if sensorReports[sensor.id]}
               {#if !sensorRows(sensorReports[sensor.id]).length && sensor.state === 'recording'}
+                {@const emptyNotice = sensor.id === 'security-sinks' ? sensorNotChecked(sensorReports[sensor.id]) : null}
                 <div class="side-effects-empty">
-                  <p class="muted">{emptyText(sensor)}</p>
+                  <p class="muted">{emptyText(sensor)}</p>{#if emptyNotice}
+                    <p class="notice warn sm side-effects-empty-not-checked" role={summaryNotChecked ? undefined : 'status'}>
+                      {emptyNotice}
+                    </p>
+                  {/if}
                 </div>
               {:else if sensorRows(sensorReports[sensor.id]).length}
                 {#each sections(sensorReports[sensor.id]) as sec (sec.id)}
@@ -683,6 +701,13 @@
   }
   .side-effects-limitations {
     margin-top: var(--s3);
+  }
+  .side-effects-not-checked,
+  .side-effects-empty-not-checked {
+    margin-top: var(--s2);
+    padding: var(--s2);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
   }
   .side-effects-limitations summary {
     cursor: pointer;

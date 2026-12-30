@@ -6,14 +6,15 @@ Every string in the facts was masked when the sink recorded it; the writers add 
 from __future__ import annotations
 
 import json
-import os
 import xml.etree.ElementTree as ET
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from sharpit.engine.advisors.report import severity_counts
 from sharpit.engine.advisors.rules import SEVERITIES, severity_rank
 from sharpit.engine.testsession.facts import PHASES, PhaseFacts, TestFacts
+from sharpit.engine.testsession.files import replace_text
 from sharpit.engine.testsession.filters import FILTER_RULES
 from sharpit.engine.testsession.gates import ADVISOR as TEST_RUNTIME  # its findings already failed their test
 from sharpit.engine.testsession.outcome import (
@@ -115,18 +116,8 @@ def render(
     }
 
 
-def _write_atomic(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f"{path.name}.tmp")
-    try:
-        temporary.write_text(text, encoding="utf-8")
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def write_json(path: Path, data: dict[str, Any]) -> None:
-    """UTF-8, ``indent=2``, atomic (a temporary file, then ``os.replace``); serialised before anything is touched."""
+def json_text(data: dict[str, Any]) -> str:
+    """``data`` as indented JSON, each character XML cannot hold replaced."""
 
     def clean(value: Any) -> Any:
         if isinstance(value, str):
@@ -139,7 +130,12 @@ def write_json(path: Path, data: dict[str, Any]) -> None:
             return {clean(key): clean(item) for key, item in mapping.items()}
         return value
 
-    _write_atomic(path, json.dumps(clean(data), indent=2, ensure_ascii=False) + "\n")
+    return json.dumps(clean(data), indent=2, ensure_ascii=False) + "\n"
+
+
+def write_json(path: Path, data: dict[str, Any]) -> None:
+    """UTF-8, ``indent=2``, atomic (a temporary file, then ``os.replace``); serialised before anything is touched."""
+    replace_text(path, json_text(data))
 
 
 def clean_text(text: str) -> str:
@@ -155,27 +151,49 @@ def finding_fails(finding: dict[str, Any], fail_on: str) -> bool:
     return finding["advisor"] == TEST_RUNTIME or severity_rank(finding["severity"]) <= severity_rank(fail_on)
 
 
+def gate_verdict(gate: Mapping[str, Any]) -> Literal["PASS", "VIOLATION", "NOT_ASSESSED"]:
+    """The verdict of one entry of ``runtimeGate`` that may be masked: a declared secret can hold the name of a status.
+    The count is a number and PASS is shorter than what is masked, so only these two are read."""
+    if gate["affected"]:
+        return "VIOLATION"
+    return "PASS" if gate["status"] == "PASS" else "NOT_ASSESSED"
+
+
+def _runtime_gate_case(suite: ET.Element, gate: dict[str, Any], *, report_only: bool) -> bool:
+    """One testcase for a gated kind; whether it fails. A kind that was not assessed fails in every mode."""
+    case = ET.SubElement(suite, "testcase", classname="sharpit.runtime-gate", name=gate["kind"])
+    text = clean_text("\n".join([*gate["callSites"], *gate["details"]]))
+    verdict = gate_verdict(gate)
+    if verdict == "PASS" or (verdict == "VIOLATION" and report_only):
+        ET.SubElement(case, "system-out").text = text
+        return False
+    told = f"affected: {gate['affected']}" if verdict == "VIOLATION" else gate["reason"]
+    ET.SubElement(case, "failure", type=gate["status"], message=clean_text(told)).text = text
+    return True
+
+
 def write_junit(path: Path, data: dict[str, Any], *, allow_unknown: bool) -> None:
     """Spec §7.2: one testcase per finding plus ``sharpit.status``; reads only ``data``."""
     suite = ET.Element("testsuite", name="sharpit")
     cases = 0
     failures = 0
+    report_only = data.get("mode") == "report-only"
     for finding in data["findings"]:
         case = ET.SubElement(suite, "testcase", classname=finding["advisor"], name=finding["fingerprint"])
         cases += 1
         properties = ET.SubElement(case, "properties")
         ET.SubElement(properties, "property", name="severity", value=finding["severity"])
-        if finding_fails(finding, data["gates"]["failOnSeverity"]):
-            if data.get("mode") == "report-only":
-                continue
+        if finding_fails(finding, data["gates"]["failOnSeverity"]) and not report_only:
             failure = ET.SubElement(case, "failure", type=finding["ruleId"], message=clean_text(finding["message"]))
             failure.text = clean_text(finding["target"])
             failures += 1
+    for gate in data.get("runtimeGate", ()):
+        cases += 1
+        failures += _runtime_gate_case(suite, gate, report_only=report_only)
     status = data["status"]
     case = ET.SubElement(suite, "testcase", classname="sharpit", name="sharpit.status")
     cases += 1
     unknown = data.get("unknownReasons", data["statusReasons"] if status == "unknown" else [])
-    report_only = data.get("mode") == "report-only"
     if (report_only and unknown and not allow_unknown) or (
         not report_only and (status == "fail" or (status == "unknown" and not allow_unknown))
     ):
@@ -187,4 +205,4 @@ def write_junit(path: Path, data: dict[str, Any], *, allow_unknown: bool) -> Non
     suite.set("failures", str(failures))
     suite.set("errors", "0")
     ET.indent(suite)
-    _write_atomic(path, f'<?xml version="1.0" encoding="UTF-8"?>\n{ET.tostring(suite, encoding="unicode")}\n')
+    replace_text(path, f'<?xml version="1.0" encoding="UTF-8"?>\n{ET.tostring(suite, encoding="unicode")}\n')

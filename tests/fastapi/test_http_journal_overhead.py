@@ -44,5 +44,6 @@ def test_http_journal_request_overhead_budget():
         loop.close()
     journal = on_handle.context.capture.journal
     assert journal is not None
+    assert journal.sampler is None, "this budget is for a request that is recorded in full"
     assert journal.status()["recorded"].get("http", 0) >= REQUESTS, "the http event never ran: the number means nothing"
     check_budget("http journal event per request", result, BUDGET_MS * 1e6, "ms", 1e6)

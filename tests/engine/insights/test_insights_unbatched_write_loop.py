@@ -104,12 +104,12 @@ def test_unbatched_write_loop_requires_ten_single_executions_in_two_requests() -
     finding = findings[0]
     assert finding["status"] == "OBSERVED"
     assert finding["sentence"] == (
-        "`POST /api/orders` ran one write statement shape 10 or more times, each without a JDBC batch, "
+        "`POST /api/orders` ran one write statement shape 10 or more times, each without a DBAPI batch, "
         "in 2 of 2 requests, up to 10 times in one."
     )
     assert (
-        "Counts executions the database ran with a batch size of one: a statement sent in a JDBC batch is not counted, "
-        "and neither is one whose batch size is unknown." in finding["limitations"]
+        "Counts executions the database ran with a batch size of one: a statement sent in a DBAPI batch is not "
+        "counted, and neither is one whose batch size is unknown." in finding["limitations"]
     )
     assert (
         "Executions ran outside every recorded transaction, so each autocommitted, and they are counted together "

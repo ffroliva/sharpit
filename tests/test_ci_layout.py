@@ -134,7 +134,7 @@ def test_the_required_test_check_still_fails_when_lint_fails() -> None:
 
 
 DOCS_ONLY_EXIT = 'if [ "$CODE_CHANGED" = false ]; then exit 0; fi'
-DOCS_ONLY_SONAR = "Docs-only change; Sonar check is a no-op."
+DOCS_ONLY_SONAR = "Docs-only change, or scanned in the changes job; no scan here."
 
 
 def test_the_313_leg_runs_only_under_coverage() -> None:
@@ -320,8 +320,9 @@ def test_junit_never_carries_captured_output() -> None:
 
 def test_live_runs_one_job_per_server() -> None:
     live = JOBS["live"]
-    for server in ("mysql84", "mysql80", "mariadb", "postgresql", "controls"):
+    for server in ("mysql84", "mysql80", "mariadb", "postgresql"):
         assert f"server: {server}," in live
+    assert "sqlite-default=2817" in live, "the SQLite rows run in the mysql84 job, whose server the example app needs"
     assert "services:" in live
     for key in ("MYSQL84", "MYSQL80", "MARIADB", "POSTGRESQL"):
         assert f"SHARPIT_LIVE_{key}_URL:" in live
@@ -351,7 +352,8 @@ def test_live_leg_pins_keep_the_old_case_totals() -> None:
     assert sum("test_example_app_records_its_server_family=1" in pins for pins in required) == 2
     assert sum("test_oracle_control=3" in pins for pins in required) == 2
     assert sum("test_a_server_answers=1" in pins for pins in required) == 4
-    assert sum("test_a_refused_statement_keeps_its_value_hidden=1" in pins for pins in required) == 5
+    refused = "test_a_refused_statement_keeps_its_value_hidden="
+    assert sum(int(pin.removeprefix(refused)) for pins in required for pin in pins if pin.startswith(refused)) == 5
 
 
 def _live_leg_filters() -> dict[str, str]:
@@ -363,6 +365,11 @@ def _live_leg_filters() -> dict[str, str]:
         filter_match = re.search(r'filter: "([^"]+)"|filter: ([^,}]+)', line)
         result[server] = (filter_match[1] or filter_match[2]).strip()
     return result
+
+
+def _oracledb_job() -> str:
+    """The nightly's Oracle job: its live tests have no leg in ci.yml, where they would slow every pull request."""
+    return NIGHTLY_LIVE.split("\n  oracledb:\n", 1)[1]
 
 
 # One collection of tests/live, then each leg's CI ``-k`` filter applied to those items by pytest's own
@@ -405,7 +412,7 @@ def test_the_live_legs_partition_the_live_tests(tmp_path: Path) -> None:
             sys.executable,
             "-c",
             _LIVE_LEG_COLLECTOR,
-            json.dumps(_live_leg_filters()),
+            json.dumps({**_live_leg_filters(), "oracledb": re.search(r"-n 0\s+-k (\w+)", _oracledb_job())[1]}),
             str(result_file),
             "--collect-only",
             "-q",
@@ -458,21 +465,24 @@ def test_a_docs_only_push_skips_expensive_ci_and_keeps_required_checks() -> None
         "masking-gates",
         "live",
     ):
-        assert "if: needs.changes.outputs.code == 'true'" in JOBS[job], job
+        assert re.search(r"^    if: .*needs\.changes\.outputs\.code == 'true'", JOBS[job], re.MULTILINE), job
 
 
-def _run_change_detector(output: Path, base: str, changed: str = "") -> subprocess.CompletedProcess[str]:
+def _run_change_detector(
+    output: Path, base: str, changed: str = "", *, ref: str = "main", repo: Path = CI_PATH.parents[2]
+) -> subprocess.CompletedProcess[str]:
     lines = CI.splitlines()
     start = lines.index("        run: |", lines.index("      - id: filter")) + 1
-    end = next(index for index in range(start, len(lines)) if re.fullmatch(r"  [a-z-]+:", lines[index]))
+    end = next(index for index in range(start, len(lines)) if re.match(r"  [a-z-]+:$|      [#-] ", lines[index]))
     run = textwrap.dedent("\n".join(lines[start:end]))
     if changed:
         run = 'git() { printf "%s\\n" "$CHANGED"; }\n' + run
     return subprocess.run(
         [shutil.which("bash") or "bash", "-e", "-c", run],
-        cwd=CI_PATH.parents[2],
+        cwd=repo,
         env={
             **os.environ,
+            "GITHUB_REF_NAME": ref,
             "BASE": base,
             "CHANGED": changed,
             "HEAD": "HEAD",
@@ -510,6 +520,233 @@ def test_change_detector_runs_only_the_wheel_for_bundled_doc_changes(tmp_path, c
     result = _run_change_detector(output, "HEAD", changed)
     assert result.returncode == 0, result.stderr
     assert set(output.read_text(encoding="utf-8").splitlines()) == {f"code={code}", f"wheel={wheel}"}
+
+
+@pytest.mark.parametrize(
+    ("ref", "release_files", "main_known", "code"),
+    [
+        ("release/1", ["src/code.py", "docs/note.md"], True, "true"),
+        ("release/1", ["docs/other.md", "docs/note.md"], True, "false"),
+        ("release/1", ["docs/other.md", "docs/note.md"], False, "true"),
+        ("main", ["src/code.py", "docs/note.md"], True, "false"),
+        ("mvp", ["src/code.py", "docs/note.md"], True, "false"),
+    ],
+    ids=["release-with-code", "release-docs-only", "release-without-merge-base", "main", "mvp"],
+)
+def test_a_docs_only_push_to_a_release_branch_that_holds_code_runs_the_suite(
+    tmp_path: Path, ref: str, release_files: list[str], main_known: bool, code: str
+) -> None:
+    """The last push only adds documentation; the one before it may have been red."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args: str) -> None:
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+        subprocess.run(["git", *identity, *args], cwd=repo, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "main")
+    if main_known:
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+    for name in release_files:
+        (repo / name).parent.mkdir(exist_ok=True)
+        (repo / name).write_text("x", encoding="utf-8")
+        git("add", name)
+        git("commit", "-q", "-m", name)
+    output = tmp_path / "change-output"
+    result = _run_change_detector(output, "HEAD~1", ref=ref, repo=repo)
+    assert result.returncode == 0, result.stderr
+    assert f"code={code}" in output.read_text(encoding="utf-8").splitlines()
+
+
+def _changes_step(step_id: str) -> str:
+    """One step of ``changes``, empty when it is missing: the test that needs it says so."""
+    return next((step for step in _split_steps(JOBS["changes"]) if step.startswith(f"      - id: {step_id}\n")), "")
+
+
+def test_a_release_commit_has_one_full_run_and_its_pull_request_takes_the_result() -> None:
+    """Run 51931957004 took 11 minutes beside the push run of the same commit: 96 jobs for one pool of 20 runners."""
+    assert 'branches: [main, mvp, "release/**"]' in CI
+    assert "code: ${{ steps.push-run.outputs.run && 'false' || steps.filter.outputs.code }}" in JOBS["changes"]
+    assert "push_run.py" in _changes_step("push-run")
+    assert "continue-on-error" not in JOBS["changes"], "a red push run must fail changes, and every required check"
+
+
+@pytest.mark.parametrize(
+    "guard",
+    [
+        "steps.filter.outputs.code == 'true'",
+        "github.event_name == 'pull_request'",
+        "github.event.pull_request.head.repo.full_name == github.repository",
+        "startsWith(github.event.pull_request.head.ref, 'release/')",
+    ],
+)
+def test_only_a_release_pull_request_of_this_repository_skips_its_own_run(guard: str) -> None:
+    condition = _changes_step("push-coverage").split("env:", 1)[0]
+    assert guard in condition
+    assert "||" not in condition
+
+
+@pytest.mark.parametrize(
+    ("step", "differs", "push_run_exit", "expected"),
+    [
+        ("push-coverage", 1, 0, (0, "")),
+        ("push-coverage", 128, 0, (0, "")),
+        ("push-coverage", 0, 0, (0, "run=7\n")),
+        ("push-coverage", 0, 1, (1, "")),
+        ("push-run", 0, 0, (0, "run=7\n")),
+        ("push-run", 0, 1, (1, "")),
+    ],
+    ids=["merge-differs", "diff-fails", "coverage-ready", "coverage-red", "push-run-green", "push-run-red"],
+)
+def test_the_push_run_steps_never_hide_a_red_run_or_an_untested_merge(
+    tmp_path: Path, step: str, differs: int, push_run_exit: int, expected: tuple[int, str]
+) -> None:
+    lines = _changes_step(step).partition("        run: |\n")[2].splitlines()
+    script = textwrap.dedent("\n".join(line for line in lines if line.startswith("          ")))
+    answer = "echo run=7" if push_run_exit == 0 else f"return {push_run_exit}"
+    stubs = f"git() {{ return {differs}; }}\npython3() {{ {answer}; }}\n"
+    output = tmp_path / "out"
+    output.touch()
+    done = subprocess.run(
+        [shutil.which("bash") or "bash", "-e", "-c", stubs + script],
+        env={**os.environ, "GITHUB_OUTPUT": output.as_posix(), "GITHUB_REPOSITORY": "o/r", "GITHUB_SHA": "m",
+             "HEAD_SHA": "h", "HEAD_REF": "release/1"},
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    result = (done.returncode, output.read_text(encoding="utf-8"))
+    assert result == expected, done.stderr
+
+
+COVERAGE_READY = "steps.push-coverage.outputs.run != ''"
+ANALYSIS = ("Read project version", "Check SonarCloud availability", "Cache the Sonar scanner (JRE and analyzers)",
+            "SonarCloud scan")  # fmt: skip
+
+
+def _named_steps(job: str) -> dict[str, str]:
+    return {name[1]: step for step in _split_steps(JOBS[job]) if (name := re.match(r"\s*- name: (.+)", step))}
+
+
+def _without_condition(step: str) -> str:
+    """The step without its ``if``, folded lines included, and without the comments that follow it."""
+    step = re.sub(r"\n        if: (?:>-(?:\n          .*)+|.*)", "", step)
+    lines = (line for line in step.splitlines() if not line.lstrip().startswith("#") and line != "        id: scan")
+    return "\n".join(lines).rstrip()
+
+
+def test_a_release_pull_request_is_analysed_while_it_waits_for_its_push_run() -> None:
+    """Run 52655513037 began its scan at 449 s; the coverage it reads was complete at 211 s."""
+    changes = JOBS["changes"]
+    order = [
+        "- id: push-coverage\n",
+        "push_run.py --coverage ",
+        "pattern: coverage-data-*",
+        "coverage combine coverage-*.data",
+        *(f"- name: {name}\n" for name in ANALYSIS),
+        "- id: push-run\n",
+    ]
+    missing = [marker for marker in order if marker not in changes]
+    assert not missing, missing
+    positions = [changes.index(marker) for marker in order]
+    assert positions == sorted(positions), dict(zip(order, positions, strict=True))
+
+
+def test_every_step_after_the_coverage_wait_runs_only_with_that_coverage() -> None:
+    """``push-run`` turns the other jobs into no-ops, so it must be set only when the analysis ran before it."""
+    steps = _split_steps(JOBS["changes"])
+    waits = [index for index, step in enumerate(steps) if "id: push-coverage" in step]
+    assert waits, "changes does not wait for the coverage"
+    after = steps[waits[0] + 1 :]
+    assert "id: push-run" in after[-1]
+    for step in after:
+        condition = re.search(r"^        if: (?:>-\n\s+)?(.+)$|^      - if: (.+)$", step, re.MULTILINE)
+        assert condition, step
+        assert (condition[1] or condition[2]).startswith(COVERAGE_READY), step
+        assert "||" not in step.split("env:", 1)[0].split("run:", 1)[0], step
+
+
+def test_the_two_copies_of_the_sonar_analysis_never_drift_apart() -> None:
+    ours, theirs = _named_steps("changes"), _named_steps("sonar")
+    for name in ANALYSIS:
+        assert _without_condition(ours.get(name, "")) == _without_condition(theirs[name]), name
+
+
+def test_the_analysis_in_changes_refuses_incomplete_coverage(tmp_path: Path) -> None:
+    """The download passes when it finds fewer files than there are shards, and so does ``coverage combine``."""
+    step = next((step for step in _split_steps(JOBS["changes"]) if "coverage combine" in step), "")
+    count = re.search(r'data=\(coverage-\*\.data\); test "\$\{#data\[@\]\}" -eq (\d+)$', step, re.MULTILINE)
+    assert count, "nothing counts the coverage files"
+    assert int(count[1]) == len(_legs("coverage-shard")["ubuntu-latest3.13"])
+    for files, code in ((int(count[1]) - 1, 1), (int(count[1]), 0)):
+        for n in range(files):
+            (tmp_path / f"coverage-{n}.data").touch()
+        done = subprocess.run([shutil.which("bash") or "bash", "-e", "-c", count[0]], cwd=tmp_path, check=False)
+        assert done.returncode == code, files
+
+
+def test_the_push_run_script_reads_the_coverage_jobs_of_this_layout() -> None:
+    """A renamed or resharded coverage leg would leave the pull request waiting for the whole push run again."""
+    from scripts.ci import push_run
+
+    rows = re.findall(r'- \{ os: ([\w-]+), python: "([\d.]+)", shard: (\d+/\d+) \}', JOBS["coverage-shard"])
+    names = [f"test shard ({', '.join(row)})" for row in rows]
+    assert (
+        "    name: test shard (${{ matrix.os }}, ${{ matrix.python }}, ${{ matrix.shard }})" in JOBS["coverage-shard"]
+    )
+    assert push_run.coverage_shards([{"name": name, "conclusion": "success"} for name in names]) == len(names) == 5
+
+
+def test_the_ratchet_stays_in_the_sonar_job_and_follows_a_scan_of_this_commit() -> None:
+    """scripts/ci/ship_scan.py refuses a release without this step's success in ``sonar``. After an outage of SonarCloud
+    during the scan the ratchet would read the analysis of an older commit, so it runs only when that scan passed."""
+    ship_scan = (CI_PATH.parents[2] / "scripts/ci/ship_scan.py").read_text(encoding="utf-8")
+    name = re.search(r'name = "(Sonar ratchet [^"]+)"', ship_scan)
+    assert name
+    assert "sonar_ratchet.py" not in JOBS["changes"]
+    condition = _named_steps("sonar")[name[1]].split("env:", 1)[0]
+    assert (
+        "(needs.changes.outputs.code != 'false' && steps.health.outputs.up == 'true' ||\n"
+        "          needs.changes.outputs.scanned == 'true') &&\n"
+    ) in condition
+    assert "scanned: ${{ steps.scan.outcome == 'success' }}" in JOBS["changes"]
+    assert "id: scan\n" in _named_steps("changes")["SonarCloud scan"]
+    checkout = next(step for step in _split_steps(JOBS["sonar"]) if "actions/checkout@" in step)
+    assert "if: needs.changes.outputs.code != 'false' || needs.changes.outputs.scanned == 'true'\n" in checkout
+
+
+@pytest.mark.parametrize("job", ["lowest-shard", "no-sqlalchemy-shard", "live"])
+def test_no_test_job_starts_after_a_failed_changes_job(job: str) -> None:
+    """Run 52652104919: `!cancelled()` started these eleven jobs after a red push run had failed every check."""
+    condition = next(line for line in JOBS[job].splitlines() if line.startswith("    if: "))
+    assert condition.endswith("&& needs.changes.outputs.code == 'true' && needs.changes.result == 'success' }}")
+
+
+def test_a_run_without_the_result_of_a_push_run_is_analysed_in_the_sonar_job() -> None:
+    """``code`` is false only for documentation or with a push run, and a push run is set after the scan."""
+    for step in (step for step in _split_steps(JOBS["sonar"]) if "uses:" in step or "coverage combine" in step):
+        assert "needs.changes.outputs.code != 'false'" in step, step
+    for name in ANALYSIS:
+        assert "needs.changes.outputs.code != 'false'" in _named_steps("sonar")[name], name
+
+
+def test_the_job_permissions_and_the_jobs_with_a_secret_stay_as_narrow_as_they_are() -> None:
+    assert "\npermissions:\n  contents: read\n\n" in CI
+    scopes = {
+        name: set(
+            re.findall(
+                r"^      ([\w-]+: \w+)", body.split("    permissions:\n", 1)[1].split("    steps:")[0], re.MULTILINE
+            )
+        )
+        for name, body in JOBS.items()
+        if "    permissions:\n" in body
+    }
+    assert scopes == {
+        "changes": {"actions: read", "contents: read"},
+        "sonar": {"contents: read", "pull-requests: read"},
+    }
+    assert {name for name, body in JOBS.items() if "secrets." in body} == {"changes", "sonar"}
+    for step in _split_steps(JOBS["changes"]):
+        assert "secrets." not in step or COVERAGE_READY in step, "a fork never reaches the coverage of a push run"
 
 
 def test_wheel_uses_its_own_change_output() -> None:
@@ -571,6 +808,18 @@ OWN_JOB_FILES = (  # each alone outweighs a shard ceiling (487, 386, 418 s): one
 )
 
 
+# One child for all four collections: four of them cost four starts of pytest.
+_COLLECT_PER_SHARD = """
+import os, sys
+import pytest
+
+for spec in sys.argv[1:]:
+    os.environ["SHARPIT_SHARD"] = spec.removeprefix("none")
+    print("shard", spec, flush=True)
+    pytest.main(["-p", "_shard", "--collect-only", "-q", "-p", "no:cacheprovider"])
+"""
+
+
 def test_the_heavy_masking_gates_have_one_job_and_no_shard_collects_them(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -583,15 +832,16 @@ def test_the_heavy_masking_gates_have_one_job_and_no_shard_collects_them(
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("def test_row(): pass" + chr(10), encoding="utf-8")
     pytester.makepyfile(test_other="def test_a(): pass")
-    for spec in ("1/3", "2/3", "3/3"):
-        monkeypatch.setenv("SHARPIT_SHARD", spec)
-        result = pytester.runpytest_subprocess("-p", "_shard", "--collect-only", "-q", "-p", "no:cacheprovider")
+    specs = ("1/3", "2/3", "3/3", "none")  # "none" leaves the variable empty, which is unset to _shard
+    result = pytester.run(sys.executable, "-c", _COLLECT_PER_SHARD, *specs)
+    starts = [result.outlines.index(f"shard {spec}") for spec in specs]
+    *sharded, whole = [result.outlines[start:end] for start, end in zip(starts, [*starts[1:], None], strict=True)]
+    for spec, lines in zip(specs[:-1], sharded, strict=True):
         for gate in OWN_JOB_FILES:
-            assert not [line for line in result.outlines if gate in line], f"shard {spec} collects {gate}"
-    monkeypatch.delenv("SHARPIT_SHARD")
-    result = pytester.runpytest_subprocess("-p", "_shard", "--collect-only", "-q", "-p", "no:cacheprovider")
+            assert not [line for line in lines if gate in line], f"shard {spec} collects {gate}"
+    assert sum(lines.count("test_other.py::test_a") for lines in sharded) == 1, "the shards collected nothing"
     for gate in OWN_JOB_FILES:
-        assert f"{gate}::test_row" in result.outlines
+        assert f"{gate}::test_row" in whole
 
 
 def test_sonar_needs_the_coverage_leg_not_the_coverage_job() -> None:
@@ -629,7 +879,7 @@ def test_the_sonar_scanner_cache_is_keyed_and_pinned() -> None:
 
 def test_coverage_still_checks_the_coverage_leg_after_the_docs_only_exit() -> None:
     body = JOBS["coverage"]
-    assert "Docs-only change; coverage check is a no-op." in body
+    assert "Docs-only change, or passed in the push run of this commit; coverage check is a no-op." in body
     assert 'test "${{ needs.coverage-shard.result }}" = success' in body.split("Docs-only change", 1)[1]
 
 
@@ -703,7 +953,29 @@ def _matrix_jobs(body: str) -> int:
 def test_the_job_count_never_rises() -> None:
     """Every job pays setup and a slot in a 20-runner pool: lower these pins when a job goes, never raise them."""
     assert len(JOBS) == 19
-    assert sum(_matrix_jobs(body) for body in JOBS.values()) == 52
+    assert sum(_matrix_jobs(body) for body in JOBS.values()) == 51
+
+
+SECOND_WAVE = {"test-shard-locked", "lowest-shard", "no-sqlalchemy-shard", "live"}
+
+
+def test_the_jobs_that_set_the_wall_are_queued_before_the_other_legs() -> None:
+    """GitHub serves an older batch of jobs first: the second wave waits for `ui`, whatever its result."""
+    heavy = {name for name, body in JOBS.items() if _matrix_jobs(body) > 1} - {"test"} | {"lint", "vitest", "wheel"}
+    assert heavy >= SECOND_WAVE
+    for name in heavy:
+        needs, condition = (
+            next(line for line in JOBS[name].splitlines() if line.startswith(f"    {key}: ")).split(": ", 1)[1]
+            for key in ("needs", "if")
+        )
+        if name == "test-shard-locked":  # after the coverage shards: sonar is queued no later than these eight jobs
+            assert needs.startswith("[changes, ui, coverage-shard]"), name
+            assert condition.startswith("${{ !cancelled() && needs.changes.outputs.code == 'true'"), name
+        elif name in SECOND_WAVE:
+            assert needs.startswith("[changes, ui]"), name
+            assert condition.startswith("${{ !cancelled() && needs.changes.outputs.code == 'true'"), name
+        else:
+            assert needs.split(" #")[0] == "changes", name
 
 
 def test_the_required_critical_path_is_listed_before_live() -> None:
@@ -918,7 +1190,7 @@ def test_locked_ubuntu_312_and_314_run_on_push_only() -> None:
         "ubuntu-latest3.12": [(i, 4) for i in range(1, 5)],
         "ubuntu-latest3.14": [(i, 4) for i in range(1, 5)],
     }
-    assert "if: needs.changes.outputs.code == 'true' && github.event_name != 'pull_request'" in locked
+    assert "needs.changes.outputs.code == 'true' && github.event_name != 'pull_request' }}" in locked
     assert set(_legs("test-shard")) == {"windows-latest3.14"}, "the pull-request job is the Windows leg alone"
     assert "github.event_name" not in JOBS["test-shard"]
     assert re.search(r"^  workflow_dispatch:", _on_header(), re.MULTILINE), "dispatch must run the locked legs too"
@@ -1018,6 +1290,23 @@ def test_the_nightly_requires_only_live_tests_that_exist() -> None:
     assert required - defined == set()
 
 
+ORACLE_LAYERS = [
+    "src/sharpit/engine/collectors/oracle",
+    "src/sharpit/engine/dbread.py",
+    "src/sharpit/engine/sqla/readonly.py",
+    "src/sharpit/engine/tools04/_dbread.py",
+    "src/sharpit/engine/tools04/oracle.py",
+    "src/sharpit/fastapi/routes/oracle.py",
+]
+
+
+@pytest.mark.parametrize("layer", ORACLE_LAYERS)
+def test_a_push_to_a_layer_of_the_oracle_panel_runs_its_live_tests(layer: str) -> None:
+    assert (Path(__file__).parents[1] / layer).exists()
+    pushed = re.findall(r'^      - "([^"]+)"$', NIGHTLY_LIVE.split("  schedule:", 1)[0], re.MULTILINE)
+    assert layer in [path.removesuffix("/**") for path in pushed]
+
+
 def test_the_nightly_checks_every_leg_and_required_test() -> None:
     assert _nightly_check() == (
         'live.xml --legs "${legs[@]}" --require test_a_server_answers=1 test_oracle_row '
@@ -1032,8 +1321,43 @@ def test_the_nightly_passes_its_matrix_legs_to_the_check() -> None:
 
 
 def test_the_nightly_pins_the_oracle_legs_ci_pins() -> None:
-    ci = {key: legs for key, _, legs in _live_rows(CI)}
+    # The SQLite leg needs no server, so only CI runs it (in its mysql84 job).
+    ci = {key: legs.replace(" sqlite-default=2817", "") for key, _, legs in _live_rows(CI)}
     assert _live_rows(NIGHTLY_LIVE) == [(key, image, ci[key]) for key, image in NIGHTLY_IMAGES]
+
+
+def _panel_source() -> str:
+    return (Path(__file__).parent / "live" / "test_oracledb_panel.py").read_text(encoding="utf-8")
+
+
+def test_the_oracledb_job_requires_every_test_of_the_panel() -> None:
+    required = _oracledb_job().split("scripts/ci/check_live_tests.py oracledb.xml --require", 1)[1].split()
+    defined = re.findall(r"^def (test_\w+)", _panel_source(), re.MULTILINE)
+    assert [spec.partition("=")[0] for spec in required] == ["test_a_server_answers", *defined]
+    assert [spec for spec in required if not re.fullmatch(r"\w+=[1-9]\d*", spec)] == []
+
+
+def test_the_oracledb_job_starts_the_image_of_the_live_fixture() -> None:
+    fixture = (Path(__file__).parent / "live" / "conftest.py").read_text(encoding="utf-8")
+    image = "".join(re.search(r'"(gvenzl/oracle-free:[\w.-]+)"\s+"(@sha256:[0-9a-f]{64})"', fixture).groups())
+    assert f"IMAGE: {image}\n" in _oracledb_job()
+
+
+def test_the_oracledb_job_makes_and_masks_its_password() -> None:
+    made, masked, used = (
+        _oracledb_job().find(text) for text in ("$(openssl rand", '"::add-mask::$password"', "docker run")
+    )
+    assert 0 < made < masked < used
+
+
+def test_a_push_runs_only_the_oracledb_job_of_the_nightly() -> None:
+    push = NIGHTLY_LIVE.split("  push:\n", 1)[1].split("  schedule:\n", 1)[0]
+    server = NIGHTLY_LIVE.split("\n  server:\n", 1)[1].split("\n  oracledb:\n", 1)[0]
+    assert 'branches: [main, mvp, "release/**"]' in push
+    for path in ("src/sharpit/engine/collectors/oracle/**", "src/sharpit/engine/masking.py", "uv.lock"):
+        assert f'- "{path}"' in push
+    assert "if: ${{ github.event_name != 'push' && !inputs.oracledb_only }}" in server
+    assert "    if:" not in _oracledb_job().split("    steps:", 1)[0]
 
 
 RELEASE = (Path(__file__).parent.parent / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
@@ -1073,3 +1397,16 @@ def test_release_sbom_is_built_outside_the_publishing_job() -> None:
     assert "cyclonedx" not in publish
     release_files = publish.split("files:", 1)[1].split("generate_release_notes:", 1)[0]
     assert ".cdx.json" in release_files
+
+
+def test_the_tests_skipped_under_coverage_run_in_the_coverage_job_without_it() -> None:
+    from scripts.ci.timing_files import uncovered_tests
+
+    budgets = [step for step in _split_steps(JOBS["coverage-shard"]) if BUDGETS_ARGS in step]
+    assert "@${{ runner.temp }}/uncovered.args" in budgets[0]
+    marked = sum(
+        len(re.findall(r"^@pytest\.mark\.uncovered\b", path.read_text(encoding="utf-8"), re.MULTILINE))
+        for path in Path(__file__).parent.rglob("test_*.py")
+    )
+    assert marked > 0
+    assert len(uncovered_tests()) == marked

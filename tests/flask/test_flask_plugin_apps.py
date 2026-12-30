@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import builtins
+import secrets
 import sys
 from types import ModuleType
 from typing import Any
+
+import pytest
 
 
 def test_autodetect_finds_flask_without_importing_it(monkeypatch: Any) -> None:
@@ -85,6 +88,24 @@ def test_model_of_exposes_flask_routes_to_the_advisor() -> None:
 
     assert model is not None
     assert [route.path for route in model.routes] == ["/ready"]
+
+
+@pytest.mark.parametrize("framework", ["flask", "fastapi"])
+def test_model_of_masks_a_secret_in_a_declared_route(framework: str) -> None:
+    from fastapi import FastAPI
+    from flask import Flask
+    from sharpit.pytest_plugin.apps import model_of
+
+    secret = "AKIA" + secrets.token_hex(8).upper()
+    if framework == "flask":
+        app: Any = Flask("model", static_folder=None)
+        app.add_url_rule(f"/k/{secret}/<item>", view_func=lambda item: item)
+    else:
+        app = FastAPI(openapi_url=None)
+        app.get(f"/k/{secret}/{{item}}")(lambda item: item)
+
+    masked = [route.path for route in model_of(app).routes] == ["/k/******/{item}"]
+    assert masked, "the advisor model quotes the declared route unmasked"
 
 
 def test_malformed_autodetected_flask_map_is_unknown(pytester: Any) -> None:

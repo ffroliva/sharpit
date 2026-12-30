@@ -8,13 +8,16 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from sharpit.engine.advisors.findings import AdvisorRun, Finding, assessed_in_part, partial_notes
 from sharpit.engine.advisors.registry import ADVISORS
 from sharpit.engine.advisors.rules import severity_rank
 from sharpit.engine.testsession.facts import SessionFacts, TestFacts
 from sharpit.engine.testsession.gates import ADVISOR as TEST_RUNTIME_GATES
+
+if TYPE_CHECKING:
+    from sharpit.engine.testsession.runtime_gate import GateResult
 
 type Status = Literal["pass", "fail", "unknown"]
 
@@ -65,13 +68,14 @@ class MergedFacts:
     sql_attached: bool = False  # some worker had an SQL source attached
     unattached: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])  # (source, worker id)
     exceptions_lost: list[str] = field(default_factory=list[str])
+    runtime_gate: tuple[GateResult, ...] = ()  # one for each kind the run asked for
 
 
 def deciding(tests: Iterable[TestFacts]) -> list[TestFacts]:
     """The last attempt of every ``(node id, worker)``: the only one whose gates decide the outcome."""
     last: dict[tuple[str, str], TestFacts] = {}
     for test in tests:
-        key = (test.key.node_id, test.key.worker)
+        key = (test.owner or test.key.node_id, test.key.worker)
         if key not in last or test.key.attempt >= last[key].key.attempt:
             last[key] = test
     return list(last.values())
@@ -310,6 +314,11 @@ def _fail_reasons(merged: MergedFacts, summaries: list[dict[str, Any]], fail_on:
 
             count = sum(1 for f in summary["findings"] if fails(f) and severity_rank(f["severity"]) <= gate)
             reasons.append(f"advisor '{summary['advisor']}' found {_plural(count, 'finding')} at or above {fail_on}")
+    reasons += [
+        f"runtime gate '{gate.kind}': request input reached a sink (affected: {gate.affected})"
+        for gate in merged.runtime_gate
+        if gate.status == "VIOLATION"
+    ]
     return reasons
 
 
@@ -349,6 +358,11 @@ def _unknown_reasons(
             if e["status"] == "UNKNOWN" or (e["status"] == "FAILED" and e["reason"] is not None)
         )
     reasons += [f"worker {w['id']} reported no sharpit facts" for w in merged.workers if w["status"] == "missing"]
+    reasons += [
+        f"runtime gate '{gate.kind}' was not assessed ({gate.reason})"
+        for gate in merged.runtime_gate
+        if gate.status == "NOT_ASSESSED"
+    ]
     return reasons
 
 

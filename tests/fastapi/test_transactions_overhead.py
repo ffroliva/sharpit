@@ -78,7 +78,7 @@ def test_transaction_overhead_budget(handle: tuple[SharpitHandle, Any, Any]) -> 
     journal = installed.context.capture.journal
     assert journal is not None
     result = _measure_detached_vs_attached(engine)
-    assert recorder.report([])["totalCaptured"] == 1 + ROUNDS * PER_ROUND
+    assert recorder.report()["totalCaptured"] == 1 + ROUNDS * PER_ROUND
     assert journal.status()["recorded"].get("transaction") == 1 + ROUNDS * PER_ROUND
     check_budget("SQLAlchemy transaction listener pair", result, BUDGET_NS, "µs", 1000)
 
@@ -90,7 +90,7 @@ def test_transaction_overhead_budget_journal_on_panel_paused(handle: tuple[Sharp
     assert journal.accepts("transaction")
     recorder.set_recording(False)
     result = _measure_detached_vs_attached(engine)
-    assert recorder.report([])["totalCaptured"] == 0
+    assert recorder.report()["totalCaptured"] == 0
     assert journal.status()["recorded"].get("transaction") == 1 + ROUNDS * PER_ROUND
     check_budget("SQLAlchemy transaction listener pair, journal on, panel paused", result, BUDGET_NS, "µs", 1000)
 
@@ -106,7 +106,7 @@ def test_overhead_measures_production_contexts_path(
     monkeypatch.setattr(dispatch, "_targets", lambda e: fallback_calls.append(e) or fallback(e))
     with engine.connect() as connection, connection.begin():
         pass
-    assert recorder.report([])["totalCaptured"] == 1, "the attached side must record the transaction"
+    assert recorder.report()["totalCaptured"] == 1, "the attached side must record the transaction"
     assert fallback_calls == [], "the attached side must route through the panel's own contexts, not SQL Trace's"
 
 
@@ -117,7 +117,7 @@ def test_suspended_transaction_overhead_budget(handle: tuple[SharpitHandle, Any,
     with engine.connect() as connection:
         with connection.begin():  # warm SQLAlchemy's event path
             pass
-        captured = recorder.report([])["totalCaptured"]
+        captured = recorder.report()["totalCaptured"]
         hook.suspend()
 
         def round_transactions() -> int:
@@ -139,5 +139,5 @@ def test_suspended_transaction_overhead_budget(handle: tuple[SharpitHandle, Any,
 
             result = paired(stock_round, round_transactions, ROUNDS)
         stock.dispose()
-    assert recorder.report([])["totalCaptured"] == captured, "the suspended path recorded"
+    assert recorder.report()["totalCaptured"] == captured, "the suspended path recorded"
     check_budget("SQLAlchemy transaction listener pair, suspended", result, BUDGET_NS, "µs", 1000)

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from sharpit.engine.advisors.http_security import (
     HeaderExpectation,
@@ -13,9 +15,11 @@ from sharpit.engine.advisors.http_security import (
     parse_status_expectations,
 )
 from sharpit.engine.advisors.rules import SEVERITIES
+from sharpit.pytest_plugin import secret_output
 
 HEADER_OPTION = "--sharpit-required-response-header"
 STATUS_OPTION = "--sharpit-expected-status"
+RUNTIME_GATE_OPTION = "--sharpit-runtime-gate"
 
 
 def pytest_addoption(parser: Any) -> None:
@@ -86,6 +90,15 @@ def pytest_addoption(parser: Any) -> None:
         default=None,
         help="require a reason for accepted findings",
     )
+    group.addoption(
+        RUNTIME_GATE_OPTION,
+        action="append",
+        default=None,
+        dest="sharpit_runtime_gate",
+        metavar="KIND",
+        help="fail when this kind of runtime observation is recorded or cannot be assessed: request-input-in-sink"
+        " (repeatable; replaces the ini lines)",
+    )
     _add_ini(parser)
 
 
@@ -110,7 +123,9 @@ def _add_ini(parser: Any) -> None:
     )
     parser.addini("sharpit_required_response_headers", "METHOD ROUTE=HEADER lines", type="linelist", default=[])
     parser.addini("sharpit_expected_statuses", "METHOD ROUTE=STATUS[,STATUS...] lines", type="linelist", default=[])
+    parser.addini(secret_output.INI, "label=value lines: made-up secrets to look for", type="linelist", default=[])
     parser.addini("sharpit_require_reason", "Require a reason for accepted findings", type="bool", default=False)
+    parser.addini("sharpit_runtime_gate", "Kinds of the runtime gate, one per line", type="linelist", default=[])
 
 
 @dataclass(frozen=True)
@@ -134,6 +149,8 @@ class PluginOptions:
     http_required_headers: tuple[HeaderExpectation, ...] = ()
     http_expected_statuses: tuple[StatusExpectation, ...] = ()
     require_reason: bool = False
+    canaries: tuple[tuple[str, str], ...] = field(default=(), repr=False)
+    runtime_gate: tuple[str, ...] = ()
 
 
 def _value(config: Any, option: Any, name: str, default: Any) -> Any:
@@ -183,7 +200,45 @@ def _http_security(
     return observe, headers, statuses
 
 
+def _runtime_gate(config: Any, option: Any, enabled: bool) -> tuple[str, ...]:
+    if not enabled:
+        if getattr(option, "sharpit_runtime_gate", None):
+            raise ValueError(f"{RUNTIME_GATE_OPTION} requires --sharpit")
+        return ()  # the ini setting only applies to a run with --sharpit
+    kinds = tuple(dict.fromkeys(_lines(config, option, "sharpit_runtime_gate", "sharpit_runtime_gate")))
+    if kinds:
+        from sharpit.engine.testsession.runtime_gate import kind_problem  # only for a session that asked for it
+
+        for kind in kinds:
+            if (problem := kind_problem(kind)) is not None:
+                raise ValueError(f"{RUNTIME_GATE_OPTION}: {problem}")
+    return kinds
+
+
+def declared(config: Any, option: Any) -> tuple[tuple[str, str], ...]:
+    try:
+        lines = list(config.getini(secret_output.INI))
+    except (ValueError, KeyError):
+        return ()
+    except (TypeError, pytest.UsageError):  # pytest's message repeats the setting
+        raise ValueError(f"{secret_output.INI} must be a list of label=value lines") from None
+    canaries = secret_output.parse_canaries(lines)
+    if canaries and getattr(option, "capture", None) == "no":
+        raise ValueError(f"{secret_output.INI} needs captured output: remove -s (--capture=no)")
+    return canaries
+
+
 def resolve(config: Any) -> PluginOptions:
+    try:
+        return _resolve(config)
+    except (TypeError, ValueError, pytest.UsageError) as exc:  # the text can repeat a setting that holds the value
+        canaries = declared(config, getattr(config, "known_args_namespace", config.option))
+        if not canaries:
+            raise
+        raise ValueError(str(secret_output.usage_error(str(exc), canaries))) from None
+
+
+def _resolve(config: Any) -> PluginOptions:
     from sharpit.pytest_plugin.session import register_worker_apps  # lazy: keeps options import-light
 
     # the facade's pytest_configure resolves first on every process, the xdist controller included
@@ -227,4 +282,6 @@ def resolve(config: Any) -> PluginOptions:
         required_headers,
         expected_statuses,
         bool(_value(config, option, "require_reason", False)),
+        declared(config, option) if enabled else (),
+        _runtime_gate(config, option, enabled),
     )

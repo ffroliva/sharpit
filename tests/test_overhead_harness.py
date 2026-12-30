@@ -8,11 +8,16 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
-from tests.overhead import Paired, check_budget, paired
+from tests._shard import timing_files
+from tests.overhead import Paired, check_budget, isolated_python, paired
+
+import sharpit
 
 OFF, TRUE, NOISE, ROUNDS = 100.0, 10.0, 50.0, 6
 
@@ -225,3 +230,53 @@ def test_harness_never_imports_the_bare_conftest_module() -> None:
     tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
     bare = [node.lineno for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module == "conftest"]
     assert bare == [], f"test_overhead_harness.py imports the bare 'conftest' module at lines {bare}"
+
+
+def test_a_module_that_times_in_a_child_process_is_skipped_while_a_coverage_tracer_runs() -> None:
+    here = Path(__file__).resolve()
+    sources = {path: path.read_text(encoding="utf-8") for path in here.parent.rglob("test_*.py") if path != here}
+    in_child = {path.name: text for path, text in sources.items() if "Paired(*" in text}
+    assert in_child, "no module builds a Paired from a child's numbers: this check looks for the wrong text"
+    fixtures = {name: (text.count("def measured("), text.count("def built_in(")) for name, text in in_child.items()}
+    unguarded = [
+        name for name, text in in_child.items() if text.count("    skip_under_coverage()") < sum(fixtures[name])
+    ]
+    assert unguarded == []
+
+
+@pytest.mark.parametrize("others", [(), ("tests/engine/test_guard.py",)], ids=["alone", "with-an-ordinary-file"])
+def test_a_run_that_holds_a_timing_file_keeps_its_heap(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, others: tuple[str, ...]
+) -> None:
+    """A budget holds for the heap it was set with. The CI budget step runs ``timing_files()``, so these decide."""
+    froze = [name for name in sorted(timing_files()) if _freezes(request, monkeypatch, name, *others)]
+    assert froze == []
+
+
+def test_a_run_of_ordinary_files_leaves_the_collected_tests_out_of_its_heap(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _freezes(request, monkeypatch, "tests/engine/test_guard.py", "tests/test_ci_layout.py")
+
+
+def _freezes(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, *names: str) -> bool:
+    """Whether tests/conftest.py freezes the heap of a run that collected the files ``names``."""
+    tests = Path(__file__).parent
+    conftest = request.config.pluginmanager.get_plugin(str(tests / "conftest.py"))
+    assert conftest is not None
+    calls: list[str] = []
+    watched = SimpleNamespace(collect=lambda: calls.append("collect"), freeze=lambda: calls.append("freeze"))
+    monkeypatch.setattr(conftest, "gc", watched)
+    conftest.pytest_collection_finish(SimpleNamespace(items=[SimpleNamespace(path=tests.parent / n) for n in names]))
+    return "freeze" in calls
+
+
+def test_isolated_python_imports_the_parents_sharpit_while_keeping_isolation() -> None:
+    command = isolated_python("import json, sys, sharpit; print(json.dumps([sys.flags.isolated, sharpit.__file__]))")
+    assert "-I" in command
+    done = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
+    assert done.returncode == 0, done.stderr
+    isolated, child_file = json.loads(done.stdout)
+    assert isolated == 1
+    assert sharpit.__file__ is not None
+    assert Path(child_file).resolve() == Path(sharpit.__file__).resolve()

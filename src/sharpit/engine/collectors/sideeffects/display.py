@@ -54,9 +54,16 @@ def _sink_fields(row: StoreRow, mapped_kind: str, target: str, masker: Masker) -
     if row.sensor != "security-sinks":
         return None, None
     param = display_parameter(row.parameter, masker) if row.parameter is not None else None
-    if row.scope.lower() == "other":
-        return param, wording.OTHER
-    return param, wording.detail(mapped_kind, param, target, confirmed=row.confirmed, location=row.location)
+    return param, wording.row_detail(
+        mapped_kind,
+        param,
+        target,
+        other=row.scope.lower() == "other",
+        confirmed=row.confirmed,
+        call_site=row.call_site,
+        origin=row.origin,
+        location=row.location,
+    )
 
 
 def intake(masker: Masker) -> Callable[[Mapping[str, object]], dict[str, object]]:
@@ -75,7 +82,7 @@ def intake(masker: Masker) -> Callable[[Mapping[str, object]], dict[str, object]
         elif sensor == "security-sinks":
             out["target"] = TEXT_NOT_KEPT
 
-        if sensor == "security-sinks" or "parameter" in out:
+        if (sensor == "security-sinks" and not wording.is_check(kind)) or "parameter" in out:
             param = cast("str | None", out.get("parameter"))
             out["parameter"] = display_parameter(param, masker)
 
@@ -92,7 +99,7 @@ def row_dto(row: StoreRow, masker: Masker) -> dict[str, object]:
     is_url = row.sensor == "security-sinks" and mapped_kind in ("outbound URL", "url")
     target = _display_target(row.target, is_path=(is_files or mapped_kind == FILE_PATH), is_url=is_url, masker=masker)
     param_val, detail_val = _sink_fields(row, mapped_kind, target, masker)
-    origin_val = row.origin if is_files else None
+    origin_val = row.origin if is_files or wording.is_check(row.kind) else None
     location_val = row.location if is_files or row.sensor == "security-sinks" else None
 
     return {

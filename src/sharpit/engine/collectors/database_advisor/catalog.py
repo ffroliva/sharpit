@@ -81,6 +81,27 @@ class Source:
 
 Hit = tuple[str, str, str]  # (target, message, identity); the identity never holds a value
 Outcome = list[Hit] | str  # the findings on one source, or why that source was not evaluated
+
+
+class PartialHits(list[Hit]):
+    """Findings of a rule that could not judge everything it looked at: a finding it does not list may still exist."""
+
+
+class NoTargets(str):
+    """Why a rule had nothing to judge on a source it read in full: a conclusive answer, unlike any other reason."""
+
+
+class NotApplicable(str):
+    """Why a rule has nothing to do with a source (another dialect or pool, no models): not evidence that is missing."""
+
+
+def settled(hits: list[Hit], unknown: str | None) -> Outcome:
+    """``hits``, partial when something stayed ``unknown``; the reason itself when there is no finding to show."""
+    if unknown is None:
+        return hits
+    return PartialHits(hits) if hits else unknown
+
+
 Table = dict[str, Any]
 
 

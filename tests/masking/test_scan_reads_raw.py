@@ -9,7 +9,9 @@ ambiguity check's read of the text with its backslashes removed (spec §3, r4). 
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from unittest import mock
 
 import pytest
@@ -19,8 +21,8 @@ from tests.masking.sql_corpus import Row
 from sharpit.engine import sqltext
 from sharpit.engine.capture import activity, sqlinsights, sqlscan
 from sharpit.engine.capture.sqlscan import normalize
-from sharpit.engine.masking import Exposure, Masker
-from sharpit.engine.sqltext import lexer
+from sharpit.engine.masking import Exposure, Masker, Tracked
+from sharpit.engine.sqltext import errors, lexer
 
 pytestmark = pytest.mark.timeout(max(300, gates.ROWS // 5))
 ACTIVITY_THRESHOLD = 3
@@ -61,20 +63,110 @@ def _is_raw(text: str, raw: str) -> bool:
     return text in raw or text in raw.replace("\\", "") or bracket
 
 
+_READS_THE_LEXER = "\0a masking pass read the lexer: its result cannot serve another surface"  # no row holds it
+_reads: dict[tuple[str, int], tuple[lexer._Pass, list[str], lexer.LexRules]] = {}  # pyright: ignore[reportPrivateUsage]
+_passes: dict[tuple[object, ...], tuple[str, list[tuple[int, int, int]]]] = {}
+_scans: dict[tuple[str, gates.Dialect], tuple[object, list[str]]] = {}
+_renders: dict[tuple[object, ...], tuple[str, list[str]]] = {}
+
+
+def _copied(done: lexer._Pass) -> lexer._Pass:  # pyright: ignore[reportPrivateUsage]
+    """A result of its own for each reader: some go on writing to the output they get."""
+    out = lexer.Out()
+    vars(out).update({part: value.copy() for part, value in vars(done.out).items()})
+    return done._replace(out=out)
+
+
+def _read_once(seen: list[str]) -> Callable[[str, lexer.LexRules], lexer._Pass]:  # pyright: ignore[reportPrivateUsage]
+    """The lexer's entry, which puts each text it reads into ``seen``. The surfaces read the same texts, so the scan of
+    one runs once: its result, and the reads made inside it, serve the next."""
+    read = lexer._read  # pyright: ignore[reportPrivateUsage]
+
+    def spy(source: str, rules: lexer.LexRules) -> lexer._Pass:  # pyright: ignore[reportPrivateUsage]
+        key = (source, id(rules))
+        known = _reads.get(key)
+        if known is None:
+            first = len(seen)
+            seen.append(source)
+            done = read(source, rules)
+            known = _reads[key] = _copied(done), seen[first:], rules  # held: its id is the key
+        else:
+            seen.extend(known[1])
+        return _copied(known[0])
+
+    return spy
+
+
+def _scan_once(seen: list[str]) -> Callable[[object, str, gates.Dialect], object]:
+    """The lexer's full scan, run once per ``(source, dialect)``, replaying every ``_read`` it recorded."""
+    scan = type(sqltext.LEXER).scan
+
+    def once(self: object, source: str, dialect: gates.Dialect) -> object:
+        key = (source, dialect)
+        known = _scans.get(key)
+        if known is None:
+            first = len(seen)
+            done = scan(self, source, dialect)  # type: ignore[arg-type]
+            known = _scans[key] = done, seen[first:]
+        else:
+            seen.extend(known[1])
+        return known[0]
+
+    return once
+
+
+def _render_once(seen: list[str]) -> Callable[..., str]:
+    """The error renderer, run once per error text and policy, replaying every ``_read`` it recorded."""
+    render = errors.render_error
+
+    def once(masker: Masker, text: str, dialect: gates.Dialect, keep_frames: bool = True) -> str:
+        settings = (masker._exposure, masker._mask_secrets, masker.capture_parameters, masker._never_shown)  # pyright: ignore[reportPrivateUsage]
+        key = (*settings, text, dialect, keep_frames)
+        known = _renders.get(key)
+        if known is None:
+            first = len(seen)
+            done = render(masker, text, dialect, keep_frames)
+            known = _renders[key] = done, seen[first:]
+        else:
+            seen.extend(known[1])
+        return known[0]
+
+    return once
+
+
+def _mask_once(seen: list[str]) -> Callable[..., None]:
+    """The masking passes, run once for each input: the surfaces mask the same texts too. A surface may swallow an
+    error, so a pass that reads the lexer is reported as a read that is not raw text."""
+    run = Masker._run_passes  # pyright: ignore[reportPrivateUsage]
+
+    def once(masker: Masker, tracked: Tracked, strict: bool, final: bool = True) -> None:
+        settings = (masker._exposure, masker._mask_secrets, masker.capture_parameters, masker._never_shown)  # pyright: ignore[reportPrivateUsage]
+        state = (tracked.text, tracked._track, tracked._raw_length, tuple(tracked._kept))  # pyright: ignore[reportPrivateUsage]
+        key = (*settings, *state, strict, final)
+        if key not in _passes:
+            reads = len(seen)
+            run(masker, tracked, strict, final)
+            if len(seen) != reads:
+                seen.append(_READS_THE_LEXER)
+            _passes[key] = tracked.text, tracked._kept.copy()  # pyright: ignore[reportPrivateUsage]
+        tracked.text, tracked._kept = _passes[key][0], _passes[key][1].copy()  # pyright: ignore[reportPrivateUsage]
+
+    return once
+
+
 def lexer_reads_off_raw(
     surface: gates.Surface, rows: Sequence[Row], extra_raw: Callable[[Row], Sequence[str]] | None = None
 ) -> tuple[list[tuple[Row, str]], int]:
     """The (row, text) pairs the lexer read that are not in the row's raw value, and how many reads it saw."""
-    read = lexer._read  # pyright: ignore[reportPrivateUsage]
     seen: list[str] = []
-
-    def spy(source: str, rules: object) -> object:
-        seen.append(source)
-        return read(source, rules)  # type: ignore[arg-type]
-
     off: list[tuple[Row, str]] = []
     total = 0
-    with mock.patch.object(lexer, "_read", spy):
+    with (
+        mock.patch.object(lexer, "_read", _read_once(seen)),
+        mock.patch.object(Masker, "_run_passes", _mask_once(seen)),
+        mock.patch.object(type(sqltext.LEXER), "scan", _scan_once(seen)),
+        mock.patch.object(errors, "render_error", _render_once(seen)),
+    ):
         for row in rows:
             sqlscan._normalized.cache_clear()  # pyright: ignore[reportPrivateUsage]
             seen.clear()
@@ -130,6 +222,63 @@ def test_the_scan_only_reads_raw_text(name: str) -> None:
 
 def test_the_zero_read_allowlist_names_real_surfaces() -> None:
     assert set(ZERO_READS) <= set(ALL_SURFACES)
+
+
+def test_a_result_that_serves_twice_is_the_result_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each surface shows the same and reads the same, in the same order, with every scan run and with none."""
+    plain, seen = lexer._read, list[str]()  # pyright: ignore[reportPrivateUsage]
+
+    def spy(source: str, rules: lexer.LexRules) -> object:
+        seen.append(source)
+        return plain(source, rules)
+
+    def shown(name: str) -> list[tuple[str | None, list[str]]]:
+        rows, results = gates.gate_rows(gates._mode(name))[::400], []  # pyright: ignore[reportPrivateUsage]
+        for row in rows:
+            sqlscan._normalized.cache_clear()  # pyright: ignore[reportPrivateUsage]
+            seen.clear()
+            results.append((ALL_SURFACES[name](gates._MASKER, row.text), seen.copy()))  # pyright: ignore[reportPrivateUsage]
+        return results
+
+    reused = _read_once(seen), _mask_once(seen), _scan_once(seen), _render_once(seen)
+    monkeypatch.setattr(lexer, "_read", spy)
+    expected = {name: shown(name) for name in ALL_SURFACES}
+    monkeypatch.setattr(lexer, "_read", reused[0])
+    monkeypatch.setattr(Masker, "_run_passes", reused[1])
+    monkeypatch.setattr(type(sqltext.LEXER), "scan", reused[2])
+    monkeypatch.setattr(errors, "render_error", reused[3])
+    for _ in range(2):  # the second time nothing runs again
+        assert {name: shown(name) for name in ALL_SURFACES} == expected
+    sqlscan._normalized.cache_clear()  # pyright: ignore[reportPrivateUsage]
+
+
+def test_rules_made_for_one_read_do_not_get_the_result_of_others() -> None:
+    """The next rules can take the address of rules that are gone."""
+    once = _read_once([])
+    for source in ("select $a$x$a$", "select `a`", "select 1 # b"):
+        for dialect in (gates.Dialect.MYSQL_FAMILY, gates.Dialect.POSTGRESQL):
+            for rules in lexer.readings(dialect):
+                shared, own = once(source, replace(rules)), lexer._read(source, rules)  # pyright: ignore[reportPrivateUsage]
+                assert vars(shared.out) == vars(own.out), (source, dialect)
+
+
+def test_a_masking_pass_that_reads_the_lexer_fails_the_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    run = Masker._run_passes  # pyright: ignore[reportPrivateUsage]
+
+    def reading(masker: Masker, tracked: Tracked, strict: bool, final: bool = True) -> None:
+        lexer.read_all(tracked.text, lexer.readings(gates.Dialect.MYSQL_FAMILY))
+        run(masker, tracked, strict, final)
+
+    monkeypatch.setattr(Masker, "_run_passes", reading)
+    _passes.clear()
+    _renders.clear()
+    rows = gates.gate_rows("mysql")[:5]
+    try:
+        with pytest.raises(AssertionError, match="masking pass read the lexer"):
+            assert_reads_raw("planted", ALL_SURFACES["recorder_sql-mysql"], rows)
+    finally:
+        _passes.clear()
+        _renders.clear()
 
 
 def _normalised_twice(_masker: object, statement: str) -> str:
@@ -193,3 +342,33 @@ def test_sql_insights_groups_by_the_recorded_shape() -> None:
 def test_activity_groups_by_the_recorded_shape() -> None:
     groups = activity._groups([_row_with_other_text()], ACTIVITY_THRESHOLD)  # pyright: ignore[reportPrivateUsage,reportArgumentType]
     assert [g["sql"] for g in groups] == ["SELECT ? FROM t"]
+
+
+def test_shared_surfaces_scan_and_render_each_input_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cost pin: surfaces sharing the same rows run LEXER.scan and errors.render_error once per input."""
+    from sharpit.engine.sqltext import errors
+
+    rows = gates.gate_rows("mysql")[:20]
+    scan_calls = 0
+    render_calls = 0
+    real_scan = type(sqltext.LEXER).scan
+    real_render = errors.render_error
+
+    def counted_scan(self: object, source: str, dialect: gates.Dialect) -> object:
+        nonlocal scan_calls
+        scan_calls += 1
+        return real_scan(self, source, dialect)  # type: ignore[arg-type]
+
+    def counted_render(*args: object, **kwargs: object) -> str:
+        nonlocal render_calls
+        render_calls += 1
+        return real_render(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(type(sqltext.LEXER), "scan", counted_scan)
+    monkeypatch.setattr(errors, "render_error", counted_render)
+    for kept in ("_reads", "_passes", "_scans", "_renders"):  # what the tests before this one computed does not count
+        monkeypatch.setattr(sys.modules[__name__], kept, {})
+    for name in ("log_handler_error-mysql", "exception_message-mysql", "trace_status-mysql"):
+        assert_reads_raw(name, ALL_SURFACES[name], rows)
+    assert 0 < render_calls <= len(rows), f"errors.render_error ran {render_calls} times for {len(rows)} rows"
+    assert 0 < scan_calls <= len(rows) * 2, f"LEXER.scan ran {scan_calls} times for {len(rows)} rows"

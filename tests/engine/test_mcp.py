@@ -420,7 +420,7 @@ def test_guidance_names_only_sharpit_tools(no_side_effects):
         named = set(
             re.findall(
                 r"\b(?:get|clear|pause|resume|enable|disable|vulnerabilities|rest_api|security|database_advisor|"
-                r"architecture|fastapi|postgresql|mysql)_[a-z0-9_]+\b",
+                r"architecture|fastapi|postgresql|mysql|oracle)_[a-z0-9_]+\b",
                 text,
             )
         )
@@ -554,7 +554,7 @@ def test_prompt_arguments_match_java_whitespace_and_mask_after_strip(no_side_eff
 
 
 def test_prompt_names_cli_only_actions_and_mcp_pentest_action(no_side_effects):
-    # new: pentest_scan is the BootUI MCP action; other action tools remain CLI-only
+    # new: a prompt names an action with its command, which serves the clients without MCP
     action_commands = {tool.name: COMMANDS[tool.name] for tool in TOOLS if tool.action and tool.name != "pentest_scan"}
     for prompt in PROMPTS:
         for name, command in action_commands.items():

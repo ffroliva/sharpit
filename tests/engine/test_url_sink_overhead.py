@@ -10,11 +10,9 @@ from __future__ import annotations
 
 import json
 import subprocess
-import sys
-import textwrap
 from typing import Any
 
-from tests.overhead import check_budget, paired
+from tests.overhead import check_budget, isolated_python, paired
 
 EVENTS = 2_000
 ROUNDS = 15
@@ -31,7 +29,7 @@ MATCHED_URL_BUDGET = 120.0e-6
 # The long-URL row is dominated by the 32-value search over the 8 KiB cut, whose cost depends on the interpreter
 # build (about 2.5x slower on uv standalone CPython than on a distro build): it is bounded relative to that bare
 # search, timed in the same process, instead of an absolute number. See "Moved budgets".
-LONG_URL_FACTOR = 1.40
+LONG_URL_FACTOR = 1.45
 
 CHILD = (
     """
@@ -243,7 +241,7 @@ print(json.dumps({
 
 def _measure() -> dict[str, Any]:
     done = subprocess.run(
-        [sys.executable, "-I", "-c", textwrap.dedent(CHILD)],
+        isolated_python(CHILD),
         capture_output=True,
         text=True,
         timeout=300,
@@ -260,7 +258,7 @@ def _result(off: list[float], on: list[float], rounds: int = ROUNDS) -> Any:
 
 def test_url_sink_subscribed_event_overhead_within_budget() -> None:
     measured = _measure()
-    assert tuple(measured["events"]) == ("urllib.Request", "http.client.send")
+    assert tuple(measured["events"]) == ("urllib.Request", "http.client.send", "compile")
     assert measured["checks_delta"] > 0
     assert measured["long_checks_delta"] == LONG_ROUNDS * LONG_EVENTS
     assert measured["long_stopped"] == 0

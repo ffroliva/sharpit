@@ -72,7 +72,7 @@ RULES: tuple[SecurityRule, ...] = (
     SecurityRule(
         rule(
             "SEC-CONFIG-001",
-            "Spring Security debug mode should be off",
+            "Debug mode should be off",
             "Configuration",
             "MEDIUM",
             "FastAPI(debug=True) makes Starlette return the full traceback of an unhandled error to the client.",
@@ -111,7 +111,7 @@ RULES: tuple[SecurityRule, ...] = (
     SecurityRule(
         rule(
             "SEC-CONFIG-009",
-            "Spring Security framework logging should not run at DEBUG/TRACE in production",
+            "Framework logging should not run at DEBUG/TRACE in production",
             "Configuration",
             "MEDIUM",
             "A production-like profile is active and a framework logger runs at DEBUG; request data, headers and SQL"

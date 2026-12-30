@@ -23,6 +23,14 @@ SETTINGS_05: list[tuple[str, object, str, object, str]] = [
     ("mysql_max_lock_waits", 100, "7", 7, "0"),
     ("mysql_max_replication_channels", 10, "7", 7, "0"),
     ("mysql_max_settings", 40, "7", 7, "0"),
+    ("oracle_max_sessions", 100, "7", 7, "0"),
+    ("oracle_max_statements", 100, "7", 7, "-1"),
+    ("oracle_max_waits", 50, "7", 7, "2147483647"),
+    ("oracle_max_indexes", 500, "7", 7, "x"),
+    ("oracle_max_tables", 200, "2147483646", 2147483646, "2147483647"),
+    ("oracle_max_tablespaces", 50, "7", 7, "0"),
+    ("oracle_max_locks", 100, "7", 7, "x"),
+    ("oracle_max_settings", 40, "7", 7, "-1"),
     ("database_advisor_max_tables", 300, "7", 7, "0"),
     ("database_advisor_max_columns", 300, "7", 7, "0"),
     ("database_advisor_max_indexes_per_table", 100, "7", 7, "0"),
@@ -49,27 +57,91 @@ _BASE_URIS = ("vulnerabilities_osv_base_uri", "vulnerabilities_epss_base_uri")
 
 
 @pytest.mark.parametrize("name", _BASE_URIS)
-@pytest.mark.parametrize("raw", ["file:///etc/passwd", "ftp://mirror.example/osv", "localhost:8000", "https://"])
-def test_a_base_uri_that_is_not_http_takes_the_default(name: str, raw: str) -> None:
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "file:///etc/passwd",
+        "ftp://mirror.example/osv",
+        "localhost:8000",
+        "https://",
+        "https://:8080",
+        "https://osv.internal:port",
+        "https://osv.internal:99999",
+        "https://user:pass@osv.internal",
+        "https://user@osv.internal",
+        "https://@osv.internal",
+        pytest.param("https://user%3Asecret%40mirror", id="percent-userinfo"),
+        pytest.param("https://api.osv.dev%40other-host", id="percent-host"),
+        "https://osv.internal?key=1",
+        "https://osv.internal?",
+        "https://osv.internal#part",
+        "https://osv.internal/#",
+        "https://osv.inter nal",
+        "https://osv.inter\nnal",
+        "https://osv.internal\\.example",
+        "https://osv.internal/%zz",
+        "https://[osv.internal",
+    ],
+)
+# ported: VulnerabilityScanServiceTests.scoresCvssVectorsAndValidatesSafeBaseUris
+def test_an_invalid_base_uri_never_takes_the_public_default(name: str, raw: str) -> None:
     env = "SHARPIT_" + name.upper()
 
     bad = load_settings({}, {env: raw})
 
-    assert getattr(bad, name) == getattr(load_settings({}, {}), name)
+    assert getattr(bad, name) is None
     assert f"Ignoring invalid {env} value" in bad.warnings
 
 
 @pytest.mark.parametrize("name", _BASE_URIS)
-def test_a_rejected_base_uri_is_not_echoed(name: str) -> None:
+def test_an_invalid_env_base_uri_does_not_fall_back_to_the_kwarg(name: str) -> None:
+    settings = load_settings({name: "https://mirror.example"}, {"SHARPIT_" + name.upper(): "ftp://mirror.example"})
+
+    assert getattr(settings, name) is None
+
+
+@pytest.mark.parametrize("name", _BASE_URIS)
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_a_blank_env_leaves_an_invalid_kwarg_failed_closed(name: str, blank: str) -> None:
+    settings = load_settings({name: "ftp://mirror.example"}, {"SHARPIT_" + name.upper(): blank})
+
+    assert getattr(settings, name) is None
+
+
+@pytest.mark.parametrize("name", [case[0] for case in SETTINGS_05 if case[0].startswith("oracle_max_")])
+@pytest.mark.parametrize("raw", ["0", "-1", "2147483647", "many"])
+def test_an_invalid_oracle_limit_is_the_default_with_a_warning(name: str, raw: str) -> None:
+    settings = load_settings({}, {"SHARPIT_" + name.upper(): raw})
+
+    assert getattr(settings, name) == getattr(SharpitSettings(), name)
+    assert len(settings.warnings) == 1
+    assert "SHARPIT_" + name.upper() in settings.warnings[0]
+
+
+@pytest.mark.parametrize("name", _BASE_URIS)
+@pytest.mark.parametrize("raw", ["", "  "])
+def test_a_blank_base_uri_is_unset(name: str, raw: str) -> None:
+    settings = load_settings({}, {"SHARPIT_" + name.upper(): raw})
+
+    assert getattr(settings, name) == getattr(SharpitSettings(), name)
+    assert not settings.warnings
+
+
+@pytest.mark.parametrize("name", _BASE_URIS)
+@pytest.mark.parametrize("scheme", ["ftp", "https"])
+def test_a_rejected_base_uri_is_not_echoed(name: str, scheme: str) -> None:
     env = "SHARPIT_" + name.upper()
 
-    bad = load_settings({}, {env: "ftp://mirror-user:hunter2@mirror.example/"})
+    bad = load_settings({}, {env: f"{scheme}://mirror-user:hunter2@mirror.example/"})
 
+    assert bad.warnings
     assert not any("hunter2" in warning for warning in bad.warnings)
 
 
 @pytest.mark.parametrize("name", _BASE_URIS)
-@pytest.mark.parametrize("raw", ["http://127.0.0.1:9", "https://osv.internal/mirror", "HTTPS://OSV.INTERNAL"])
+@pytest.mark.parametrize(
+    "raw", ["http://127.0.0.1:9", "http://[::1]:9/", "https://osv.internal:8070/mirror/", "HTTPS://OSV.INTERNAL"]
+)
 def test_an_http_base_uri_is_kept(name: str, raw: str) -> None:
     settings = load_settings({}, {"SHARPIT_" + name.upper(): raw})
 

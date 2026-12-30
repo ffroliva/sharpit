@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from sharpit.engine.dbread import diagnostic as diagnostic
 from sharpit.engine.masking import Masker
 from sharpit.engine.sqltext import Dialect, error_text
 
@@ -77,10 +78,6 @@ def section_dto(section_id: str, status: str, reason: str | None = None, rows: i
         "rowCount": rows,
         "truncated": truncated,
     }
-
-
-def diagnostic(source: str, level: str, message: str | None) -> Dto:
-    return {"source": source, "level": level, "message": message}
 
 
 def reason(masker: Masker, exc: Exception) -> str:

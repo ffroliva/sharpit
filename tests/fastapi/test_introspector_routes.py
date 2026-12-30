@@ -1,3 +1,4 @@
+import types
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ from fastapi import APIRouter, Depends, FastAPI, Request, UploadFile, WebSocket
 from sharpit import install
 from sharpit.engine.collectors.restapi.rules import application_routes
 from sharpit.engine.spi import RouteInfo
+from sharpit.fastapi.introspection_common import frontend_group_items
 from sharpit.fastapi.introspector import FastApiIntrospector
 
 LOCAL = ("127.0.0.1", 50000)
@@ -38,7 +40,7 @@ class Odd(BaseRoute):
         raise NotImplementedError
 
 
-def _app(tmp_path: Path, state_dir: str) -> FastAPI:
+def _app(tmp_path: Path, guard: SideEffectGuard) -> FastAPI:
     app = FastAPI()
 
     @app.get("/items/{item_id}", name="read_item")
@@ -78,7 +80,8 @@ def _app(tmp_path: Path, state_dir: str) -> FastAPI:
     app.mount("/sub", Starlette(routes=[Route("/a", plain), Mount("/deep", routes=[Route("/b", plain)])]))
     app.router.routes.append(Host("api.example.com", app=Starlette(routes=[Route("/h", plain)])))
     app.router.routes.append(Odd())
-    install(app, enabled="ON", show_banner=False, state_dir=state_dir)
+    install(app, enabled="ON", show_banner=False, state_dir=str(guard.state_dir))
+    guard.installed()
     return app
 
 
@@ -87,7 +90,7 @@ def _by(routes: list[RouteInfo]) -> dict[tuple[str, str], RouteInfo]:
 
 
 def test_routes_exact_rows(tmp_path: Path, no_side_effects: SideEffectGuard):
-    routes = FastApiIntrospector(_app(tmp_path, str(no_side_effects.state_dir)), "/sharpit").routes()
+    routes = FastApiIntrospector(_app(tmp_path, no_side_effects), "/sharpit").routes()
     assert sorted(_by(routes)) == sorted(
         [
             ("GET", "/items/{item_id}"),
@@ -115,7 +118,7 @@ def test_routes_exact_rows(tmp_path: Path, no_side_effects: SideEffectGuard):
 
 
 def test_row_details(tmp_path: Path, no_side_effects: SideEffectGuard):
-    rows = _by(FastApiIntrospector(_app(tmp_path, str(no_side_effects.state_dir)), "/sharpit").routes())
+    rows = _by(FastApiIntrospector(_app(tmp_path, no_side_effects), "/sharpit").routes())
     item = rows["GET", "/items/{item_id}"]
     assert (item.handler, item.name, item.produces, item.consumes, item.host) == (
         f"{__name__}:_app.<locals>.read_item",
@@ -152,7 +155,7 @@ def test_handler_never_uses_repr_of_closure_values(no_side_effects: SideEffectGu
 
 
 def test_routes_added_after_install_appear_later(tmp_path: Path, no_side_effects: SideEffectGuard):
-    app = _app(tmp_path, str(no_side_effects.state_dir))
+    app = _app(tmp_path, no_side_effects)
     intro = FastApiIntrospector(app, "/sharpit")
     assert ("GET", "/late") not in _by(intro.routes())
     app.router.routes.append(Route("/late", plain))
@@ -169,7 +172,7 @@ def test_app_info_reports_application_root_path(no_side_effects: SideEffectGuard
 
 def test_endpoint_is_flat_json_and_sharpit_excluded(tmp_path: Path, no_side_effects: SideEffectGuard):
     no_side_effects.unblock_network()  # the Windows Proactor loop TestClient starts connects a self-pipe socketpair
-    client = TestClient(_app(tmp_path, str(no_side_effects.state_dir)), base_url="http://localhost", client=LOCAL)
+    client = TestClient(_app(tmp_path, no_side_effects), base_url="http://localhost", client=LOCAL)
     resp = client.get("/sharpit/api/mappings/flat", params={"q": "ping"})
     assert resp.status_code == 200
     body = resp.json()
@@ -203,7 +206,7 @@ def test_mount_chain_deeper_than_cap_stops_with_a_row(no_side_effects: SideEffec
 def test_lazy_include_router_expansion_never_calls_candidates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_side_effects: SideEffectGuard
 ):
-    app = _app(tmp_path, str(no_side_effects.state_dir))
+    app = _app(tmp_path, no_side_effects)
     included = next((r for r in app.routes if hasattr(r, "effective_candidates")), None)
     if included is None:
         pytest.skip("this FastAPI expands include_router eagerly")
@@ -219,6 +222,7 @@ def test_lazy_include_router_expansion_never_calls_candidates(
 def test_custom_sharpit_path_excluded(path: str, no_side_effects: SideEffectGuard, tmp_state_dir: Path):
     app = FastAPI()
     install(app, enabled="ON", show_banner=False, path=path.rstrip("/"), state_dir=str(tmp_state_dir))
+    no_side_effects.installed()
     assert not [r for r in FastApiIntrospector(app, path).routes() if r.path.startswith("/dev-tools")]
 
 
@@ -385,3 +389,78 @@ def test_slotted_app_with_raising_getattr_has_no_routes():
     assert _outcome(intro.routes) == []
     assert _outcome(lambda: intro.api_model().routes) == ()
     assert _outcome(intro.providers) == []
+
+
+@pytest.mark.skipif(not hasattr(FastAPI, "frontend"), reason="older FastAPI has no app.frontend()")
+def test_frontend_routes_listed_for_app_included_router_and_mount(tmp_path: Path, no_side_effects: SideEffectGuard):
+    (tmp_path / "index.html").write_text("<h1>ok</h1>", encoding="utf-8")
+    app = FastAPI()
+    app.frontend("/", directory=tmp_path)
+    app.frontend("/admin", directory=tmp_path)
+
+    nested = APIRouter(prefix="/ui")
+    nested.frontend("/app", directory=tmp_path)
+    app.include_router(nested, prefix="/v1")
+
+    root_router = APIRouter()
+    root_router.frontend("/", directory=tmp_path)
+    app.include_router(root_router, prefix="/spa")
+
+    sub = FastAPI()
+    sub.frontend("/", directory=tmp_path)
+    app.mount("/portal", sub)
+
+    intro = FastApiIntrospector(app, "/sharpit")
+    rows = _by(intro.routes())
+    for path in ("/{path}", "/admin/{path}", "/v1/ui/app/{path}", "/spa/{path}", "/portal/{path}"):
+        assert ("GET", path) in rows
+        assert rows["GET", path].handler == "fastapi.routing:_FrontendStaticFiles"
+        assert rows["GET", path].exercise_supported is False
+
+    api_model = intro.api_model()
+    assert api_model.limitations == ()
+    assert not any(r.path.endswith("/{path}") for r in api_model.routes)
+
+
+@pytest.mark.skipif(not hasattr(FastAPI, "frontend"), reason="older FastAPI has no app.frontend()")
+def test_frontend_route_secret_path_is_masked(tmp_path: Path, no_side_effects: SideEffectGuard):
+    from sharpit.engine.masking import MASK, Exposure, Masker
+
+    (tmp_path / "index.html").write_text("<h1>ok</h1>", encoding="utf-8")
+    secret = "AKIA" + "IOSFODNN7EXAMPLE"
+    app = FastAPI()
+    app.frontend(f"/k/{secret}", directory=tmp_path)
+    masker = Masker(Exposure.MASKED, True)
+    routes = FastApiIntrospector(app, "/sharpit", shown=masker.mask_request_path).routes()
+    paths = [r.path for r in routes]
+
+    assert f"/k/{MASK}/{{path}}" in paths
+    assert all(secret not in path for path in paths)
+
+
+def test_router_without_or_with_malformed_low_priority_routes_behaves_defensively(no_side_effects: SideEffectGuard):
+    app = FastAPI()
+    app.get("/ping")(lambda: "pong")
+    app.router.__dict__.pop("_low_priority_routes", None)
+    assert ("GET", "/ping") in _by(FastApiIntrospector(app, "/sharpit").routes())
+
+    app.router.__dict__["_low_priority_routes"] = object()
+    assert ("GET", "/ping") in _by(FastApiIntrospector(app, "/sharpit").routes())
+
+
+@pytest.mark.parametrize("frontend", [False, True])
+def test_a_method_that_is_not_text_does_not_empty_the_routes(frontend: bool):
+    odd: Any = {"GET", 1}
+    raw: Any = types.SimpleNamespace(path="/odd", methods=odd, app=object())
+    if frontend:
+        _, found = frontend_group_items(types.SimpleNamespace(dependencies=(), routes=[raw]), "")
+        assert [methods for methods, *_ in found] == [("GET",)]
+        return
+    app = FastAPI()
+
+    @app.get("/odd")
+    def odd_route() -> None: ...
+
+    route: Any = app.routes[-1]
+    route.methods = odd
+    assert [r.methods for r in FastApiIntrospector(app).routes() if r.path == "/odd"] == [("GET",)]

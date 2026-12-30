@@ -78,8 +78,8 @@ def test_request_routes_filters_outside_the_journal_lock() -> None:
             lock_states.append(journal._lock._is_owned())
             return super().get(key, default)
 
-    event, size, at, source = journal._events[0]
-    journal._events[0] = (LockCheckingEvent(event), size, at, source)
+    event, *stored = journal._events[0]
+    journal._events[0] = (LockCheckingEvent(event), *stored)
 
     routes = journal.request_routes({"r1"})
 
@@ -454,6 +454,13 @@ def test_the_journal_is_a_ring_that_keeps_the_newest_events() -> None:
     assert status["droppedEvents"] == 0
 
 
+def test_the_byte_bound_is_named_when_the_count_is_exactly_full() -> None:
+    journal = _journal_module().RuntimeJournal(max_events=2, max_bytes=100)
+    journal.offer_flat({"source": "sql"}, 10, 1)
+    journal.offer_flat({"source": "sql"}, 95, 1)
+    assert journal.status()["bindingBound"] == "BYTES"
+
+
 def test_the_byte_bound_evicts_the_oldest_events() -> None:
     event = {"source": "http", "message": "x" * 100}  # 6 + 4 + 7 + 100 = 117 estimated bytes
     journal = _journal_module().RuntimeJournal(max_events=1000, max_bytes=117 * 3, queue_capacity=1)
@@ -680,6 +687,11 @@ def test_runtime_journal_status_emits_2_6_0_keys_in_bootui_order() -> None:
         "durableCaptureDropped": 0,
         "durableCaptureQuarantined": 0,
         "durableCaptureWatermark": 0,
+        # BootUI 2.8.0 RuntimeJournalStatusDto: the values without adaptive sampling.
+        "adaptiveSamplingActive": False,
+        "samplingThresholdPerSecond": 0,
+        "sampledRequests": 0,
+        "unsampledRequests": 0,
     }
     expected_keys = [*golden_keys, *added_values]
 
@@ -761,3 +773,44 @@ def test_offer_flat_counts_invalid_started_as_failed() -> None:
         result = exc
     assert result is False
     assert journal.status()["dropped"]["failed"] == 1
+
+
+class _Text(str):
+    def __str__(self) -> str:
+        return "other"
+
+
+class _Level(enum.IntEnum):
+    LOW = 1
+
+
+def test_a_copy_is_plain_deep_and_charged_by_its_fields() -> None:
+    copy = _journal_module()._snapshot
+    text = _Text("abc")
+    inner = {"n": 1, "f": 1.5, "b": True, "none": None, "s": "four"}
+    # value -> its copy, its charged size
+    assert copy(inner) == (inner, 8 + 4 * 8 + 4)
+    assert copy({"rows": [inner, (2, "x")], "": {}}) == ({"rows": [inner, [2, "x"]], "": {}}, 4 + 44 + 9)
+    assert copy({1: "a", "1": "bc"}) == ({"1": "bc"}, 5)
+    assert copy({text: text}) == ({"other": text}, 8)
+    assert copy({"bytes": b"\xff1", "set": {2, 1}}) == ({"bytes": "\ufffd1", "set": [1, 2]}, 5 + 2 + 3 + 16)
+    assert copy({"level": _Level.LOW, "n": 2 + 1j}) == ({"level": 1, "n": "(2+1j)"}, 5 + 8 + 1 + 6)
+    assert type(copy({"level": _Level.LOW})[0]["level"]) is _Level
+    assert copy({1, 2}) == ([1, 2], 16)
+    held = {"rows": [inner]}
+    copied, _ = copy(held)
+    assert copied["rows"] is not held["rows"]
+    assert copied["rows"][0] is not inner
+
+
+@pytest.mark.parametrize("leaf", [1, "x", None, {}, []], ids=repr)
+@pytest.mark.parametrize("nest", [lambda value: {"k": value}, lambda value: [value]], ids=["dict", "list"])
+def test_a_copy_takes_thirty_two_levels_and_no_more(nest: Any, leaf: object) -> None:
+    copy = _journal_module()._snapshot
+    value = leaf
+    for _ in range(32):
+        value = nest(value)
+    assert copy(value)[0] == value
+    too_deep = nest(value)
+    with pytest.raises(ValueError, match="nested too deep"):
+        copy(too_deep)

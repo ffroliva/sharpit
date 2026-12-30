@@ -17,6 +17,7 @@ ALL_PANEL_IDS = {
     "transactions",
     "postgresql",
     "mysql",
+    "oracle",
     "traces",
     "security",
     "security-logs",
@@ -29,9 +30,6 @@ ALL_PANEL_IDS = {
     "startup",
     "profile-diff",
     "scheduled",
-    "copilot",
-    "claude-code",
-    "github",
     "ai",
     "java-agent",
     "code-inventory",
@@ -65,6 +63,7 @@ def test_panel_implemented_defaults_true() -> None:
 def test_unimplemented_panel_gets_have_no_side_effects(no_side_effects: SideEffectGuard, asgi_loop) -> None:
     app = FastAPI()
     install(app, enabled="ON", show_banner=False, config_scan=False, state_dir=str(no_side_effects.state_dir))
+    no_side_effects.installed()
 
     async def check() -> None:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:

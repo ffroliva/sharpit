@@ -31,7 +31,8 @@ Start with existing evidence and permitted reads. `get_health` returns a cached 
    task or event-loop worker. Follow non-HTTP evidence and eviction caveats. An idle application needs an approved
    representative workload.
 3. If the default observations do not explain the symptom, use query `all`, a route, or a named kind. The default list
-   omits kinds including repeated SELECTs; a missing default row is not proof of absence.
+   leads with review candidates and omits routine rows such as time breakdowns, 4xx exception summaries, non-growing
+   AI totals, and garbage collection and heap rows; a missing default row is not proof of absence.
 4. Check start-up as part of every checkup: compare `startupTimeMillis` from `get_overview` with the lifespan step,
    and read the start command for a reloading server or debug mode. A slow lifespan startup, SQL with `requestPhase`
    `STARTUP`, or a production command that still reloads is a candidate for the start-up playbook.

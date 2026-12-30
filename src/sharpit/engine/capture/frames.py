@@ -18,6 +18,29 @@ _STDLIB = tuple(
 )
 _SHARPIT = os.path.normcase(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))) + os.sep  # sharpit/
 _PACKAGE_DIRS = {"site-packages", "dist-packages"}
+_HAND_OVER = frozenset(
+    directory + os.path.normcase(name)
+    for directory in _STDLIB
+    for name in ("functools.py", "threading.py", "concurrent/futures/thread.py", "multiprocessing/pool.py")
+)
+# where the standard library compiles a source it wrote or a type annotation, under the file name ``<string>``
+_CODE_GENERATORS = frozenset(
+    directory + os.path.normcase(name)
+    for directory in _STDLIB
+    for name in (
+        "dataclasses.py",
+        "collections/__init__.py",
+        "typing.py",
+        "annotationlib.py",  # 3.14
+        "inspect.py",
+        "gettext.py",
+        "multiprocessing/managers.py",
+        "multiprocessing/sharedctypes.py",
+    )
+)
+_ASYNCIO = tuple(directory + "asyncio" + os.sep for directory in _STDLIB)
+# where asyncio runs a callback or a task, and where a loop without Python frames (uvloop) is run from
+_EVENT_LOOP = frozenset(directory + name for directory in _ASYNCIO for name in ("events.py", "runners.py"))
 
 
 @functools.lru_cache(maxsize=4096)
@@ -31,12 +54,47 @@ def is_application_frame(filename: str) -> bool:
     return not path.startswith((*_STDLIB, _SHARPIT))
 
 
-def _greenlet_parent() -> Any:
-    """The current greenlet's parent, or None when greenlet is not loaded or the current greenlet has none."""
-    greenlet_module = sys.modules.get("greenlet")
-    if greenlet_module is None:
-        return None
-    return getattr(greenlet_module.getcurrent(), "parent", None)
+@functools.lru_cache(maxsize=4096)
+def is_runtime_frame(filename: str) -> bool:
+    """True for the standard library's own code and sharpit's, never for an installed package's."""
+    if filename.startswith("<"):
+        return filename.startswith("<frozen ")
+    path = os.path.normcase(os.path.abspath(filename))
+    if path.startswith(_SHARPIT):
+        return True
+    return path.startswith(_STDLIB) and not _PACKAGE_DIRS & set(path.split(os.sep))
+
+
+@functools.lru_cache(maxsize=4096)
+def is_code_generator_frame(filename: str) -> bool:
+    """True for the standard-library modules that compile what they wrote: the application evaluates nothing there."""
+    return os.path.normcase(os.path.abspath(filename)) in _CODE_GENERATORS
+
+
+@functools.lru_cache(maxsize=4096)
+def is_hand_over_frame(filename: str) -> bool:
+    """True for the standard-library modules, and anyio, that call what they were handed: a frame there did not choose
+    the call."""
+    path = os.path.normcase(os.path.abspath(filename))
+    if path in _HAND_OVER or path.startswith(_ASYNCIO):
+        return True
+    return any(f"{os.sep}{directory}{os.sep}anyio{os.sep}" in path for directory in _PACKAGE_DIRS)
+
+
+@functools.lru_cache(maxsize=4096)
+def is_event_loop_frame(filename: str) -> bool:
+    """True where the event loop calls a task or a callback: the frames above it run the loop, and asked for nothing."""
+    return os.path.normcase(os.path.abspath(filename)) in _EVENT_LOOP
+
+
+def _next_greenlet_frame(parent: Any, checked: bool) -> tuple[FrameType | None, Any]:
+    """Continue the walk into the parent greenlet's frame chain when ``f_back`` ends."""
+    if not checked:
+        greenlet_module = sys.modules.get("greenlet")
+        parent = None if greenlet_module is None else getattr(greenlet_module.getcurrent(), "parent", None)
+    if parent is None:
+        return None, None
+    return parent.gr_frame, getattr(parent, "parent", None)
 
 
 def first_application_frame(frame: FrameType | None, limit: int = 64) -> FrameType | None:
@@ -45,19 +103,19 @@ def first_application_frame(frame: FrameType | None, limit: int = 64) -> FrameTy
     current = frame
     parent: Any = None
     greenlet_checked = False
+    passed = None  # the file of the last frame passed over: the frames of one library call mostly share it
     try:
         for _ in range(limit):
             if current is None:
-                if not greenlet_checked:
-                    parent = _greenlet_parent()
-                    greenlet_checked = True
-                if parent is None:
-                    return None
-                current, parent = parent.gr_frame, getattr(parent, "parent", None)
+                current, parent = _next_greenlet_frame(parent, greenlet_checked)
+                greenlet_checked = True
                 if current is None:
                     return None
-            if is_application_frame(current.f_code.co_filename):
-                return current
+            filename = current.f_code.co_filename
+            if filename is not passed:
+                if is_application_frame(filename):
+                    return current
+                passed = filename
             current = current.f_back
         return None
     finally:

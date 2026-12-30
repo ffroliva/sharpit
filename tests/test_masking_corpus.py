@@ -31,6 +31,7 @@ from starlette.requests import Request
 from conftest import get_paths
 from engine.vulns.vulnfakes import FakeOpener
 from fastapi import FastAPI
+from log_stream import LOG_STREAM_PATH, LogEvent, read_log_stream
 from sharpit import install
 from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.collectors.metrics import prometheus as metrics_prometheus
@@ -51,6 +52,7 @@ GITHUB_TOKEN = "ghp_a1B2c3D4e5F6g7H8i9J0k1L2"
 # fragments: an echoed probe is not a leak, a matched secret would be. The tail probe keeps non-hex letters: plain
 # "9f3c" also matched a CI runner's hex path by chance.
 PROBES = ("S3NT1NEL", "NEL9f3c")
+HARMLESS = r"C:\hostedtoolcache\windows\ab9f3cde"
 AUTH_TOKEN = "corpus-auth-token"  # distinct from the sentinel: it legitimately appears in Set-Cookie
 LOCAL = ("127.0.0.1", 50000)
 REMOTE = ("10.0.0.5", 50000)
@@ -176,24 +178,43 @@ class Recorder:
         self.seen.append(f"{method} {path} -> {resp.status_code}\n{resp.headers!r}\n{resp.text}")
         return resp
 
+    def log_stream(self, path: str, ready: Callable[[list[LogEvent]], bool]) -> Any:
+        resp, _events = read_log_stream(self.client, path, ready=ready)
+        self.statuses.add(resp.status_code)
+        self.seen.append(f"GET {path} -> {resp.status_code}\n{resp.headers!r}\n{resp.text}")
+        return resp
+
     def mcp(self, method: str, params: dict[str, Any] | None = None) -> Any:
         body = {"jsonrpc": "2.0", "id": 1, "method": method, **({"params": params} if params is not None else {})}
         return self("POST", f"{API}/mcp", json=body).json()
 
 
+def _no_probe_matches(call: Recorder, probe: str) -> None:
+    """Masking happens before filtering: no hit on a secret."""
+    for path in (f"{API}/config", f"{API}/beans", f"{API}/http-exchanges"):
+        page = call("GET", f"{path}?q={probe}").json()["page"]
+        assert page["matched"] == 0, (path, probe, page)
+
+
+def _has_log_event(logger_name: str, message: str | None = None) -> Callable[[list[LogEvent]], bool]:
+    return lambda events: any(
+        e.get("logger") == logger_name and (message is None or e.get("message") == message) for e in events
+    )
+
+
 def _sweep(call: Recorder, ctx: Any) -> None:
     # every GET route from the sub-app's own route table, with q probes
+    marker = "corpus-log-stream-marker"
+    logging.getLogger("corpus.marker").warning(marker)
     for probe in ("", *PROBES):
         query = f"?q={probe}&limit=500" if probe else ""
         for path in get_paths():
-            call("GET", path + query)
-        for path in (
-            f"{API}/config",
-            f"{API}/beans",
-            f"{API}/http-exchanges",
-        ):  # masking happens before filtering: no hit on a secret
-            page = call("GET", f"{path}?q={probe}").json()["page"] if probe else None
-            assert page is None or page["matched"] == 0, (path, probe, page)
+            if path == LOG_STREAM_PATH:
+                call.log_stream(path + query, _has_log_event("corpus.marker", marker))
+            else:
+                call("GET", path + query)
+        if probe:
+            _no_probe_matches(call, probe)
     call("POST", f"{API}/auth/session")
     call("POST", f"{API}/health/check")
     call("GET", f"{API}/health")
@@ -265,6 +286,11 @@ def _sweep(call: Recorder, ctx: Any) -> None:
         call("POST", f"{API}/cli/tools/{name}", json={"bogus": True})
     call("POST", f"{API}/cli/tools/nope", json={})
     call("POST", f"{API}/cli/tools/get_config", content=b"[1]", headers={"content-type": "application/json"})
+
+    # check the log stream once more after actions, MCP and CLI, before low-footprint discards the buffer
+    post_marker = "corpus-post-sweep-marker"
+    logging.getLogger("corpus.marker").warning(post_marker)
+    call.log_stream(LOG_STREAM_PATH, _has_log_event("corpus.marker", post_marker))
 
     # low-footprint: both toggles and a bad body (enabling discards every capture buffer, as BootUI's does)
     call("POST", f"{API}/live-memory/footprint", json={"enabled": True})
@@ -521,8 +547,17 @@ def _write_binding_corpus_jsonl(
     )
 
 
+@pytest.fixture
+def harmless_hex_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    # a CI runner's paths and hashes are hex: one held "9f3c" by chance and failed the sweep on Windows (PR #40)
+    monkeypatch.setenv("HARMLESS_TOOL_DIR", HARMLESS)
+
+
 def test_sentinel_never_leaks(
-    corpus_app: tuple[FastAPI, Any], caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
+    harmless_hex_env: None,  # the whole sweep runs with it, so no other request matches it either
+    corpus_app: tuple[FastAPI, Any],
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
 ):
     app, ctx = corpus_app
     with TestClient(app, base_url="http://localhost", client=LOCAL, follow_redirects=False) as client:
@@ -656,13 +691,20 @@ def test_log_tail_masks_messages(
     app = create_app(show_banner=False, state_dir=str(tmp_path), mcp_enabled="ON", stream_max_seconds=0.05)
     with TestClient(app, base_url="http://localhost", client=LOCAL) as client:
         logging.getLogger(name).warning(msg, *args)
+        marker = "log-tail-stream-marker"
+        if expected is None:
+            logging.getLogger("host.marker").warning(marker)
         recent = client.get(f"{API}/log-tail/recent").json()
-        stream = client.get(f"{API}/log-tail/stream").text
+        ready = _has_log_event("host.marker", marker) if expected is None else _has_log_event(name)
+        stream_resp, stream_events = read_log_stream(client, ready=ready)
+        stream = stream_resp.text
         call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_log_tail", "arguments": {}}}
         mcp = client.post(f"{API}/mcp", json=call).text
         cli = client.post(f"{API}/cli/tools/get_log_tail", json={}).text
     lines = [line["message"] for line in recent if line["logger"] == name]
+    stream_lines = [line["message"] for line in stream_events if line["logger"] == name]
     assert lines == ([] if expected is None else [expected]), row
+    assert stream_lines == ([] if expected is None else [expected]), row
     for where, text in {"recent": str(recent), "stream": stream, "mcp": mcp, "cli": cli}.items():
         assert SENTINEL not in text, (row, where)
         assert JWT not in text, (row, where)
@@ -1009,15 +1051,13 @@ def test_threads_and_pools_mask(tmp_path: Path, plant: Callable[[Path], str]):
     assert JWT not in text
 
 
-@pytest.fixture
-def harmless_hex_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    # a CI runner's paths and hashes are hex: one held "9f3c" by chance and failed the sweep on Windows (PR #40)
-    monkeypatch.setenv("HARMLESS_TOOL_DIR", r"C:\hostedtoolcache\windows\ab9f3cde")
-
-
 def test_a_harmless_value_that_shares_hex_with_the_sentinel_is_not_a_leak(
     harmless_hex_env: None, corpus_app: tuple[FastAPI, Any]
 ):
-    app, ctx = corpus_app
+    app, _ctx = corpus_app
     with TestClient(app, base_url="http://localhost", client=LOCAL, follow_redirects=False) as client:
-        _sweep(Recorder(client), ctx)
+        call = Recorder(client)
+        shown = {p["name"]: p["value"] for p in call("GET", f"{API}/config?q=HARMLESS&limit=500").json()["properties"]}
+        assert shown["HARMLESS_TOOL_DIR"] == HARMLESS  # it is there to be matched
+        for probe in PROBES:
+            _no_probe_matches(call, probe)

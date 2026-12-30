@@ -883,3 +883,48 @@ def test_dbapi_pyformat_and_format_binds_are_values() -> None:
     spaced_modulo = analyze("select id from t where a = % s limit ?", Dialect.POSTGRESQL)
     assert spaced_modulo.complete is True
     assert spaced_modulo.equality_only_where is False
+
+
+READ = "select child.parent_id, child.id from child where"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        f"{READ} child.parent_id in (?, ?)",
+        f"{READ} child.parent_id in (%(keys_1)s::grade, %(keys_2)s::grade)",
+        f"{READ} child.parent_id in ($1::INTEGER, $2::INTEGER) order by child.id",
+        f"{READ} child.parent_id in (?) and (child.kind = ? or child.kind = ?)",
+        f"{READ} (child.parent_id, child.id) in (values (?, ?), (?, ?))",
+        "select t.a as t_a, t.b as t_b, t.id as t_id from t where (t.a, t.b) in ((?, ?), (?, ?))",
+    ],
+)
+def test_a_read_by_the_keys_it_selects_first_is_told_apart(sql: str) -> None:
+    assert analyze(sql).reads_by_keys is True
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "select child.parent_id from child",
+        READ,
+        f"{READ} child.id in (?, ?)",
+        f"{READ} child.parent_id",
+        f"{READ} child.parent_id > (?)",
+        f"{READ} child.parent_id not in (?, ?)",
+        f"{READ} child.parent_id in unnest(?)",
+        f"{READ} child.parent_id in ()",
+        f"{READ} child.parent_id in (select id from parent where id in (?, ?))",
+        f"{READ} child.parent_id in (cast(? as integer))",
+        f"{READ} child.parent_id in (?, ?) is not true",
+        f"{READ} child.parent_id in (?, ?) or child.kind = ?",
+        f"{READ} child.parent_id in (?, ?) and child.kind = ? or child.id = ?",
+        f"{READ} child.parent_id in (?, ?) union all {READ} child.id > ?",
+        f"{READ} (child.id, child.parent_id) in ((?, ?), (?, ?))",
+        f"{READ} (child.parent_id = child.id) in (?, ?)",
+        f"{READ} (?, child.parent_id) in ((?, ?), (?, ?))",
+    ],
+)
+def test_a_read_that_only_resembles_one_by_keys_is_complete_and_not_taken_for_it(sql: str) -> None:
+    analysis = analyze(sql)
+    assert (analysis.complete, analysis.reads_by_keys) == (True, False)

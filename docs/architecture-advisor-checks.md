@@ -10,8 +10,8 @@ Heuristic, project-agnostic architecture rules running against the host applicat
 | ARCH-MOD-001 | HIGH | Internal packages should not be accessed from other modules | Modules must not import private or internal modules from outside their parent package. |
 | ARCH-CODE-001 | LOW | Classes should not access standard streams | Writing directly to standard streams bypasses logging configurations and formatting. |
 | ARCH-CODE-002 | LOW | Classes should not throw generic exceptions | Raising generic Exception or BaseException obscures error causes and hinders specific error handling. |
-| ARCH-CODE-006 | HIGH | Classes should not forcibly terminate the JVM | Application classes outside entry points should not call sys.exit, os._exit, exit, or quit. |
-| ARCH-CODE-007 | MEDIUM | Classes should not access JDK-internal APIs | Importing private symbols from third-party libraries creates brittle dependencies on internal implementation details. |
+| ARCH-CODE-006 | HIGH | Classes should not forcibly terminate the process | Application classes outside entry points should not call sys.exit, os._exit, exit, or quit. |
+| ARCH-CODE-007 | MEDIUM | Classes should not access private APIs of libraries | Importing private symbols from third-party libraries creates brittle dependencies on internal implementation details. |
 | ARCH-CODE-008 | INFO | Classes should not use legacy date and time classes | datetime.utcnow() and utcfromtimestamp() are deprecated in Python 3.12. |
 | ARCH-CODE-009 | INFO | Classes should not use deprecated APIs | Calls to Python application functions or classes marked with PEP 702 deprecated decorators should be replaced. |
 | ARCH-CODE-010 | INFO | Exceptions should be named ending with Exception | PEP 8 recommends naming exception classes with an Error or Exception suffix. |

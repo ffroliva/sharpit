@@ -7,12 +7,13 @@ import functools
 import time
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
-from typing import Any, NoReturn, cast
+from typing import Any, NoReturn, cast, get_args
 
 import pytest
 
 from sharpit.engine.capture import frames
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST, RequestInfo
+from sharpit.engine.collectors.sideeffects.store import Row, RowKey, _stands_alone
 from sharpit.engine.sensors.sinks import (
     F_BUSY,
     F_SEEN,
@@ -23,6 +24,9 @@ from sharpit.engine.sensors.sinks import (
     keyed_hash,
     unchecked,
 )
+from sharpit.engine.sensors.sinks.matcher import _KIND_LABELS
+from sharpit.engine.sensors.sinks.values import _KIND_SALTS, MAX_VALUES, Kind
+from sharpit.engine.sqltext import Dialect
 from sharpit.fastapi import sink_ownership
 
 
@@ -197,7 +201,7 @@ def test_the_default_owns_publishes_nothing() -> None:
     sensor = SecuritySinksSensor(matcher)
     assert repr(sensor) == "SecuritySinksSensor()"
     assert sensor.name == "security-sinks"
-    assert sensor.events == ("urllib.Request", "http.client.send")
+    assert sensor.events == ("urllib.Request", "http.client.send", "compile")
     assert sensor.record("any", ()) == ()
     sensor.wipe()
     text = "/srv/report-q3.pdf"
@@ -355,13 +359,13 @@ def test_sql_sink_row_size_matches_flat_walk() -> None:
                 "at": 1_000_000,
                 "requestId": "a" * 16,
                 "rawHash": 11,
+                "parameterHash": 33,
                 "redactedHash": 22 if target is not None else 0,
             }
             assert row_size(row) == _flat(row)[1]
 
 
 def test_check_sql_drops_target_on_partial_scan() -> None:
-    from sharpit.engine.sqltext import Dialect
 
     matcher = SinkMatcher("ctx", on=True, owner=lambda _scope: "app:fn")
     pad = "SELECT * FROM t WHERE n = 'alice' AND c IN (" + "1," * 8200
@@ -375,7 +379,6 @@ def test_check_sql_drops_target_on_partial_scan() -> None:
 @pytest.mark.parametrize("case", ["partial", "overflow"])
 def test_check_sql_skips_secret_pass_and_drops_target_when_not_kept(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
     from sharpit.engine.sensors.sinks import sql as sql_module
-    from sharpit.engine.sqltext import Dialect
 
     calls: list[str] = []
     real_secret_spans = sql_module.secret_spans
@@ -401,7 +404,6 @@ def test_check_sql_skips_secret_pass_and_drops_target_when_not_kept(monkeypatch:
 
 
 def test_check_sql_drops_target_and_keeps_positions_after_per_request_render_budget() -> None:
-    from sharpit.engine.sqltext import Dialect
 
     matcher = SinkMatcher("ctx", on=True, owner=lambda _scope: "app:fn")
     req = info("name=alice&sort=created_at", request_id="b" * 16)
@@ -456,6 +458,7 @@ def test_url_sink_row_size_matches_flat_walk() -> None:
             "at": 1_000_000,
             "requestId": "a" * 16,
             "rawHash": 11,
+            "parameterHash": 33,
             "redactedHash": 22 if target is not None else 0,
         }
         assert row_size(row) == _flat(row)[1]
@@ -470,7 +473,7 @@ def test_security_sinks_sensor_subscribes_to_url_events_and_dedupes_across_many_
     REQUEST.set(info("q=alice"))
     matcher = SinkMatcher("ctx", on=True, owner=lambda _scope: "app:fn")
     sensor = SecuritySinksSensor(matcher)
-    assert sensor.events == ("urllib.Request", "http.client.send")
+    assert sensor.events == ("urllib.Request", "http.client.send", "compile")
 
     # Exceed MATCHED_HASHES (8) so dedupe relies on the sensor's bounded seen-set too
     for idx in range(12):
@@ -528,3 +531,183 @@ def test_publish_url_fails_closed_when_parsed_text_differs_from_matched_text(mon
     assert len(rows) == 1
     assert rows[0]["target"] is None
     assert rows[0]["redactedHash"] == 0
+
+
+def _confirmed(*requests: tuple[str, str]) -> set[str]:
+    """The parameters two or more requests, each a query and the file path it opens, confirm in the store."""
+    matcher = SinkMatcher("ctx", on=True, owner=lambda scope: "")
+    store_rows: dict[str, Row] = {}
+    for number, (query, text) in enumerate(requests):
+        request = info(query, request_id=f"{number:016x}")
+        match = matcher.check(text, "file", request)
+        assert match is not None
+        for row in matcher.rows("file", match, text, match.redacted, request):
+            name = str(row["parameter"])
+            key = RowKey("route", "GET /", "security-sinks", "file-path", str(row["target"]), "", None, name)
+            store_rows.setdefault(f"{name} {row['target']}", Row(key)).add(row, request.id, lambda: 1)
+    return {row.key.parameter or "" for row in store_rows.values() if row.confirmed()}
+
+
+# ported: RequestValuesSinksTests.twoAssessmentRequestsOpeningAPathWithDifferentValuesShareTheRedactedHashSoTheyConfirm
+def test_two_requests_opening_a_path_with_different_values_confirm_the_parameter() -> None:
+    assert _confirmed(("name=FileName", "/srv/FileName"), ("name=SafeText", "/srv/SafeText")) == {"name"}
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        pytest.param(("a=alpha&b=bravo", "alpha/bravo"), ("a=alpha&b=delta", "alpha/delta"), {"b"}, id="other"),
+        pytest.param(("a=alpha&b=bravo", "alpha/bravo"), ("a=gamma&b=delta", "gamma/delta"), {"a", "b"}, id="both"),
+        pytest.param(
+            ("path=docs/report&name=report", "/srv/docs/report"),
+            ("path=logs/report&name=report", "/srv/logs/report"),
+            {"path"},
+            id="constant-inside-another",
+        ),
+        pytest.param(
+            ("path=docs/report&name=report", "/srv/docs/report"),
+            ("path=docs/errors&name=errors", "/srv/docs/errors"),
+            {"path", "name"},
+            id="varying-inside-another",
+        ),
+        pytest.param(
+            ("path=docs/report&file=report.txt", "/srv/docs/report.txt"),
+            ("path=docs/errors&file=errors.txt", "/srv/docs/errors.txt"),
+            {"path", "file"},
+            id="varying-only-where-two-overlap",
+        ),
+        pytest.param(
+            ("sort=user_name&field=name", "row.user_name"),
+            ("sort=user_name&field=user", "row.user_name"),
+            set[str](),
+            id="same-text",
+        ),
+        pytest.param(
+            ("tag=alpha&tag=bravo&dir=docs", "docs/alpha/bravo"),
+            ("tag=alpha&tag=bravo&dir=logs", "logs/alpha/bravo"),
+            {"dir"},
+            id="constant-given-twice",
+        ),
+        pytest.param(
+            ("tag=alpha&tag=bravo&dir=docs", "docs/alpha/bravo"),
+            ("tag=alpha&tag=delta&dir=docs", "docs/alpha/delta"),
+            {"tag"},
+            id="varying-given-twice",
+        ),
+        pytest.param(
+            ("tag=alpha&tag=bravo&tag=gamma&tag=delta&dir=docs", "docs/alpha/bravo/gamma/delta"),
+            ("tag=alpha&tag=bravo&tag=gamma&tag=sigma&dir=docs", "docs/alpha/bravo/gamma/sigma"),
+            {"tag"},
+            id="varying-given-as-often-as-texts-are-remembered",
+        ),
+    ],
+)
+def test_a_parameter_is_confirmed_only_when_it_varies(
+    first: tuple[str, str], second: tuple[str, str], expected: set[str]
+) -> None:
+    assert _confirmed(first, second) == expected
+
+
+def test_every_sink_kind_has_a_repeat_key_and_a_label() -> None:
+    kinds = set(get_args(Kind))
+    assert set(_KIND_SALTS) == kinds
+    assert set(_KIND_LABELS) == kinds
+    assert len(set(_KIND_SALTS.values())) == len(kinds)
+
+
+@pytest.mark.parametrize(
+    ("query", "parameters"),
+    [("token=plainword", []), ("token=plainword&q=alpha", ["q"]), ("token=plainword&session_id=alpha", ["session_id"])],
+)
+def test_a_credential_parameter_gives_no_sql_row_and_its_value_is_redacted(query: str, parameters: list[str]) -> None:
+    # adapted from: RequestValues.bridgeSensitiveName
+    req = info(query)
+    matcher = SinkMatcher("ctx", on=True, owner=lambda scope: "")
+    rows = matcher.check_sql("SELECT * FROM t WHERE a = 'plainword' AND b = 'alpha'", Dialect.POSTGRESQL, req)
+    assert [row["parameter"] for row in rows] == parameters
+    assert "plainword" not in repr(rows)
+
+
+def test_a_credential_only_statement_spends_no_masking_budget() -> None:
+    req = info("token=plainword&q=alpha")
+    matcher = SinkMatcher("ctx", on=True, owner=lambda scope: "")
+    for i in range(20):
+        matcher.check_sql(f"SELECT 'plainword', {i}, '{'x' * 8000}'", Dialect.POSTGRESQL, req)
+    rows = matcher.check_sql("SELECT * FROM t WHERE b = 'alpha'", Dialect.POSTGRESQL, req)
+    assert [row["target"] for row in rows] == ["SELECT * FROM t WHERE b = '{q}'"]
+
+
+_NEEDLES = ", ".join(["'needle'"] * 8)
+
+
+@pytest.mark.parametrize(
+    ("credentials", "before", "last"),
+    [
+        ("&".join(f"token=secret{i:02d}" for i in range(MAX_VALUES)), [], "SELECT 'alice'"),
+        ("token=needle", [], f"SELECT 'alice', {_NEEDLES}"),
+        ("token=needle", [f"SELECT 'needle', {i % 10}" for i in range(300)], "SELECT 'alice'"),
+    ],
+    ids=["the values held", "the places of a text", "the checks of a request"],
+)
+def test_a_held_credential_takes_room_from_another_parameter(credentials: str, before: list[str], last: str) -> None:
+    # adapted from: RequestValues.bridgeSensitiveName: BootUI holds no credential, so each of these gives a row there
+    shown: list[list[object]] = []
+    for query in (f"{credentials}&q=alice", "q=alice"):
+        matcher, req = SinkMatcher("ctx", on=True, owner=lambda scope: ""), info(query)
+        for statement in before:
+            matcher.check_sql(statement, Dialect.POSTGRESQL, req)
+        rows = matcher.check_sql(last, Dialect.POSTGRESQL, req)
+        shown.append([row["parameter"] for row in rows if _stands_alone(row)])
+    assert shown == [[], ["q"]]
+
+
+@pytest.mark.parametrize(
+    ("query", "parameters"),
+    [("api_key=plainword", []), ("api_key=plainword&q=alpha", ["q"]), ("api_key=plainword&auth=alpha", ["auth"])],
+)
+def test_a_credential_parameter_gives_no_url_row(query: str, parameters: list[str]) -> None:
+    # adapted from: RequestValues.bridgeSensitiveName
+    REQUEST.set(info(query))
+    sensor = SecuritySinksSensor(SinkMatcher("ctx", on=True, owner=lambda scope: ""))
+    rows = sensor.record("urllib.Request", ("http://example.test/plainword/alpha", None, {}, "GET"))
+    assert [row["parameter"] for row in rows] == parameters
+    assert "plainword" not in repr(rows)
+
+
+def test_a_match_the_endpoint_does_not_own_and_an_internal_error_are_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+    # adapted from: RequestValues.callerRequest (:1466-1496), which counts the work it refuses
+    req, values = info("q=alpha"), RequestValues()
+    matcher = SinkMatcher("ctx", on=True, values=values, owner=lambda scope: None)
+    matcher.check_sql("SELECT 'alpha'", Dialect.POSTGRESQL, req)
+    assert matcher.holder_status()["refusedHandoff"] == 1
+
+    def broken(*_args: Any) -> NoReturn:
+        raise RuntimeError
+
+    monkeypatch.setattr(values, "match", broken)
+    matcher.check("SELECT 'alpha'", "sql", req)
+    assert matcher.holder_status()["errors"] == 1
+
+
+def test_an_unowned_match_of_a_credential_parameter_is_no_gap() -> None:
+    matcher = SinkMatcher("ctx", on=True, owner=lambda scope: None)
+    matcher.check_sql("SELECT 'plainword'", Dialect.POSTGRESQL, info("token=plainword"))
+    assert matcher.holder_status()["refusedHandoff"] == 0
+
+
+@pytest.mark.parametrize("kind", ["sql", "url", "file"])
+def test_a_parameter_name_with_a_colon_is_shown_whole(kind: Kind) -> None:
+    REQUEST.set(request := info("filter:name=alpha"))
+    matcher = SinkMatcher("ctx", on=True, owner=lambda scope: "")
+    if kind == "sql":
+        rows = matcher.check_sql("SELECT * FROM t WHERE b = 'alpha'", Dialect.POSTGRESQL, request)
+        target = "SELECT * FROM t WHERE b = '{filter:name}'"
+    elif kind == "url":
+        rows = SecuritySinksSensor(matcher).record("urllib.Request", ("http://example.test/x/alpha", None, {}, "GET"))
+        target = "http://example.test/x/{filter:name}"
+    else:
+        match = matcher.check("x/alpha", "file")
+        assert match is not None
+        target = "x/{filter:name}"
+        rows = matcher.rows("file", match, "x/alpha", match.redacted)
+    assert [(row["parameter"], row["target"]) for row in rows] == [("filter:name", target)]

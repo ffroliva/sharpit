@@ -6,7 +6,7 @@ Single source of truth for every agent working in this repo (Claude Code, Codex,
 ## What sharpit is
 
 An embedded, local-only developer console for Python web apps: a Python port of BootUI (Spring Boot). It is at
-**0.12.0.** It targets FastAPI. One call mounts it:
+**0.13.0.** It targets FastAPI. One call mounts it:
 
 ```python
 import sharpit
@@ -58,7 +58,9 @@ uv run python scripts/dev/active_plan.py      # where are we?
 CI (`.github/workflows/ci.yml`) runs the same four gates on Python 3.12–3.14 plus Windows, a
 `--resolution lowest-direct` job, and a UI build-drift job. A pull request runs Windows 3.14, Ubuntu 3.13 (coverage)
 and `lowest` (3.12); the locked-deps Ubuntu 3.12 and 3.14 legs (`test-shard-locked`) run on push to `main`, `mvp`
-and `release/**` and on `workflow_dispatch` only (owner, 2026-11-12), so every merge gets the full matrix.
+and `release/**` and on `workflow_dispatch` only (owner, 2026-11-12), so every merge gets the full matrix. A
+pull request from `release/**` takes the result of the push run of its head commit when the merge with its base holds
+the same files (`docs/development/ci.md`).
 
 ## Global constraints
 
@@ -94,7 +96,7 @@ and `release/**` and on `workflow_dispatch` only (owner, 2026-11-12), so every m
 4. **No side effects on reads; actions only behind BootUI's gates** (above). Every read uses the `no_side_effects`
    fixture; every action has a test that a read-only panel refuses it.
 5. **Introspection is defensive**: FastAPI/Starlette internals change between versions; degrade, never crash the host.
-6. **Network** is used only by actions that call out in BootUI too (the OSV/EPSS scan, the GitHub refresh); their
+6. **Network** is used only by an action that calls out in BootUI too (the OSV/EPSS scan); its
    failures are reported in the action's status and release the lock.
    The command-line client (`sharpit/cli/`) runs only when a user starts `sharpit <command>`; no module of the console
    installed in a host application imports it (`tests/engine/test_import_boundary.py`). It connects directly, without
@@ -127,12 +129,21 @@ to loosen. Change a rule only in that test and here, in the same PR, with the re
    and `dotenv` only in
    `engine/collectors/config/settings_source.py`, OpenTelemetry only in `engine/otel.py`, `prometheus_client` only in
    `engine/collectors/metrics/prometheus.py`, `urllib.request` only in `engine/collectors/vulns/osv.py`,
-   `engine/collectors/vulns/epss.py`, `engine/collectors/github/client.py` and `sharpit/cli/client.py`;
-   `http.client` only in `engine/collectors/vulns/osv.py`, `engine/collectors/github/client.py` and
-   `sharpit/cli/client.py`, `subprocess` only in `engine/collectors/github/token.py` (`gh auth token`) and
+   `engine/collectors/vulns/epss.py`, `engine/collectors/vulns/provider_transport.py` and `sharpit/cli/client.py`;
+   `http.client` only in `engine/collectors/vulns/osv.py`, `engine/collectors/vulns/provider_transport.py` and
+   `sharpit/cli/client.py`, `ssl` only in `engine/collectors/vulns/provider_transport.py` and only as
+   `ssl.create_default_context()` (requests with a credential verify TLS even when the host switched off Python's
+   default checks), `subprocess` only in
    `engine/collectors/alembic_cli.py` (`python -m alembic`), APScheduler, Celery and arq only in their own module under
-   `engine/collectors/scheduled/` (observed through `sys.modules`, never imported), `smtplib` and `aiosmtplib` only in `engine/capture/mail.py`, and `pytest`/`_pytest` may be imported only by modules under `sharpit/pytest_plugin/`. `alembic`, `socket`, `_socket`, `ssl` and `_ssl` are imported nowhere.
-   The AST gate covers `sys.addaudithook`, `sys.monitoring.use_tool_id`, `free_tool_id`, `clear_tool_id`, `set_events`, `set_local_events`, `register_callback`, and `restart_events`, plus `os.system`, `os.spawn*`, and `os.exec*`; these calls live only under `engine/sensors/`. `sys.settrace` and mutations of `gc.callbacks` are allowed only in `pytest_plugin/` and `engine/testsession/`. `subprocess`, `os.posix_spawn`, `os.fork`, and `os.popen` are not gated.
+   `engine/collectors/scheduled/` (observed through `sys.modules`, never imported), `smtplib` and `aiosmtplib` only in `engine/capture/mail.py`, and `pytest`/`_pytest` may be imported only by modules under `sharpit/pytest_plugin/`. `alembic`, `jinja2`, `cryptography`, `Crypto`, `Cryptodome`, `httpx`, `requests`, `urllib3`, `aiohttp`, `socket`, `_socket` and `_ssl` are imported nowhere.
+   Only `engine/capture/outbound.py` replaces methods of an HTTP client, once the host has loaded it, and exactly these:
+   `httpx.Client._send_handling_auth`, `httpx.AsyncClient._send_handling_auth`, `requests.Session.send`,
+   `urllib3.PoolManager.urlopen`, `urllib3.HTTPConnectionPool.urlopen`, `aiohttp.ClientSession._request`,
+   `urllib.request.OpenerDirector.open` and `http.client.HTTPConnection.getresponse`. To meet a client that loads later it
+   puts one finder on `sys.meta_path`, which wraps the loader of `httpx`, `requests`, `urllib3` and `aiohttp` only
+   (`docs/decisions/outbound-http-capture.md`). `engine/sensors/sinks/clients.py` names the functions it watches and
+   replaces none.
+   The AST gate covers `sys.addaudithook`, `sys.monitoring.use_tool_id`, `free_tool_id`, `clear_tool_id`, `set_events`, `set_local_events`, `register_callback`, and `restart_events`, plus `os.system`, `os.spawn*`, and `os.exec*`; these calls live only under `engine/sensors/`. `sys.settrace` and mutations of `gc.callbacks` are allowed only in `pytest_plugin/` and `engine/testsession/`, except that `engine/sensors/gc_pauses.py` may call `gc.callbacks.append` and `gc.callbacks.remove` for its one callback (`docs/decisions/gc-pause-callback.md`). `subprocess`, `os.posix_spawn`, `os.fork`, and `os.popen` are not gated.
 5. **Performance.** ruff's `PERF`, `C4` and `FURB` rules run in CI (`pyproject.toml`). Hot paths (capture middleware,
    SQL listener) keep their overhead budget tests; a budget is never raised to pass, and a budget test is never marked
    slow or deselected (a measurement nobody runs detects nothing). See `docs/development/overhead-budgets.md` for what
@@ -168,7 +179,8 @@ to loosen. Change a rule only in that test and here, in the same PR, with the re
 - **Port BootUI, do not reinvent** (owner, 2026-11-12: "whatever we can directly port from BootUI we should; we don't
   need to recreate anything, just rewrite and adapt"). Before writing any code for a feature, read BootUI's own source
   for it at the pinned tag, in a BootUI clone, not this repo (`git -C <bootui clone> show v2.3.0:<path>` for 0.6.0;
-  `v2.4.0` for 0.7.0; `v2.5.0` for 0.8.0 to 0.10.0; `v2.6.0` for 0.11.0; `v2.7.0` for 0.12.0), and translate it: same structure, order of checks, thresholds, user-facing texts (env names
+  `v2.4.0` for 0.7.0; `v2.5.0` for 0.8.0 to 0.10.0; `v2.6.0` for 0.11.0; `v2.7.0` for 0.12.0;
+  `v2.8.0` for 0.13.0), and translate it: same structure, order of checks, thresholds, user-facing texts (env names
   adapted) and tests (`# ported:`). Adapt only where Python/FastAPI/SQLAlchemy forces it or an owner ruling differs;
   each adaptation is one deviation row, with its reason, in the lane's matrix fragment
   (`docs/reference/matrix-updates/<lane>.tsv`). Never design from a summary of BootUI: read the lines. The safety model

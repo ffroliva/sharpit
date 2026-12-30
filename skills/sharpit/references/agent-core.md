@@ -52,7 +52,7 @@ anyway, the report names its path so the caller can remove it.
 | --- | --- | --- |
 | `sharpit` installed in the application's environment and `sharpit.install(app)` called | Required | sharpit runs inside the application |
 | The application running locally with sharpit active | Required | `fastapi dev`, `uvicorn --reload`, a profile in `SHARPIT_ENABLED_PROFILES` (for example `APP_ENV=dev`), or `SHARPIT_ENABLED=ON` |
-| sharpit's MCP endpoint enabled (`SHARPIT_MCP_ENABLED=ON` or the MCP Server panel) | Recommended with a plugin | The plugin already carries the connection; the application must enable it. MCP serves the read tools and one action |
+| sharpit's MCP endpoint enabled (`SHARPIT_MCP_ENABLED=ON` or the MCP Server panel) | Recommended with a plugin | The plugin already carries the connection; the application must enable it. MCP serves the read tools and five actions |
 | The `sharpit` command-line client | Recommended without MCP, and for actions | Ships with the `sharpit` package; run it from the application's environment |
 | Plain HTTP to `<app>/sharpit/api/cli` | Always available | On by default (`SHARPIT_CLI_ENABLED`); the same tools and policy, no installation |
 
@@ -70,8 +70,9 @@ instance or port, use the CLI with `--url <selected-url>` or plain HTTP to `<sel
 Run `sharpit tools` (or read the catalog) before concluding that a capability is missing: another version or an absent
 library may expose a different set. Always request JSON.
 
-The action tools MCP also serves are: `pentest_scan`. Being listed over MCP is not approval: the **Safety** rules below
-apply to it as to every action, on every route. Every other action those rules allow (a scan, a clear, a recording
+The action tools MCP also serves are: `pentest_scan`, `start_resource_profile`, `stop_resource_profile`,
+`pin_resource_profile_baseline`, `clear_resource_profile_baseline`. Being listed over MCP is not approval: the **Safety**
+rules below apply to them as to every action, on every route. Every other action those rules allow (a scan, a clear, a recording
 switch) runs only through the `sharpit` CLI or `POST {api}/cli/tools/<tool>`.
 
 ## Safety
@@ -82,9 +83,9 @@ switch) runs only through the `sharpit` CLI or `POST {api}/cli/tools/<tool>`.
   captures its playbook names, one at a time, and reports each one's coverage. Ownership also covers read-only GET
   requests to the application's own endpoints on localhost, to reproduce a slow or failing route; requests that change
   data wait for approval. Without that grant the agent sends no request to the application's own endpoints, with
-  `curl` or any other tool. `vulnerabilities_scan` sends package names and versions to OSV.dev and, when EPSS is
-  enabled, CVE identifiers to FIRST: run it only when the delegation also permits outbound lookups. `mysql_read` and
-  `postgresql_read` query the database server: run them only when the delegation names them. Clears, pauses, resumes,
+  `curl` or any other tool. `vulnerabilities_scan` sends package names and versions to the configured
+  vulnerability provider (OSV.dev by default) and, when EPSS is enabled, CVE identifiers to FIRST: run it only when the delegation also permits outbound lookups. `mysql_read`,
+  `oracle_read` and `postgresql_read` query the database server: run them only when the delegation names them. Clears, pauses, resumes,
   low-footprint mode, sensor switches, and SQLAlchemy statistics change what the application records for everyone
   using it: list them under Approval even then.
 - **Masking stays on.** Never set `SHARPIT_EXPOSE_VALUES=FULL`, `SHARPIT_MASK_SECRETS=false`, or
@@ -97,7 +98,7 @@ switch) runs only through the `sharpit` CLI or `POST {api}/cli/tools/<tool>`.
   an audit hook that cannot be removed from the process: propose it and stop. Never arm sensors in a production
   process.
 - **Bounded collection.** Declare a budget (by default 30 diagnostic calls; reading a log, build file, or source file
-  counts as one), use `--limit` and `--query` on paginated reads, and record each report's timestamp and collection
+  counts as one), use `--limit`, `--query` and, where offered, `--offset` on paginated reads, and record each report's timestamp and collection
   window. At the budget, stop and list what is left unchecked under Coverage. The client may also end the agent at a
   turn limit, so write the report as soon as the evidence answers the question, and stop collecting well before then.
 - **Measured before inferred.** A gap between two log lines is not a cause. Rank an option on an inferred cause below

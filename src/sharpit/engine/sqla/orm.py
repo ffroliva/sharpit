@@ -355,14 +355,17 @@ def _record_unbounded_read_load(target: Any, context: Any, info: Any, tag: tuple
         current["shape_attempted"] = True
         statement, has_limit = _unbounded_read_statement_shape(context, statement_obj)
         row_key = f"{info.id}:{id(context)}:{entity}"
+        shown = _relationship_masker().mask_request_path  # the report's policy, whatever the console shows
+        template = info.template() if info.template is not None else None
         fact = UnboundedReadFact(
-            paging.route,
+            shown(paging.route),
             statement,
             entity,
             cast(int, current["loaded"]),
             paging.page_size,
             has_limit,
             _first_application_location(),
+            None if template is None else shown(template),
         )
         current["fact"] = fact
         _unbounded_read_facts.setdefault(tag, {})[row_key] = fact

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
-from sharpit.engine.masking import Exposure, Masker, is_secret_value
+from sharpit.engine.masking import Exposure, Masker, is_secret_value, mask_shown
 from sharpit.engine.sensors.sinks.values import MAX_SCAN, MAX_SPANS
 from sharpit.engine.sqltext import (
     LEXER,
@@ -306,7 +306,7 @@ class _SqlEmitter:
                 self.space()
 
     def finish(self, overflowed: bool) -> str:
-        trimmed = "".join(self._parts).strip(SPACE_CHARS)
+        trimmed = mask_shown("".join(self._parts).strip(SPACE_CHARS))
         if overflowed:
             trimmed = f"{trimmed} …" if trimmed else "…"
         return MASK if self._intake.holds_never_shown(trimmed) else trimmed

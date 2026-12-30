@@ -12,11 +12,12 @@ from sharpit.engine.activation import ActivationStatus
 from sharpit.engine.context import SharpitContext
 from sharpit.engine.singleflight import SingleFlight
 from sharpit.engine.tools import CallContext, ToolCallError, call_tool
-from sharpit.engine.tools04 import database_advisor, hostloop, mysql, postgresql
+from sharpit.engine.tools04 import database_advisor, hostloop, mysql, oracle, postgresql
 from sharpit.settings import load_settings
 
 _CASES = [
     (mysql, "mysql_read", "refresh_mysql", "mysql-read", "MySQL read timed out."),
+    (oracle, "oracle_read", "read_oracle", "oracle-read", "Oracle read timed out."),
     (postgresql, "postgresql_read", "refresh_postgresql", "postgresql-read", "PostgreSQL read timed out."),
     (
         database_advisor,
@@ -107,11 +108,18 @@ def test_timed_out_read_is_cancelled_and_releases_its_lock(
         finally:
             release()
 
+    submit = asyncio.run_coroutine_threadsafe
+
+    def submit_and_start(coro: Any, loop: asyncio.AbstractEventLoop) -> Any:
+        future = submit(coro, loop)
+        assert started.wait(30)  # a slow machine may start the read long after its time limit
+        return future
+
+    monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", submit_and_start)
     monkeypatch.setattr(module, refresh, blocking)
     monkeypatch.setattr(module, "TOOL_WAIT_TIMEOUT", 0.2)
     with pytest.raises(Exception) as caught:
         call_tool(CallContext(ctx, {}), tool, {}, via="cli")
-    assert started.wait(1)
     assert isinstance(caught.value, ToolCallError)
     assert caught.value.status == 504
     assert str(caught.value) == message

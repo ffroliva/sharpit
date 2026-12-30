@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import functools
 import inspect
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from types import MethodType
 from typing import Any, cast
 from urllib.parse import urlsplit
+
+from starlette.middleware.authentication import AuthenticationMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
 
 from sharpit.engine.spi import MiddlewareFacts, SchemeUrl
 
@@ -232,6 +236,61 @@ def middleware_facts(app: object, limitations: list[str], mount: str | None = No
     return tuple(found)
 
 
+def _backend(entry: object) -> object | None:
+    """``AuthenticationMiddleware``'s backend: the only option read, and only its type leaves."""
+    kwargs: Any = getattr(entry, "kwargs", None)
+    if isinstance(kwargs, dict) and "backend" in kwargs:
+        return cast(object, kwargs["backend"])
+    args: Any = getattr(entry, "args", None)
+    return cast(object, args[0]) if isinstance(args, tuple | list) and args else None
+
+
+def _dispatch_name(dispatch: object) -> str:
+    """The name of a ``BaseHTTPMiddleware`` dispatch function (a callable object: of its class); it is not run."""
+    while issubclass(type(dispatch), functools.partial):  # type(): a user ``__class__`` is never run
+        dispatch = cast("functools.partial[object]", dispatch).func
+    named: Any = dispatch if inspect.isroutine(dispatch) else type(dispatch)
+    return str(named.__name__)
+
+
+def _dispatch_names(entry: object) -> list[str]:
+    """The name of the dispatch function a ``BaseHTTPMiddleware`` entry holds; empty when it holds none."""
+    options: object = attrs(entry).get("kwargs")
+    dispatch = cast("dict[str, object]", options).get("dispatch") if type(options) is dict else None
+    return [] if dispatch is None else [_dispatch_name(dispatch)]
+
+
+def stack_middleware(app: object) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """(middleware, auth backends) as dotted class names, outermost first, and the dispatch function names.
+
+    Apart from the backend's and the dispatch function's names, no option value is read.
+    """
+    entries: Any = inspect.getattr_static(app, "user_middleware", None)
+    names: list[str] = []
+    backends: list[str] = []
+    dispatches: list[str] = []
+    listed: list[object] = list(cast(list[object], entries)) if isinstance(entries, list | tuple) else []
+    for entry in listed:
+        cls: Any = getattr(entry, "cls", None)
+        if cls is None or str(getattr(cls, "__module__", "")).startswith(OWN_MODULE_PREFIX):  # sharpit's own: hidden
+            continue
+        names.append(dotted(cls))
+        if cls is BaseHTTPMiddleware:
+            dispatches += _dispatch_names(entry)
+        if isinstance(cls, type) and issubclass(cls, AuthenticationMiddleware):
+            backend = _backend(entry)
+            if backend is not None:
+                backends.append(dotted(type(backend)))
+    return tuple(names), tuple(backends), tuple(dispatches)
+
+
+def dependency_node(dependency: object) -> object:
+    """The tree of a ``dependencies=[...]`` item with its scopes; FastAPI >= 0.167 also takes ``Annotated`` items."""
+    from fastapi.dependencies.utils import get_parameterless_sub_dependant  # noqa: PLC0415 - FastAPI is optional
+
+    return get_parameterless_sub_dependant(depends=dependency, path="")  # pyright: ignore[reportArgumentType]
+
+
 def scheme_objects(node: object, depth: int, base: type, out: dict[int, object]) -> None:
     call: object = getattr(node, "call", None)  # FastAPI's slotted ``Dependant``, as ``_schemes_in`` reads it
     if issubclass(type(call), base):
@@ -240,6 +299,16 @@ def scheme_objects(node: object, depth: int, base: type, out: dict[int, object])
     if depth < MAX_DEPTH:
         for sub in as_objects(getattr(node, "dependencies", None)):
             scheme_objects(sub, depth + 1, base, out)
+
+
+def inherited_scheme_objects(dependencies: Iterable[object], base: type, out: dict[int, object]) -> None:
+    """Collect security schemes from inherited ``dependencies=[...]`` items; malformed items are skipped."""
+    for dependency in dependencies:
+        try:
+            node = dependency_node(dependency)
+        except Exception:  # noqa: S112 - framework drift on one dependency item must not drop the others
+            continue
+        scheme_objects(node, 0, base, out)
 
 
 def _identity(call: object) -> tuple[int, int]:
@@ -272,6 +341,13 @@ def overridden_calls(apps: Iterable[object]) -> frozenset[tuple[int, int]] | Non
     return frozenset(found)
 
 
+def may_be_replaced(call: object, overridden: frozenset[tuple[int, int]] | None) -> bool:
+    """Whether an override may run instead of ``call``; ``overridden`` is what ``overridden_calls`` returned."""
+    if overridden is None:
+        return True
+    return bool(overridden) and (_identity(call) in overridden or not _matches_by_identity(call))
+
+
 def _rejects_without_credentials(call: object) -> bool:
     """An ``auto_error=True`` scheme whose ``__call__`` is FastAPI's own; a replaced one may never reject."""
     from fastapi.security.base import SecurityBase  # noqa: PLC0415 - FastAPI is optional
@@ -282,12 +358,28 @@ def _rejects_without_credentials(call: object) -> bool:
     return str(getattr(method, "__module__", "")).startswith("fastapi.security.")
 
 
-def authentication_auto_error(dependant: object, overridden: frozenset[tuple[int, int]] | None) -> bool | None:
+def _inherited_nodes(dependencies: Sequence[object]) -> list[tuple[object, int]]:
+    nodes: list[tuple[object, int]] = []
+    for dependency in dependencies:
+        try:
+            nodes.append((dependency_node(dependency), 0))
+        except Exception:  # noqa: S112 - framework drift on one dependency item is unknown evidence
+            continue
+    return nodes
+
+
+def authentication_auto_error(
+    dependant: object,
+    overridden: frozenset[tuple[int, int]] | None,
+    inherited: Sequence[object] = (),
+) -> bool | None:
     """Required authentication only when an existing FastAPI dependency node proves ``auto_error=True``."""
     if overridden is None:
         return None
     try:
-        pending = [(dependant, 0)]
+        pending: list[tuple[object, int]] = _inherited_nodes(inherited)
+        if dependant is not None:
+            pending.append((dependant, 0))
         visited: set[int] = set()
         while pending and len(visited) < 10000:
             node, depth = pending.pop()
@@ -295,7 +387,7 @@ def authentication_auto_error(dependant: object, overridden: frozenset[tuple[int
                 continue
             visited.add(id(node))
             call = getattr(node, "call", None)
-            if call is not None and overridden and (_identity(call) in overridden or not _matches_by_identity(call)):
+            if call is not None and may_be_replaced(call, overridden):
                 continue  # neither it nor what it declares is known to run
             if call is not None and _rejects_without_credentials(call):
                 return True
@@ -327,3 +419,18 @@ def scheme_urls(scheme: object) -> list[SchemeUrl]:
         flow_values = attrs(flow)
         found.extend(SchemeUrl(name, f, _insecure_url(flow_values[f])) for f in _FLOW_FIELDS if f in flow_values)
     return found
+
+
+def wrapped_middleware(app: object) -> tuple[tuple[object, ...], object]:
+    """(types in a mounted middleware wrapper chain, the innermost app); only instance dictionaries are read."""
+    names: list[object] = []
+    current = app
+    seen: set[int] = set()
+    while id(current) not in seen:
+        seen.add(id(current))
+        inner = attrs(current).get("app")
+        if inner is None:
+            break
+        names.append(current)
+        current = inner
+    return tuple(names), current

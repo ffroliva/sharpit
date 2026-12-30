@@ -366,3 +366,45 @@ def test_clean_real_failure_is_500_with_the_output(tmp_path: Path):
     resp = _clean(client, body)
     assert resp.status_code == 500
     assert "boom from the revision" in resp.json()["message"]
+
+
+def test_clean_real_failing_data_downgrade_on_sqlite_hides_values(tmp_path: Path):
+    ini = _project(tmp_path / "downgrade_fail")
+    versions = ini.parent / "migrations" / "versions"
+    (versions / "a1_first.py").write_text(
+        '''"""create users"""
+from alembic import op
+revision = "a1"
+down_revision = None
+def upgrade():
+    op.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL)")
+    op.execute("INSERT INTO users (email) VALUES ('bob.secret@example.com')")
+def downgrade():
+    op.execute("DROP TABLE users")
+''',
+        encoding="utf-8",
+    )
+    (versions / "b2_second.py").write_text(
+        '''"""data downgrade"""
+from alembic import op
+revision = "b2"
+down_revision = "a1"
+def upgrade():
+    pass
+def downgrade():
+    op.execute("INSERT INTO users (email) VALUES ('bob.secret@example.com')")
+''',
+        encoding="utf-8",
+    )
+    client = _on(ini)
+    body = {"beanName": _name(client), "confirm": True}
+    assert client.post(MIGRATE, json=body).status_code == 200
+    resp = _clean(client, body)
+    assert resp.status_code == 500
+    msg = resp.json()["message"]
+    assert "bob.secret@example.com" not in resp.text
+    assert "IntegrityError" in msg
+    assert "UNIQUE" in msg
+    assert "users.email" in msg
+    assert "b2" in msg
+    assert "[SQL: INSERT INTO users (email) VALUES (?)]" in msg

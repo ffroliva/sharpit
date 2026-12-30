@@ -28,6 +28,7 @@ from sharpit.engine.capture.request_journal.dto import (
     text_or_none,
     touched_resources,
     unavailable,
+    unsampled_reason,
 )
 from sharpit.engine.capture.request_journal.timeline import (
     compare_timed,
@@ -230,9 +231,20 @@ def _index_entries(
     return entries, anchor, ai_calls, collections, ai_owners
 
 
+NOT_SAMPLED_NOTE = (
+    "Request sampling did not select this request: only its failed and slow work and its evidence were recorded, so "
+    "the timeline and the touched resources are incomplete."
+)
+
+
+def _sampled(event: Mapping[str, object]) -> bool:
+    return event.get("childrenSampled") is not False
+
+
 def _append_notes(
     notes: list[str],
     *,
+    sampled: bool,
     is_http: bool,
     usage: object,
     children: list[tuple[int, dict[str, object]]],
@@ -240,6 +252,8 @@ def _append_notes(
     horizon: int | None,
     start: int,
 ) -> None:
+    if not sampled:
+        notes.append(NOT_SAMPLED_NOTE)
     if any(ev.get("source") == "sql" and not is_sql_executed(ev) for _, ev in children):
         notes.append("Unverified SQL captures do not establish execution, database time, or touched tables.")
     if not is_http:
@@ -274,6 +288,12 @@ def _build_timeline(
     return [t[0] for t in timed]
 
 
+def _hidden_panel_reason(anchor: Mapping[str, object], safe_id: str | None) -> str:
+    panel = panel_of(anchor)
+    who = safe_id if safe_id is not None else "the request"
+    return f"The {panel} panel is disabled or unavailable, so {who} is not shown."
+
+
 def profile_from_events(
     status: Mapping[str, Any],
     records: Mapping[str, tuple[dict[str, object], ...]],
@@ -285,6 +305,7 @@ def profile_from_events(
     evicted_request_of: Callable[[str], bool] | None = None,
     sequences: Mapping[str, Sequence[int]],
     enabled: bool = True,
+    unsampled: bool = False,
 ) -> dict[str, Any]:
     """Build ``RequestJournalProfileDto`` from already-masked journal events."""
     active_masker = masker or Masker(Exposure.MASKED, True)
@@ -297,11 +318,11 @@ def profile_from_events(
         records, request_id, panel_enabled, evicted_request_of, sequences
     )
     if anchor is None:
+        if unsampled and visible({"source": "http"}, panel_enabled):
+            return unavailable(safe_id, unsampled_reason(safe_id))
         return unavailable(safe_id, not_retained_reason(safe_id))
     if not visible(anchor, panel_enabled):
-        panel = panel_of(anchor)
-        who = safe_id if safe_id is not None else "the request"
-        return unavailable(safe_id, f"The {panel} panel is disabled or unavailable, so {who} is not shown.")
+        return unavailable(safe_id, _hidden_panel_reason(anchor, safe_id))
     is_http = anchor.get("source") == "http"
     start = event_epoch_ms(anchor) or 0
     children = _select_children(request_id, entries, ai_calls, ai_owners, panel_enabled)
@@ -314,13 +335,25 @@ def profile_from_events(
         route = http_route(anchor)
         route_label = route
         status_code = int_or_none(anchor.get("status"))
-        comparison = route_comparison(route, duration_micros, records.get("http", ()))
+        # a negative sequence or a request that is not sampled: kept only because it failed or was slow, so it would
+        # move the route's percentiles
+        sample = [ev for seq, ev in entries if seq >= 0 and ev.get("source") == "http" and _sampled(ev)]
+        comparison = route_comparison(route, duration_micros, sample)
     else:
         usage = None
         route_label = execution_label(anchor)
         status_code = None
         comparison = None
-    _append_notes(notes, is_http=is_http, usage=usage, children=children, status=status, horizon=horizon, start=start)
+    _append_notes(
+        notes,
+        sampled=_sampled(anchor),
+        is_http=is_http,
+        usage=usage,
+        children=children,
+        status=status,
+        horizon=horizon,
+        start=start,
+    )
     return {
         "available": True,
         "unavailableReason": None,
@@ -371,6 +404,7 @@ class RequestJournalProfiles:
             evicted_request_of=evicted_traces.__contains__,
             sequences=sequences,
             enabled=True,
+            unsampled=self.journal.was_unsampled(request_id),
         )
 
 

@@ -100,7 +100,8 @@ def test_separate_wall_and_statement_timeouts(monkeypatch: pytest.MonkeyPatch) -
         async with original_timeout(delay):
             yield
 
-    def spy_ro(conn: Any, fn: Any, statement_timeout: float, lock_timeout: float = 2.0) -> Any:
+    def spy_ro(conn: Any, fn: Any, statement_timeout: float, lock_timeout: float = 2.0, *, oracle: bool) -> Any:
+        assert oracle is False
         stmt_seen.append((statement_timeout, lock_timeout))
         return fn(conn)
 

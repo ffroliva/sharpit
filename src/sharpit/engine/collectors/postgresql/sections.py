@@ -10,23 +10,22 @@ refused view must not turn every later section into "current transaction is abor
 from __future__ import annotations
 
 import math
-import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, NamedTuple
 
 from sharpit.engine.collectors.postgresql import queries
-from sharpit.engine.collectors.postgresql.limits import RowLimits, read_one_past
+from sharpit.engine.collectors.postgresql.limits import RowLimits
 from sharpit.engine.collectors.postgresql.queries import checkpoint_sql, statement_sql
 from sharpit.engine.collectors.postgresql.querytext import is_metadata_only, query_text, truncate
+from sharpit.engine.dbread import BUDGET_SKIPPED, ReadBudget, read_one_past
 from sharpit.engine.masking import MASK, Masker
-from sharpit.engine.sqltext import Dialect, error_text
+from sharpit.engine.sqltext import Dialect, error_text, sql_state
 
 # PostgresSectionIds
 SECTION_IDS = ("vital-signs", "sessions", "statements", "indexes", "tables", "vacuum", "replication", "settings")
 
-BUDGET_SKIPPED = "The read budget ran out before this section was read."
 RESTRICTED_SESSIONS_LIMITATION = (
     "pg_stat_activity hides the state of backends this role does not own, so the session breakdown "
     "(active, idle in transaction, blocked, oldest transaction) is unknown. Grant the sharpit "
@@ -68,24 +67,6 @@ STANDBY_LIMITATION = (
 
 Row = Mapping[str, Any]
 Dto = dict[str, Any]
-
-
-class ReadBudget:
-    """PostgresReadBudget: one wall-clock deadline, checked between queries and rows (never interrupting one)."""
-
-    def __init__(self, deadline: float, clock: Callable[[], float] = time.monotonic) -> None:
-        self.deadline = deadline
-        self._clock = clock
-
-    @classmethod
-    def start(cls, seconds: float, clock: Callable[[], float] = time.monotonic) -> ReadBudget:
-        return cls(clock() + seconds, clock)
-
-    def exhausted(self) -> bool:
-        return self._clock() >= self.deadline
-
-    def remaining(self) -> float:
-        return max(0.0, self.deadline - self._clock())
 
 
 @dataclass(frozen=True)
@@ -168,15 +149,6 @@ def _describe(ctx: ReadContext, label: str, exc: Exception) -> str:
     return f"{label} could not be read: {masked or type(exc).__name__}"
 
 
-def _sqlstate(exc: Exception) -> str | None:
-    """psycopg 3 ``sqlstate``, psycopg2 ``pgcode``, asyncpg ``sqlstate``; SQLAlchemy wraps the driver's in ``orig``."""
-    for error in (exc, getattr(exc, "orig", None)):
-        code = getattr(error, "sqlstate", None) or getattr(error, "pgcode", None)
-        if isinstance(code, str):
-            return code
-    return None
-
-
 def read_list(ctx: ReadContext, label: str, sql: str, max_rows: int, mapper: Callable[[Row], Dto | None]) -> Rows:
     """A bounded list: ``limit max + 1`` so exceeding the bound is observed, never a full-looking page."""
     if ctx.budget.exhausted():
@@ -195,7 +167,7 @@ def read_list(ctx: ReadContext, label: str, sql: str, max_rows: int, mapper: Cal
             kept, truncated = read_one_past(read, max_rows)
             rows = [mapped for row in kept if (mapped := mapper(row)) is not None]
     except Exception as exc:  # noqa: BLE001 - every driver error becomes the section's reason
-        return Rows.failed(_describe(ctx, label, exc), _sqlstate(exc))
+        return Rows.failed(_describe(ctx, label, exc), sql_state(exc))
     return Rows.of(rows, truncated) if reason is None else Rows.partial(rows, reason)
 
 
@@ -212,7 +184,7 @@ def read_one(ctx: ReadContext, label: str, sql: str, mapper: Callable[[Row], Any
             row = next(iter(ctx.conn.exec_driver_sql(sql).mappings()), None)
             mapped = None if row is None else mapper(row)
     except Exception as exc:  # noqa: BLE001 - every driver error becomes the section's reason
-        return Rows.failed(_describe(ctx, label, exc), _sqlstate(exc))
+        return Rows.failed(_describe(ctx, label, exc), sql_state(exc))
     return Rows.of([] if mapped is None else [mapped])
 
 

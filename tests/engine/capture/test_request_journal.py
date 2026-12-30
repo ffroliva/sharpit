@@ -246,10 +246,27 @@ def test_sql_monotonic_tie_break_does_not_move_ahead_of_non_sql() -> None:
     assert [item["label"] for item in timeline] == ["Connection held from orders", "select * from orders"]
 
 
+@pytest.mark.parametrize(
+    ("wait", "statements", "detail"),
+    [
+        (None, 2, "wait not measured, 2 statements"),
+        (None, 0, "wait not measured, 0 statements"),
+        (None, None, "wait not measured, number of statements unknown"),
+        (0, 1, "waited 0 µs, 1 statement"),
+    ],
+)
+def test_a_held_connection_never_shows_an_unmeasured_value_as_a_number(
+    wait: int | None, statements: int | None, detail: str
+) -> None:
+    journal = _journal()
+    journal.offer(_child("r1", "connection", 1_001, 5_000_000, waitNanos=wait, statements=statements))
+    journal.offer(_http("r1", 1_000, 30_000_000))
+    assert _profiles(journal).profile("r1")["timeline"][0]["detail"] == detail
+
+
 # ported: RequestJournalProfilesTests.aRequestsWorkIsPlacedAtItsStartOnOneTimelineWithItsResourcesPausesAndTouchedResources  # noqa: E501
 def test_requests_work_on_timeline_with_resources_pauses_and_touched_resources() -> None:
-    # MASKED masks ``authority`` by key; FULL matches BootUI's unmasked rest-client labels
-    journal = _journal(masker=Masker(Exposure.FULL, True))
+    journal = _journal()
     journal.offer(_gc("G1 Young Generation", 8, 1_010, 3))
     journal.offer(_child("r1", "connection", 1_002, 20_000_000, dataSource="orders", waitNanos=500_000, statements=2))
     journal.offer(
@@ -270,7 +287,7 @@ def test_requests_work_on_timeline_with_resources_pauses_and_touched_resources()
             1_025,
             5_000_000,
             method="GET",
-            authority="pricing:8443",
+            host="pricing:8443",
             path="/p",
             status=200,
             clientType="RestClient",
@@ -364,6 +381,17 @@ def test_route_comparison_gives_standing_once_route_has_minimum_requests() -> No
     assert profile["resources"] is None
     assert len(profile["notes"]) == 1
     assert "resources source" in profile["notes"][0]
+
+
+def test_a_route_is_compared_over_its_sampled_requests() -> None:
+    """One that sampling left out is stored only because it failed or was slow."""
+    journal = _journal()
+    for i in range(5):
+        journal.offer(_http(f"w{i}", 1_000, 10_000_000))
+    journal.offer({**_http("kept", 1_000, 900_000_000), "childrenSampled": False})
+    comparison = _profiles(journal).profile("w0")["routeComparison"]
+    assert comparison is not None
+    assert comparison["requests"] == 5
 
 
 # ported: RequestJournalProfilesTests.aRouteWithFewRequestsGetsNoStandingAndADisabledPanelsRowsAreLeftOut
@@ -504,15 +532,19 @@ def test_orm_sessions_summed_and_flushes_on_timeline() -> None:
     profile = _profiles(journal).profile("r1")
     assert profile["orm"] == {
         "sessions": 2,
+        "statementsIncomplete": False,
         "statements": 6,
         "statementMicros": 4_500,
         "connectionAcquisitions": 2,
         "flushes": 1,
         "autoFlushes": 2,
+        "unknownFlushes": 0,
         "flushMicros": 300,
         "autoFlushMicros": 600,
+        "unknownFlushMicros": 0,
         "dirtyEntities": 2,
         "entitiesInContext": 40,
+        "entitiesLowerBound": False,
         "l2Hits": 1,
         "l2Misses": 2,
         "l2Puts": 3,
@@ -954,7 +986,7 @@ def test_targeted_selector_matches_full_view_byte_for_byte(exposure: Exposure, d
 
     status, records, _, horizon = journal.view(JOURNAL_SOURCES)
     full_seqs: dict[str, list[int]] = {}
-    for seq, (ev, _, _, _) in enumerate(journal._events):  # pyright: ignore[reportPrivateUsage]
+    for seq, (ev, *_) in enumerate(journal._events):  # pyright: ignore[reportPrivateUsage]
         full_seqs.setdefault(str(ev.get("source")), []).append(seq)
     evicted_fn = getattr(journal, "evicted_request_of", None)
     full_view = profile_from_events(
@@ -1212,9 +1244,72 @@ def test_characterization_timeline_items_for_sql_ai_log_mail_exception_are_uncha
     assert shown == [expected for _, expected in _TIMELINE_CASES]
 
 
+@pytest.mark.parametrize(
+    ("propagation", "told"),
+    [
+        ("REQUIRES_NEW", "committed · separate transaction"),
+        ("NESTED", "committed · savepoint"),
+        ("REQUIRED", "committed"),
+    ],
+)
+def test_the_timeline_says_in_words_how_a_transaction_was_begun(propagation: str, told: str) -> None:
+    from sharpit.engine.capture.request_journal.timeline import timeline_item
+
+    event = {
+        "source": "transaction",
+        "begun": True,
+        "rolledBack": False,
+        "durationNanos": 1,
+        "propagation": propagation,
+    }
+    item = timeline_item(event, 0, Masker(Exposure.MASKED, True))
+    assert item is not None
+    assert item["detail"] == told
+
+
 def test_a_transaction_with_no_end_is_touched_as_outcome_unknown_not_committed() -> None:
     from sharpit.engine.capture.request_journal.dto import touched_resources
 
     base = {"source": "transaction", "method": "OrderService.place", "begun": True, "rolledBack": False}
     touched = touched_resources([(0, {**base, "durationNanos": -1}), (1, {**base, "method": "Ledger.post"})])
     assert touched["transactions"] == ["OrderService.place (outcome unknown)", "Ledger.post (committed)"]
+
+
+def _orm_profile(*events: dict[str, Any]) -> dict[str, Any]:
+    journal = _journal()
+    for event in events:
+        journal.offer(_child("r1", "orm", 1_002, 1_000_000, **event))
+    journal.offer(_http("r1", 1_000, 40_000_000))
+    return _profiles(journal).profile("r1")
+
+
+def test_the_orm_block_says_that_the_context_size_is_a_lower_bound() -> None:
+    block = _orm_profile({"entitiesInContext": 4, "entitiesLowerBound": True}, {"entitiesInContext": None})["orm"]
+    assert block["entitiesInContext"] == 4
+    assert block.get("entitiesLowerBound") is True
+
+
+def test_the_orm_block_gives_null_for_what_no_session_measured() -> None:
+    block = _orm_profile({"statements": 1, "entitiesInContext": None, "entitiesLowerBound": True})["orm"]
+    assert block["entitiesInContext"] is None
+    assert [block["l2Hits"], block["l2Misses"], block["l2Puts"]] == [None, None, None]
+
+
+def test_the_orm_block_does_not_sum_the_statements_of_an_incomplete_session() -> None:
+    unknown: dict[str, Any] = {"statements": None, "statementNanos": None, "flushNanos": None, "partialFlushes": None}
+    block = _orm_profile({"statements": 3, "flushes": 1}, {**unknown, "statementsIncomplete": True, "flushes": 1})[
+        "orm"
+    ]
+    assert block.get("statementsIncomplete") is True
+    assert [block[key] for key in ("statements", "statementMicros", "flushMicros", "autoFlushes")] == [None] * 4
+    assert block["flushes"] == 2
+
+
+def test_the_orm_block_and_the_timeline_name_flushes_of_unknown_origin() -> None:
+    flush = {"offsetNanos": 0, "durationNanos": None, "auto": None, "entities": 1}
+    profile = _orm_profile({"unknownFlushes": 1, "unknownFlushNanos": 2_000, "flushTimeline": [flush]})
+    assert profile["orm"].get("unknownFlushes") == 1
+    assert profile["orm"]["unknownFlushMicros"] == 2
+    (item,) = [item for item in profile["timeline"] if item["source"] == "orm" and "lush" in item["label"]]
+    assert item["label"] == "Flush of unknown origin"
+    assert item["durationMicros"] is None

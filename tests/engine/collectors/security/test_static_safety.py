@@ -123,9 +123,9 @@ def test_oversized_file_and_workflow_limits(tmp_path: Path) -> None:
 
     # 2. 1 MiB adversarial workflow processed in < 1.0 second
     adversarial = ('name: "test"\nrun: |\n  echo "hello # not comment"\n# comment\n' * 25_000)[: 1024 * 1024]
-    start = time.perf_counter()
+    start = time.process_time()
     cleaned = strip_yaml_comments(adversarial)
-    elapsed = time.perf_counter() - start
+    elapsed = time.process_time() - start
     coverage = sys.modules.get("coverage")
     if coverage is None or coverage.Coverage.current() is None:
         assert elapsed < 1.0

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openPanel, settled } from './support';
+import { openOracle, openPanel, settled } from './support';
 
 async function theme(page: Page, scheme: 'light' | 'dark'): Promise<void> {
   await page.emulateMedia({ colorScheme: scheme });
@@ -20,7 +20,7 @@ for (const scheme of ['light', 'dark'] as const) {
           const { left, right } = item.getBoundingClientRect();
           return { left, right };
         }));
-        for (let i = 1; i < boxes.length; i++) expect(boxes[i].left).toBeGreaterThanOrEqual(boxes[i - 1].right);
+        for (let i = 1; i < boxes.length; i++) expect(boxes[i]!.left).toBeGreaterThanOrEqual(boxes[i - 1]!.right);
       });
     }
 
@@ -48,6 +48,25 @@ for (const scheme of ['light', 'dark'] as const) {
         expect(widths.length).toBeGreaterThan(0);
         expect(widths.every((width) => width > 48), `${id}: ${widths.join(', ')}`).toBeTruthy();
       }
+    });
+
+    test('the route ranking keeps each figure on one line at 390px and scrolls inside itself', async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 800 });
+      await page.request.get(new URL('/owners', page.url()).href);
+      await openPanel(page, 'http-exchanges');
+      const table = page.getByRole('table', { name: 'Ranked HTTP routes' });
+      await expect(table.locator('tbody tr[data-route-id]').first()).toBeVisible();
+      // Avg to Share: a figure and its unit, or its percent sign
+      const lines = await table.locator('tbody tr[data-route-id] td:nth-child(n+4):nth-child(-n+9)').evaluateAll((cells) => cells.map((cell) => {
+        const text = document.createRange();
+        text.selectNodeContents(cell);
+        return `${cell.textContent}: ${new Set([...text.getClientRects()].map((r) => Math.round(r.top))).size}`;
+      }));
+      expect(lines.length).toBeGreaterThan(0);
+      expect(lines.filter((line) => !line.endsWith(': 1'))).toEqual([]);
+      const clipped = await table.locator('thead th').evaluateAll((items) => items.filter((item) => item.scrollWidth > item.clientWidth).map((item) => item.textContent));
+      expect(clipped).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     });
 
     for (const id of ['log-tail', 'security-logs']) {
@@ -146,7 +165,7 @@ for (const scheme of ['light', 'dark'] as const) {
     test('probe response heading has twice as much space above as below', async ({ page }) => {
       await page.setViewportSize({ width: 1280, height: 800 });
       await openPanel(page, 'http-probe');
-      await page.getByRole('combobox', { name: 'Path' }).fill('/owners');
+      await page.getByRole('textbox', { name: 'Path' }).fill('/owners');
       await page.getByRole('button', { name: 'Send' }).click();
       const heading = page.getByRole('region', { name: 'Response' }).locator('h2');
       await expect(heading).toHaveCSS('margin-top', '24px');
@@ -198,10 +217,10 @@ for (const scheme of ['light', 'dark'] as const) {
       }
     });
 
-    for (const id of ['health', 'exceptions', 'traces', 'sql-trace', 'transactions', 'security-logs', 'alembic', 'mysql', 'postgresql']) {
+    for (const id of ['health', 'exceptions', 'traces', 'sql-trace', 'transactions', 'security-logs', 'alembic', 'mysql', 'postgresql', 'oracle']) {
       test(`${id} header actions sit right`, async ({ page }) => {
         await page.setViewportSize({ width: 1280, height: 800 });
-        await openPanel(page, id);
+        await (id === 'oracle' ? openOracle(page) : openPanel(page, id));
         const header = page.locator('.panel-head');
         if (id === 'mysql' || id === 'postgresql') await expect(header.locator('.count')).toHaveCount(0);
         const control = header.locator('button, input, select').last();
@@ -224,6 +243,20 @@ for (const scheme of ['light', 'dark'] as const) {
         }
       });
     }
+
+    test('the Oracle page fits a 390px window, scrolls only its tables and keeps 24px targets', async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 800 });
+      await openOracle(page);
+      const body = page.locator('main .panel-body');
+      for (const name of ['Sessions', 'Statements', 'Storage']) {
+        await page.getByRole('tab', { name }).click();
+        expect(await body.evaluate((el) => el.scrollWidth - el.clientWidth), name).toBeLessThanOrEqual(0);
+      }
+      const heights = await body
+        .locator('button, summary, input')
+        .evaluateAll((items) => items.map((item) => item.getBoundingClientRect().height));
+      expect(Math.min(...heights), heights.join(', ')).toBeGreaterThanOrEqual(24);
+    });
 
     test('details and link buttons meet the 24px target at 390px', async ({ page }) => {
       await page.setViewportSize({ width: 390, height: 800 });

@@ -89,7 +89,7 @@ Portability: **P** = ports directly · **A** = needs an adapter per framework ·
 | cli | same command shape; Python client over `/…/api` | P |
 | devtools | uvicorn `--reload` / Django autoreloader status | A |
 | dev-services | testcontainers-python / docker compose status | A |
-| github, copilot, claude-code | language-agnostic | P |
+| github, copilot, claude-code | – (removed in BootUI 2.8.0 and in sharpit 0.13.0) | X |
 
 ## Takeaways
 

@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections import deque
+from collections.abc import Callable, Container, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from types import MappingProxyType
-from typing import Protocol, cast
+from typing import TYPE_CHECKING, Protocol, cast
+
+from sharpit.engine.sqltext.constants import MASK
+
+if TYPE_CHECKING:
+    from sharpit.engine.masking import Masker
 
 
 class Dialect(Enum):
@@ -56,6 +62,7 @@ _DBAPI_NAMES = frozenset(
 )
 _CHAIN_LIMIT = 32
 _LEAF_LIMIT = 32
+_REACH_LIMIT = 256  # the exceptions report shows 8 causes; links past this are not looked at
 # BaseException's own descriptors: a subclass property of the same name never runs, so it cannot raise or hide a link
 _CAUSE = BaseException.__dict__["__cause__"]
 _CONTEXT = BaseException.__dict__["__context__"]
@@ -118,8 +125,10 @@ def _class_value(cls: type, name: str) -> object:
 
 def _driver_family(exc: BaseException) -> Dialect | None:
     module = _class_value(type(exc), "__module__")
-    if type(module) is not str:
-        return None
+    return _module_family(module) if type(module) is str else None
+
+
+def _module_family(module: str) -> Dialect | None:
     for package, family in _DRIVERS.items():
         if module == package or module.startswith(package + "."):
             return family
@@ -180,6 +189,62 @@ def _queue_exception_links(current: BaseException, pending: list[BaseException])
     if issubclass(type(original), BaseException):
         pending.append(cast("BaseException", original))
     return True
+
+
+def is_driver_class(path: str, by_name: bool = True) -> bool:
+    """Whether a class named in an error text is a driver's: its package is one, or its name is a DB-API one."""
+    return (by_name and path.rpartition(".")[2] in _DBAPI_NAMES) or _module_family(path) is not None
+
+
+def _original(exc: BaseException) -> object:
+    fields = _INSTANCE_DICT.__get__(exc)
+    return cast("dict[str, object]", fields).get("orig") if type(fields) is dict else None
+
+
+def _wrapped_host_error(exc: BaseException) -> BaseException | None:
+    """The error of the host a ``StatementError`` wraps: its text can hold a bound value. SQLAlchemy gives an error of
+    the driver a ``DBAPIError``, so its verdict stands over a host class that has the name of a DB-API one."""
+    original = _original(exc)
+    if not issubclass(type(original), BaseException) or _driver_family(cast("BaseException", original)) is not None:
+        return None
+    classes = cast("tuple[type, ...]", _class_value(type(exc), "__mro__"))
+    names = {_class_value(cls, "__name__") for cls in classes if _class_value(cls, "__module__") == "sqlalchemy.exc"}
+    return cast("BaseException", original) if "StatementError" in names and "DBAPIError" not in names else None
+
+
+def _reachable(starts: list[BaseException], stops: Container[int] = ()) -> dict[int, BaseException]:
+    """Every exception linked to ``starts``, through a suppressed context too: ``raise e.orig from None`` keeps its
+    wrapper there."""
+    found: dict[int, BaseException] = {}
+    pending: deque[object] = deque(starts)
+    while pending and len(found) < _REACH_LIMIT:
+        current = pending.popleft()
+        if issubclass(type(current), BaseException) and id(current) not in found and id(current) not in stops:
+            exc = found[id(current)] = cast("BaseException", current)
+            pending += (_CAUSE.__get__(exc), _CONTEXT.__get__(exc), _original(exc))
+            if issubclass(type(exc), BaseExceptionGroup):
+                pending += BaseExceptionGroup.__dict__["exceptions"].__get__(exc, type(exc))
+    return found
+
+
+def _class_path(exc: BaseException) -> str:
+    return f"{_class_value(type(exc), '__module__')}.{_class_value(type(exc), '__name__')}"
+
+
+def host_error_text(masker: Masker, exc: BaseException, recorded: BaseException) -> str | None:
+    """The class names alone for a host error SQLAlchemy wrapped, with its wrapper or without, and for what that error
+    links to; ``None`` for any other error and with capture on. ``exc`` is linked to ``recorded``: a cause has no link
+    back to its wrapper."""
+    if masker.capture_parameters:
+        return None
+    try:
+        if (host := _wrapped_host_error(exc)) is not None:
+            return masker.mask_text(f"{_class_path(exc)}: ({_class_path(host)})")
+        hosts = {at: h for at, e in _reachable([recorded]).items() if (h := _wrapped_host_error(e)) is not None}
+        inside = hosts and id(exc) in _reachable(list(hosts.values()), hosts)
+        return masker.mask_text(f"({_class_path(exc)})") if inside else None
+    except Exception:  # links that cannot be read: hidden
+        return MASK
 
 
 def is_database_exception(exc: BaseException) -> bool:

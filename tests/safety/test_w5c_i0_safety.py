@@ -1,7 +1,7 @@
-"""Runtime Insights (W5c): I2 adds the report, one observation and the resource-profile floor.
+"""Runtime Insights (W5c): I2 adds the report, one observation and the resource profile.
 
-Every GET runs under ``no_side_effects`` in the shared sweeps; the two POSTs are the panel's only actions and the
-matrix proves the read-only refusal for both. The floor starts nothing (``test_insights_profile.py``).
+Every GET runs under ``no_side_effects`` in the shared sweeps; the four writes are the panel's only actions and the
+matrix proves the read-only refusal for each. Only the first starts a session (``test_resource_profile.py``).
 """
 
 from __future__ import annotations
@@ -22,6 +22,14 @@ GET_ROWS = [
 WRITE_ROWS = [
     ("POST", "/sharpit/api/runtime-insights/resource-profile"),
     ("POST", "/sharpit/api/runtime-insights/resource-profile/stop"),
+    ("POST", "/sharpit/api/runtime-insights/resource-profile/baseline"),
+    ("DELETE", "/sharpit/api/runtime-insights/resource-profile/baseline"),
+]
+CLI_ACTIONS = [
+    "start_resource_profile",
+    "stop_resource_profile",
+    "pin_resource_profile_baseline",
+    "clear_resource_profile_baseline",
 ]
 PATH_PARAMS = {"observation_id": "uncounted-work:0000000000"}
 

@@ -21,6 +21,7 @@ from sharpit.engine.advisors.scan import mask
 from sharpit.engine.collectors.restapi.rules import application_routes
 from sharpit.engine.spi import ApiModel, ApiRouteInfo
 from sharpit.engine.testsession.outcome import AUTODETECT, NO_APPLICATION
+from sharpit.engine.testsession.sink import report_masker
 from sharpit.fastapi.introspector import FastApiIntrospector, inspectable
 
 __all__ = [
@@ -243,14 +244,17 @@ def _is_flask_app(app: object) -> bool:
 
 
 def _app_model(app: object) -> ApiModel | None:
+    shown = report_masker().mask_request_path
     if _is_flask_app(app):
         from sharpit.flask import FlaskIntrospector
 
         routes = FlaskIntrospector(app).routes()
         if routes is None:
             return None
-        return ApiModel(tuple(ApiRouteInfo(route.methods, route.path, route.handler) for route in routes), (), ())
-    return FastApiIntrospector(app).api_model()
+        return ApiModel(
+            tuple(ApiRouteInfo(r.methods, shown(r.path), r.handler, declared=r.path) for r in routes), (), ()
+        )
+    return FastApiIntrospector(app, shown=shown).api_model()
 
 
 def model_of(app: object) -> ApiModel:

@@ -1,0 +1,77 @@
+{
+  "schema": "sharpit-baseline/1",
+  "findings": [
+    {
+      "fingerprint": "rest-api:RAPI-DTO-002:3770bb693b07dc66",
+      "target": "POST /orders/delete app:delete",
+      "ruleId": "RAPI-DTO-002",
+      "message": "app:delete [POST /orders/delete] — no response model or return annotation",
+      "observed": null,
+      "owner": null
+    },
+    {
+      "fingerprint": "rest-api:RAPI-DTO-002:72945581c5fb530d",
+      "target": "GET /orders/getAll app:get_all",
+      "ruleId": "RAPI-DTO-002",
+      "message": "app:get_all [GET /orders/getAll] — no response model or return annotation",
+      "observed": null,
+      "owner": null
+    },
+    {
+      "fingerprint": "rest-api:RAPI-ERR-001:87254157ae547365",
+      "target": "application",
+      "ruleId": "RAPI-ERR-001",
+      "message": "No application-wide exception handler was registered in app.exception_handlers for 2 route handler(s).",
+      "observed": null,
+      "owner": null
+    },
+    {
+      "fingerprint": "rest-api:RAPI-NAME-001:11f30ac124449f6b",
+      "target": "GET /orders/getAll app:get_all",
+      "ruleId": "RAPI-NAME-001",
+      "message": "app:get_all [GET /orders/getAll] — verb-like path segment 'getAll'",
+      "observed": null,
+      "owner": null
+    },
+    {
+      "fingerprint": "rest-api:RAPI-NAME-001:dc1d730b3525ec8a",
+      "target": "POST /orders/delete app:delete",
+      "ruleId": "RAPI-NAME-001",
+      "message": "app:delete [POST /orders/delete] — verb-like path segment 'delete'",
+      "observed": null,
+      "owner": null
+    },
+    {
+      "fingerprint": "rest-api:RAPI-NAME-003:5d193c65bc5a0e3a",
+      "target": "GET /orders/getAll app:get_all",
+      "ruleId": "RAPI-NAME-003",
+      "message": "app:get_all [GET /orders/getAll] — segment 'getAll' is not lowercase kebab-case",
+      "observed": null,
+      "owner": null
+    },
+    {
+      "fingerprint": "test-runtime:sharpit.max-queries:6027ca935f6b8b89",
+      "target": "test_orders.py::test_repeated_select",
+      "ruleId": "sharpit.max-queries",
+      "message": "30 queries in the call phase (budget 5)",
+      "observed": 30,
+      "owner": "8bff441130bf1e06"
+    },
+    {
+      "fingerprint": "test-runtime:sharpit.max-queries:b08c7bcc21400bb4",
+      "target": "test_orders.py::test_many_queries",
+      "ruleId": "sharpit.max-queries",
+      "message": "12 queries in the call phase (budget 5)",
+      "observed": 12,
+      "owner": "50513a69e16276e3"
+    },
+    {
+      "fingerprint": "test-runtime:sharpit.n-plus-one:dfb806048b82290a",
+      "target": "SELECT ?",
+      "ruleId": "sharpit.n-plus-one",
+      "message": "30 executions of one SELECT in the call phase",
+      "observed": 30,
+      "owner": "8bff441130bf1e06"
+    }
+  ]
+}

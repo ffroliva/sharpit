@@ -6,6 +6,7 @@ import io
 from typing import Any
 
 import pytest
+from tests.host_secrets import CASE_BOUND, HOST_SECRETS, PLACES
 
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo
 from sharpit.engine.masking import Exposure, Masker
@@ -19,6 +20,7 @@ from sharpit.engine.sensors.sinks.url import (
     normalize_path,
     redact_span,
     send_match_text,
+    unmatched_send,
     url_match_text,
 )
 from sharpit.engine.sensors.sinks.values import MAX_SPANS
@@ -385,6 +387,10 @@ def test_url_match_text_and_url_of_parity_over_awkward_urls() -> None:
         "https://[fe80::1]/a?q=alice",
         "HTTP://API.Example.COM:80/a;m=1?k1&k2=alice&",
         "http://h.example/a%00b?k%001=v%001",
+        "http://h.example/a?",
+        "http://h.example/a??",
+        "http://h.example/a?#frag",
+        "http://h.example/" + "a" * (MAX_FIRST_LINE - 18) + "?q=alice",  # the cut leaves an empty query
     ]
     for raw in urls:
         parsed = Url.of(raw)
@@ -395,6 +401,7 @@ def test_url_match_text_and_url_of_parity_over_awkward_urls() -> None:
         b"GET http://user:pw@Target.Example:80/a;m=1?q=alice#frag HTTP/1.1\r\nHost: x\r\n\r\n",
         b"GET //evil.example/path?q=alice HTTP/1.1\r\nHost: api.example.com\r\n\r\n",
         b"GET /items? HTTP/1.1\r\nHost: api.example.com\r\n\r\n",
+        b"GET http://h.example/items? HTTP/1.1\r\nHost: h.example\r\n\r\n",
         b"GET /items#frag HTTP/1.1\r\nHost: api.example.com\r\n\r\n",
         b"CONNECT target.example:443 HTTP/1.1\r\n\r\n",
         b"OPTIONS * HTTP/1.1\r\n\r\n",
@@ -402,6 +409,23 @@ def test_url_match_text_and_url_of_parity_over_awkward_urls() -> None:
     for line in lines:
         parsed = Url.from_request_line(conn, line)
         assert send_match_text(conn, line) == (parsed.text if parsed is not None else None)
+
+
+@pytest.mark.parametrize(
+    ("event", "args"),
+    [
+        ("urllib.Request", ("http://h.example/alice-x?", None, None, "GET")),
+        ("http.client.send", (_HostConn("proxy.local", 8080), b"GET http://h.example/alice-x? HTTP/1.1\r\n\r\n")),
+    ],
+)
+def test_a_url_with_an_empty_query_keeps_its_target(event: str, args: tuple[Any, ...]) -> None:
+    req = RequestInfo("r1", "ctx", "GET", "/", None, 0, None, scope={"query_string": b"q=alice-x"})
+    token = REQUEST.set(req)
+    try:
+        sensor = SecuritySinksSensor(SinkMatcher("ctx", on=True, owner=lambda _s: "app:fn"))
+        assert [row["target"] for row in sensor.record(event, args)] == ["http://h.example/{q}"]
+    finally:
+        REQUEST.reset(token)
 
 
 def test_sensor_redacts_query_before_slash_and_absolute_form_proxy() -> None:
@@ -793,3 +817,82 @@ def test_8kib_bound_behavior_for_urllib_and_http_client_send() -> None:
 
     assert _record_url("urllib.Request", f"http://h.example{past_path}", query) == ()
     assert _record_url("http.client.send", past_path, query) == ()
+
+
+@pytest.mark.parametrize("place", PLACES)
+@pytest.mark.parametrize("shape", HOST_SECRETS)
+def test_a_host_that_holds_a_secret_is_hidden_as_given(shape: str, place: str) -> None:
+    host = PLACES[place].format(HOST_SECRETS[shape])
+    url = Url.from_parts(f"https://{host}:8443", "/v1/alice", "k=v")
+    target = url.target(_spans(url.text, ("alice", 0)), ("q",), Masker(Exposure.FULL, False))
+    shown = str(target).replace(host, "(shown)")  # apart from the assertion, which prints the arguments of its calls
+    assert shown == "https://******/v1/{q}?k"
+
+
+@pytest.mark.parametrize("place", PLACES)
+@pytest.mark.parametrize("shape", HOST_SECRETS)
+def test_a_host_that_holds_a_secret_is_hidden_in_lower_case_unless_only_its_case_tells(shape: str, place: str) -> None:
+    host = PLACES[place].format(HOST_SECRETS[shape]).lower()
+    url = Url.from_parts(f"https://{host}", "/v1/alice", "k=v")
+    target = url.target(_spans(url.text, ("alice", 0)), ("q",), Masker(Exposure.FULL, False))
+    shown = str(target).replace(host, "(shown)")
+    assert shown == ("https://(shown)/v1/{q}?k" if shape in CASE_BOUND else "https://******/v1/{q}?k")
+
+
+@pytest.mark.parametrize(
+    "authority",
+    [
+        "api.example.com",
+        "AKIRA.example",
+        "akira.example",
+        "auth.example.com:8443",
+        "token.example.com",
+        "session.id.example:80",
+        "asia-pacific-region-1.example.com",
+        "d111111abcdef8.cloudfront.net",
+        "0a1b2c3d4e5f60718293a4b5c6d7e8f9.cdn.example.net",
+        "bucket.s3.eu-west-1.amazonaws.com",
+        "xn--bcher-kva.example",
+        "localhost:8000",
+        "[2001:db8::dead:beef]:8443",
+    ],
+)
+def test_an_ordinary_host_is_shown(authority: str) -> None:
+    url = Url.from_parts(f"https://{authority}", "/alice", "")
+    target = url.target(_spans(url.text, ("alice", 0)), ("q",), Masker(Exposure.MASKED, True))
+    assert target == f"https://{authority}/{{q}}"
+
+
+def test_the_console_s_own_token_in_a_host_is_hidden_in_lower_case() -> None:
+    token = "OWN-" + "K7" * 8
+    url = Url.from_parts(f"https://{token.lower()}.example", "/alice", "")
+    target = url.target(_spans(url.text, ("alice", 0)), ("q",), Masker(Exposure.FULL, False, token))
+    assert target == "https://******/{q}"
+
+
+def test_an_ordinary_label_shaped_like_a_key_id_is_hidden() -> None:
+    # the cost of reading a lower-case host in capitals: 20 letters and digits that start with "asia" or "akia"
+    url = Url.from_parts("https://asiapacificregion001.example", "/alice", "")
+    assert url.target(_spans(url.text, ("alice", 0)), ("q",)) == "https://******/{q}"
+
+
+@pytest.mark.parametrize(
+    ("data", "reason"),
+    [
+        (b"GET other HTTP/1.1\r\n", "unread"),
+        (b"GET /owners HTTP/1.1\r\n", "unread"),  # asked only when the origin of the connection was not read
+        (b"GET /" + b"a" * 8192 + b" HTTP/1.1\r\n", "urlsCut"),
+        (b"GET /" + b"a" * 9000 + b"\n", "urlsCut"),
+        (b"GET /a\nb HTTP/1.1\r\n", "unread"),
+        (b"hello\nworld " * 900, None),
+        (b"\r\n" + b"y" * 9000, None),
+        (b"POST /owners", None),
+        (b"x" * 9000, None),
+        (b"hello world " * 900, None),
+        (b'{"name": "Davis"}\r\n', None),
+        (memoryview(b"GET /owners HTTP/1.1\r\n"), None),
+        ([b"GET /owners HTTP/1.1\r\n"], None),
+    ],
+)
+def test_only_a_request_line_that_was_not_compared_is_a_gap(data: object, reason: str | None) -> None:
+    assert unmatched_send(data) == reason

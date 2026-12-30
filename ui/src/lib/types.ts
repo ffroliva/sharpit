@@ -243,23 +243,108 @@ export interface ActivityEntry {
   profileable: boolean;
   sqlNPlusOneSuspected: boolean;
 }
+export interface ActivitySampling {
+  aboveThreshold: boolean | null;
+  thresholdPerSecond: number | null;
+  sampledRequests: number | null;
+  unsampledRequests: number | null;
+}
 export interface ActivityReport {
   available: boolean;
   entries: ActivityEntry[];
   kpis: Record<string, number | string | null>;
   sources: string[];
   warnings: string[];
+  sampling?: ActivitySampling | null; // null: sampling is off; missing: not known
 }
 export interface SqlGroup { sql: string; category: string; executions: number; totalDurationMillis: number; maxDurationMillis: number; potentialNPlusOne: boolean; callSites: string[] }
 export interface RequestProfile {
   available: boolean;
   unavailableReason: string | null;
-  request: ActivityEntry | null;
+  request: (Partial<ActivityEntry> & { method?: string | null; path?: string | null; summary?: string | null; requestId?: string | null }) | null;
   sqlGroups: SqlGroup[];
   sqlCorrelationApproximate: boolean;
   exceptions: { exceptionClassName?: string; message?: string | null }[];
-  timing: { totalMs: number; sqlMs: number; sqlCount: number; sqlPercent: number | null } | null;
+  timing: { totalMs: number | null; sqlMs: number | null; sqlCount: number | null; sqlPercent: number | null } | null;
   notes: string[];
+  childrenSampled?: boolean | null;
+}
+
+export interface RequestTimelineItem {
+  source: string;
+  label: string;
+  detail: string | null;
+  offsetMillis: number;
+  durationMicros: number | null;
+  severity: string;
+  thread: string | null;
+  threadKind: string | null;
+}
+
+export interface RequestGcPause {
+  collector: string;
+  gcId: number;
+  retained: boolean;
+  offsetMillis: number | null;
+  pauseMillis: number | null;
+  cause: string | null;
+}
+
+export interface RequestOrmSummary {
+  sessions: number;
+  statementsIncomplete: boolean;
+  statements: number | null;
+  statementMicros: number | null;
+  connectionAcquisitions: number | null;
+  flushes: number | null;
+  autoFlushes: number | null;
+  unknownFlushes: number | null;
+  flushMicros: number | null;
+  autoFlushMicros: number | null;
+  unknownFlushMicros: number | null;
+  dirtyEntities: number | null;
+  entitiesInContext: number | null;
+  entitiesLowerBound: boolean;
+  l2Hits: number | null;
+  l2Misses: number | null;
+  l2Puts: number | null;
+}
+
+export interface RequestRouteComparison {
+  route: string;
+  requests: number;
+  p50Micros: number | null;
+  p95Micros: number | null;
+  durationMicros: number;
+  standing: string | null;
+  minimumRequests: number;
+}
+
+export interface RequestTouchedResources {
+  tables: string[];
+  dataSources: string[];
+  transactions: string[];
+  caches: string[];
+  messages: string[];
+  restCalls: string[];
+  logTemplates: string[];
+  models: string[];
+}
+
+export interface RequestJournalProfile {
+  available: boolean;
+  unavailableReason: string | null;
+  requestId: string | null;
+  route: string | null;
+  startedAt: number | null;
+  durationMicros: number | null;
+  status: number | null;
+  timeline: RequestTimelineItem[];
+  gcPauses: RequestGcPause[];
+  routeComparison: RequestRouteComparison | null;
+  touched: RequestTouchedResources;
+  notes: string[];
+  orm: RequestOrmSummary | null;
 }
 
 export interface LogLine { timestamp: number; level: string; logger: string; message: string; thread: string | null }
@@ -281,11 +366,118 @@ export interface MetricSample { tags: { key: string; value: string }[]; measurem
 export interface MetricDetail { metricsAvailable: boolean; name: string; description: string | null; baseUnit: string | null; type: string; measurements: MetricMeasurement[]; availableTags: MetricTag[]; samples: MetricSample[]; totalSamples: number; samplePage: MetricPage; samplesTruncated: boolean; provenance: unknown }
 
 export interface RuntimeInsightCheck { kind: string; title: string; status: string; eligibleRequests: number; findings: number; reason: string | null }
-export interface RuntimeInsightObservation { id: string; kind: string; subject: string; status: string; sentence: string; eligible: number; affected: number; minimumTier: string; whatToCheck: string[]; exemplarRequestIds: string[]; evidenceRows: number; limitations: string[]; listed: boolean; unlistedReason: string | null }
+export interface RuntimeInsightObservation { id: string; kind: string; subject: string; status: string; sentence: string; eligible: number | null; affected: number; minimumTier: string; whatToCheck: string[]; exemplarRequestIds: string[]; evidenceRows: number; limitations: string[]; listed: boolean; unlistedReason: string | null }
 export interface RuntimeInsightCoverage { source: string; events: number; byRequestId: number; byExecutionId: number; byTraceId: number; unlinked: number; dropped: number }
-export interface RuntimeInsightWindow { runId: string | null; firstEventAt: number | null; lastEventAt: number | null; retainedEvents: number; requests: number; evictedEvents: number; droppedEvents: number }
+export interface RuntimeInsightWindow {
+  runId: string | null;
+  firstEventAt: number | null;
+  lastEventAt: number | null;
+  retainedEvents: number | null;
+  requests: number | null;
+  evictedEvents: number | null;
+  droppedEvents: number | null;
+  recordingClears?: number;
+  captureInterrupted?: boolean;
+  unsampledRequests?: number | null;
+}
 export interface RuntimeInsightsReport { available: boolean; unavailableReason: string | null; window: RuntimeInsightWindow | null; coverage: RuntimeInsightCoverage[]; checks: RuntimeInsightCheck[]; observations: RuntimeInsightObservation[]; limitations: string[]; notExercised: string[]; notExercisedOmitted: number }
-export interface RuntimeInsightEvidence { available: boolean; unavailableReason: string | null; observation: RuntimeInsightObservation | null; columns: string[]; rows: { cells: string[] }[]; truncated: boolean }
+export interface RuntimeInsightEvidence { available: boolean; unavailableReason: string | null; observation: RuntimeInsightObservation | null; columns: string[]; rows: { cells: string[] }[]; truncated: number | boolean }
+
+export type ResourceProfileState = 'IDLE' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'UNAVAILABLE';
+export type ResourceProfileBaselineSource = 'PINNED' | 'PREVIOUS_RECORDING';
+
+export interface RuntimeResourceProfileFrame {
+  frame: string;
+  samples: number;
+}
+
+export interface RuntimeResourceProfileRoute {
+  route: string;
+  requests: number;
+  cpuSamples: number;
+  allocatedBytes: number | null;
+  virtualThreads: boolean;
+  hotFrames: RuntimeResourceProfileFrame[];
+  pinnedEvents: number | null;
+  pinnedDurationMicros: number | null;
+  pinnedFrames: RuntimeResourceProfileFrame[];
+}
+
+export interface RuntimeResourceProfileFrameDiff {
+  frame: string;
+  status: string;
+  baselineSamples: number;
+  currentSamples: number;
+  deltaSamples: number;
+  baselineShare: number;
+  currentShare: number;
+  deltaShare: number;
+}
+
+export interface RuntimeResourceProfileRouteDiff {
+  route: string;
+  status: string;
+  baselineRequests: number;
+  currentRequests: number;
+  deltaRequests: number;
+  baselineCpuSamples: number;
+  currentCpuSamples: number;
+  deltaCpuSamples: number;
+  baselineCpuShare: number;
+  currentCpuShare: number;
+  deltaCpuShare: number;
+  baselineAllocatedBytes: number | null;
+  currentAllocatedBytes: number | null;
+  deltaAllocatedBytes: number | null;
+  baselinePinnedEvents: number | null;
+  currentPinnedEvents: number | null;
+  deltaPinnedEvents: number | null;
+  baselinePinnedDurationMicros: number | null;
+  currentPinnedDurationMicros: number | null;
+  deltaPinnedDurationMicros: number | null;
+  frameChanges: RuntimeResourceProfileFrameDiff[];
+}
+
+export interface RuntimeResourceProfileComparison {
+  baselineSource: ResourceProfileBaselineSource;
+  baselineSampler: string | null;
+  baselineStartedAt: number | null;
+  baselineFinishedAt: number | null;
+  baselineCpuSamples: number;
+  deltaCpuSamples: number;
+  baselineRequests: number;
+  deltaRequests: number;
+  baselinePinnedEvents: number | null;
+  deltaPinnedEvents: number | null;
+  baselinePinnedDurationMicros: number | null;
+  deltaPinnedDurationMicros: number | null;
+  routes: RuntimeResourceProfileRouteDiff[];
+  routesOmitted: number;
+}
+
+export interface RuntimeResourceProfile {
+  state: ResourceProfileState;
+  reason: string | null;
+  sampler: string | null;
+  startedAt: number | null;
+  endsAt: number | null;
+  finishedAt: number | null;
+  maxDurationSeconds: number;
+  cpuSamples: number;
+  outsideSamples: number;
+  requests: number;
+  virtualThreadPinningSupported: boolean;
+  pinnedEvents: number | null;
+  outsidePinnedEvents: number | null;
+  pinnedDurationMicros: number | null;
+  routes: RuntimeResourceProfileRoute[];
+  routesOmitted: number;
+  limitations: string[];
+  baselinePinned: boolean;
+  baselineStartedAt: number | null;
+  baselineFinishedAt: number | null;
+  comparison: RuntimeResourceProfileComparison | null;
+}
 
 export interface PentestingFinding { id: string; title: string; owaspCategory: string; severity: string; confidence: string; target: string; evidence: string; recommendation: string; learnMoreUrl: string | null; heuristic: boolean; dismissed: boolean }
 export interface PentestingReport { localOnly: boolean; disclaimer: string; checksRun: number; findingsFound: number; severityCounts: { severity: string; count: number }[]; scan: { scanner: string; status: string; message: string; scannedAt: number | null; checksRun: number; findingsFound: number }; coverage: { category: string; status: string; description: string }[]; findings: PentestingFinding[]; evidence: { usable: boolean; coverageComplete: boolean; limitations: string[] } }
@@ -382,6 +574,39 @@ export interface Pool {
 }
 export interface PoolsReport { hikariPresent: boolean; total: number; pools: Pool[] }
 
+/** What was recorded of a pool's checkouts. Null: not measured, never zero. */
+export interface PoolSizingObserved {
+  captureActive: boolean;
+  staleOrIncomplete: boolean;
+  completedCheckouts: number | null;
+  inFlightCheckouts: number | null;
+  poolTimeoutFailures: number | null;
+  connectionErrors: number | null;
+  peakActiveConnections: number | null;
+  p99ActiveConnections: number | null;
+  meanActiveConnections: number | null;
+  peakQueuedWaiters: number | null;
+  p99QueueWaitMs: number | null;
+  nonSqlHoldPercent: number | null;
+  outboundCallHoldPercent: number | null;
+  maxConcurrentConnectionsPerRequest: number | null;
+}
+export interface PoolSizing {
+  poolName: string;
+  implementation: string;
+  currentMaximumPoolSize: number | null;
+  connectionTimeoutMs: number | null;
+  status: string;
+  headline: string;
+  explanation: string | null;
+  runtimeInsightsObservationId: string | null;
+  observed: PoolSizingObserved;
+  configuration: { mappingNote: string; reloadRequirement: string };
+  limitations: string[];
+  validationSteps: string[];
+}
+export interface PoolSizingReport { poolLibraryPresent: boolean; framework: string; total: number; pools: PoolSizing[] }
+
 export interface AlembicMigration { version: string; description: string | null; script: string | null; state: string }
 export interface AlembicDatabase {
   name: string;
@@ -465,7 +690,7 @@ export interface RestApiReport extends AdvisorReport {
     retentionLimit: number;
     truncated: boolean;
     locationNotes: string[];
-    changes: null;
+    changes: Record<string, unknown> | null;
   };
   exposure: RestApiExposure | null;
 }
@@ -497,6 +722,7 @@ export interface SideEffectsReport {
   unavailableReason: string | null;
   sensors: SideEffectsSensor[];
   limitations: string[];
+  requestsNotSampled?: number | null;
 }
 
 export interface SideEffectsRow {
@@ -535,4 +761,5 @@ export interface SideEffectsSensorReport {
   rows: SideEffectsRow[];
   page: { total: number; matched: number; offset: number; limit: number; returned: number; hasMore: boolean };
   limitations: string[];
+  requestsNotSampled?: number | null;
 }

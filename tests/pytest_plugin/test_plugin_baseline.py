@@ -5,17 +5,20 @@ import json
 import pytest
 from tests.pytest_plugin.inprocess import without_driver_modules
 
+from sharpit.engine.testsession import baseline
+
 
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The in-process runs below share this process's modules."""
+    """The in-process runs below share this process's modules. A run with ``-n`` has its controller here, and its
+    workers are processes as ever: an interpreter for the controller alone costs more than most of these runs."""
     without_driver_modules(monkeypatch)
     monkeypatch.setenv("SHARPIT_IDENTITY_KEY", "0123456789abcdef" * 4)
 
 
 def test_write_baseline_refused_on_partial_xdist_run(pytester: pytest.Pytester) -> None:
     pytester.makepyfile("def test_x(): pass\ndef test_y(): pass")
-    result = pytester.runpytest_subprocess(
+    result = pytester.runpytest_inprocess(
         "-n",
         "2",
         "-k",
@@ -64,7 +67,7 @@ def test_partial_xdist_report_keeps_fixed_null(pytester: pytest.Pytester) -> Non
         '"ruleId":"R","target":"t","message":"m","observed":null}]}',
         encoding="utf-8",
     )
-    result = pytester.runpytest_subprocess(
+    result = pytester.runpytest_inprocess(
         "-n",
         "2",
         "-k",
@@ -97,7 +100,8 @@ def test_write_baseline_refuses_unknown_even_when_status_fails(pytester: pytest.
         "--sharpit-write-baseline=baseline.json",
         "-q",
     )
-    assert result.ret == 4
+    assert result.ret == 1  # the failing test's status is kept
+    assert "refusing to write baseline: unknown reasons are present" in result.stderr.str()
     report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
     assert report["status"] == "fail"
     assert report["unknownReasons"]
@@ -114,8 +118,8 @@ def test_baseline_loaded_on_every_xdist_worker(pytester: pytest.Pytester) -> Non
         " for _ in range(5): c.execute('SELECT 1').fetchone()"
     )
     common = ["-n", "2", "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "-q"]
-    pytester.runpytest_subprocess(*common, "--sharpit-write-baseline=baseline.json")
-    result = pytester.runpytest_subprocess(*common, "--sharpit-baseline=baseline.json", "--sharpit-report=report.json")
+    pytester.runpytest_inprocess(*common, "--sharpit-write-baseline=baseline.json")
+    result = pytester.runpytest_inprocess(*common, "--sharpit-baseline=baseline.json", "--sharpit-report=report.json")
     assert result.ret == 0
     data = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
     assert all(finding["baselineState"] == "existing" for finding in data["findings"])
@@ -199,7 +203,7 @@ def _complete_write(pytester: pytest.Pytester, *extra: str) -> pytest.RunResult:
     pytester.makepyfile(test_mod="def test_a(): pass")
     (pytester.path / "sub").mkdir()
     (pytester.path / "sub" / "test_sub.py").write_text("def test_b(): pass", encoding="utf-8")
-    return pytester.runpytest_subprocess(*_SINGLE, *extra, "--sharpit-write-baseline=b.json")
+    return pytester.runpytest_inprocess(*_SINGLE, *extra, "--sharpit-write-baseline=b.json")
 
 
 def test_warning_filter_is_not_selection(pytester: pytest.Pytester) -> None:
@@ -223,7 +227,7 @@ def test_ignore_option_is_partial(pytester: pytest.Pytester) -> None:
 def test_baseline_write_failure_is_reported_unknown(pytester: pytest.Pytester) -> None:
     pytester.makepyfile("def test_a(): pass")
     (pytester.path / "b.json").mkdir()  # os.replace onto a directory fails
-    result = pytester.runpytest_subprocess(
+    result = pytester.runpytest_inprocess(
         *_SINGLE[:-2], "-q", "--sharpit-report=report.json", "--sharpit-write-baseline=b.json"
     )
     report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
@@ -244,11 +248,18 @@ STILL_SHOWN = "its test still shows it outside the gate"
 INCOMPLETE = "the run's evidence is incomplete"
 
 
+_first_baseline: list[str] = []  # what the one run of a worker wrote: ten tests start from the same file
+
+
 def _write_first_baseline(pytester: pytest.Pytester) -> str:
-    """Run the suite once with the finding present; return the fingerprint written for it."""
-    pytester.makepyfile(test_a=_N1_TEST)
-    pytester.runpytest_inprocess(*_RUN, "--sharpit-write-baseline=baseline.json")
-    rows = json.loads((pytester.path / "baseline.json").read_text(encoding="utf-8"))["findings"]
+    """The baseline of a suite with the finding present, from a run of it; return the fingerprint written for it."""
+    written = pytester.path / "baseline.json"
+    if not _first_baseline:
+        pytester.makepyfile(test_a=_N1_TEST)
+        pytester.runpytest_inprocess(*_RUN, "--sharpit-write-baseline=baseline.json")
+        _first_baseline.append(written.read_text(encoding="utf-8"))
+    written.write_text(_first_baseline[0], encoding="utf-8")
+    rows = json.loads(_first_baseline[0])["findings"]
     assert len(rows) == 1, "the first run must baseline exactly the one N+1 finding"
     return rows[0]["fingerprint"]
 
@@ -256,17 +267,16 @@ def _write_first_baseline(pytester: pytest.Pytester) -> str:
 def _changed_run(
     pytester: pytest.Pytester, source: str, *extra: str, workers: bool = False, own_process: bool = False
 ) -> dict:
-    """Run against the baseline; ``-n 2`` and a conftest that patches sharpit itself need their own process.
+    """Run against the baseline. A conftest that patches sharpit itself, a plugin that acts before the capture starts
+    and a second import of a driver need a process of their own.
 
-    So does any run whose SQL-rule verdict must not be turned into ``incomplete`` by a leftover ``sqlite3.Connection``
-    on a shared test worker.
+    A connection that an earlier test of this worker left behind makes no verdict ``incomplete``: the fixture above
+    hides it from the scan.
     """
     pytester.makepyfile(test_a=source)
     args = [*_RUN, "--sharpit-baseline=baseline.json", "--sharpit-report=report.json", *extra]
-    if workers or own_process:
-        pytester.runpytest_subprocess(*(["-n", "2"] if workers else []), *args)
-    else:
-        pytester.runpytest_inprocess(*args)
+    run = pytester.runpytest_subprocess if own_process else pytester.runpytest_inprocess
+    run(*(["-n", "2"] if workers else []), *args)
     return json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))["baseline"]
 
 
@@ -277,14 +287,14 @@ def _only_reason(result: dict, fingerprint: str, reason: str) -> None:
 
 def test_issue_329_deleted_test_is_not_fixed(pytester: pytest.Pytester) -> None:
     fingerprint = _write_first_baseline(pytester)
-    result = _changed_run(pytester, "def test_other(): pass\n", own_process=True)
+    result = _changed_run(pytester, "def test_other(): pass\n")
     _only_reason(result, fingerprint, DID_NOT_RUN)
 
 
 def test_skip_marker_on_the_owner_is_not_fixed(pytester: pytest.Pytester) -> None:
     fingerprint = _write_first_baseline(pytester)
     skipped = f"import pytest, sqlite3\n@pytest.mark.skip\ndef test_n1():\n{_N1_BODY}\ndef test_other(): pass\n"
-    _only_reason(_changed_run(pytester, skipped, own_process=True), fingerprint, DID_NOT_COMPLETE)
+    _only_reason(_changed_run(pytester, skipped), fingerprint, DID_NOT_COMPLETE)
 
 
 def test_crashed_xdist_worker_is_not_fixed(pytester: pytest.Pytester) -> None:
@@ -309,7 +319,7 @@ def test_request_moved_to_a_fixture_is_not_fixed(pytester: pytest.Pytester) -> N
         "import pytest, sqlite3\n@pytest.fixture\ndef rows():\n"
         f"{_N1_BODY}\ndef test_n1(rows): pass\ndef test_other(): pass\n"
     )
-    _only_reason(_changed_run(pytester, moved, own_process=True), fingerprint, STILL_SHOWN)
+    _only_reason(_changed_run(pytester, moved), fingerprint, STILL_SHOWN)
 
 
 def test_write_keeps_an_inconclusive_entry(pytester: pytest.Pytester) -> None:
@@ -323,7 +333,7 @@ def test_write_keeps_an_inconclusive_entry(pytester: pytest.Pytester) -> None:
 
 def test_report_lists_inconclusive_with_reason(pytester: pytest.Pytester) -> None:
     fingerprint = _write_first_baseline(pytester)
-    result = _changed_run(pytester, "def test_other(): pass\n", own_process=True)
+    result = _changed_run(pytester, "def test_other(): pass\n")
     assert result.get("inconclusive") == 1
     assert result.get("inconclusiveFindings") == [{"fingerprint": fingerprint, "reason": DID_NOT_RUN}]
 
@@ -333,7 +343,7 @@ def test_fixed_for_a_real_fix_serial_and_xdist(pytester: pytest.Pytester, worker
     _write_first_baseline(pytester)
     fixed = "import sqlite3\ndef test_n1():\n c=sqlite3.connect(':memory:')\n c.execute('SELECT 1').fetchone()\n"
     fixed += "def test_other(): pass\n"
-    result = _changed_run(pytester, fixed, workers=workers, own_process=not workers)
+    result = _changed_run(pytester, fixed, workers=workers)
     assert result["fixed"] == 1
     assert result["inconclusive"] == 0
 
@@ -355,7 +365,7 @@ _UNTRACED_FACTORY = {
 @pytest.mark.parametrize("moved", list(_UNTRACED_FACTORY))
 def test_n_plus_one_moved_to_an_untraced_sqlite3_factory_is_not_fixed(pytester: pytest.Pytester, moved: str) -> None:
     fingerprint = _write_first_baseline(pytester)
-    _only_reason(_changed_run(pytester, _UNTRACED_FACTORY[moved], own_process=True), fingerprint, INCOMPLETE)
+    _only_reason(_changed_run(pytester, _UNTRACED_FACTORY[moved]), fingerprint, INCOMPLETE)
 
 
 _EARLY_PLUGIN = "import sqlite3\nCONN = sqlite3.connect(':memory:', check_same_thread=False)\n"
@@ -400,3 +410,78 @@ def test_real_fix_beside_a_loaded_driver_module_reads_fixed(pytester: pytest.Pyt
     assert [row["ruleId"] for row in rows] == ["sharpit.n-plus-one"]
     result = _changed_run(pytester, _async_test(1), own_process=True)
     assert result["fixed"] == 1
+
+
+# --- a run that did not end never replaces a baseline ---------------------------------------------------------------
+
+_ENDS_EARLY = {
+    "keyboard-interrupt": "raise KeyboardInterrupt",
+    "exit": "pytest.exit('stop')",
+    "exit-with-code-0": "pytest.exit('stop', returncode=0)",
+    "exit-with-code-1": "pytest.exit('stop', returncode=1)",
+}
+
+
+@pytest.mark.parametrize("ending", _ENDS_EARLY.values(), ids=_ENDS_EARLY.keys())
+def test_a_run_that_ends_inside_its_last_test_keeps_the_baseline(pytester: pytest.Pytester, ending: str) -> None:
+    (pytester.path / "b.json").write_text("previous", encoding="utf-8")
+    pytester.makepyfile(f"import pytest\ndef test_a(): pass\ndef test_last(): {ending}")
+
+    result = pytester.runpytest_inprocess(*_SINGLE, "--sharpit-write-baseline=b.json", no_reraise_ctrlc=True)
+
+    assert (pytester.path / "b.json").read_text(encoding="utf-8") == "previous", result.stdout.str()
+
+
+@pytest.mark.parametrize("workers", [[], ["-n", "2"]], ids=["one-process", "xdist"])
+def test_a_run_stopped_by_its_first_failure_keeps_the_baseline(pytester: pytest.Pytester, workers: list[str]) -> None:
+    # characterisation: an early stop was already a partial run
+    (pytester.path / "b.json").write_text("previous", encoding="utf-8")
+    pytester.makepyfile("def test_a(): assert False\n" + "".join(f"def test_{n}(): pass\n" for n in range(20)))
+
+    result = pytester.runpytest_inprocess(*workers, "-x", *_SINGLE, "--sharpit-write-baseline=b.json")
+
+    assert (pytester.path / "b.json").read_text(encoding="utf-8") == "previous", result.stdout.str()
+
+
+def test_a_run_that_ends_with_an_internal_error_keeps_the_baseline(pytester: pytest.Pytester) -> None:
+    (pytester.path / "b.json").write_text("previous", encoding="utf-8")
+    pytester.makeconftest(
+        "def pytest_runtest_logfinish(nodeid):\n    if nodeid.endswith('test_last'): raise RuntimeError('broken hook')"
+    )
+    pytester.makepyfile("def test_a(): pass\ndef test_last(): pass")
+
+    result = pytester.runpytest_inprocess(*_SINGLE, "--sharpit-write-baseline=b.json")
+
+    assert (pytester.path / "b.json").read_text(encoding="utf-8") == "previous", result.stdout.str()
+
+
+def test_only_the_xdist_controller_writes_the_baseline(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(baseline, "write", baseline.write)  # restores it: the controller is this process
+    pytester.makeconftest(
+        "from sharpit.engine.testsession import baseline\n"
+        "roles = []\n"
+        "def pytest_configure(config):\n"
+        "    roles.append('worker' if hasattr(config, 'workerinput') else 'controller')\n"
+        "_write = baseline.write\n"
+        "def _recording(*args, **kwargs):\n"
+        "    with open('baseline-writes.txt', 'a') as log:\n"
+        "        log.write(roles[-1] + '\\n')\n"
+        "    return _write(*args, **kwargs)\n"
+        "baseline.write = _recording\n"
+    )
+    pytester.makepyfile(test_one="def test_a(): pass", test_two="def test_b(): pass")
+    pytester.runpytest_inprocess("-n", "2", *_SINGLE, "--sharpit-write-baseline=b.json")
+
+    assert (pytester.path / "baseline-writes.txt").read_text().splitlines() == ["controller"]
+    assert (pytester.path / "b.json").is_file()
+
+
+def test_a_run_with_a_crashed_worker_keeps_the_baseline(pytester: pytest.Pytester) -> None:
+    (pytester.path / "b.json").write_text("previous", encoding="utf-8")
+    pytester.makepyfile(test_one="def test_a(): pass", test_two="import os\ndef test_b(): os._exit(3)")
+
+    result = pytester.runpytest_inprocess("-n", "2", *_SINGLE, "--sharpit-write-baseline=b.json")
+
+    assert (pytester.path / "b.json").read_text(encoding="utf-8") == "previous", result.stdout.str()

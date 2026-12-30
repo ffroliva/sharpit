@@ -564,7 +564,7 @@ This document records the exact contract drift for the 20 panels sharpit already
   `"Live Activity reads the runtime journal, which is disabled (bootui.runtime-journal.enabled=false)."`
 
 ### 4. Panel flags & settings
-- `actionCapable: true` (in sharpit: `false`).
+- `actionCapable: true` (in sharpit: `false` until 0.12.0, `true` since 0.13.0).
 - Setting `bootui.activity.feed-source`: default `"journal"`. Value `"buffers"` was removed in 2.0.0 and fails startup.
 - Setting `bootui.activity.persistence.capture-interval` was removed in 2.0.0.
 

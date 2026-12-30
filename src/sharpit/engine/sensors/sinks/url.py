@@ -24,6 +24,7 @@ MAX_FIRST_LINE = 8192
 
 _UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _METHOD_RE = re.compile(rb"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
+_LONG_LINE = re.compile(rb"[A-Z]{3,20} (?:/|https?://)")
 _COMMON_METHODS = frozenset((b"GET", b"POST", b"PUT", b"DELETE", b"PATCH", b"HEAD", b"OPTIONS"))
 _MATRIX_SEP = re.compile(r"([&;])")
 _BAD_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
@@ -172,6 +173,23 @@ def mask_url_target(target: str, masker: Masker | None = None) -> str:
     return origin + "/".join(segments)
 
 
+def _shown_origin(origin: str, intake: Masker) -> str:
+    """``origin``, its host hidden when it holds a secret, at every exposure.
+
+    httpx and yarl store a host in lower case, so it is read in capitals too. What only a mix of both tells apart (a
+    JWT, a Google API key) is not recognized in lower case.
+    """
+    scheme, _, host = origin.partition("://")  # with its port, which changes no answer
+    capitals = host.upper()
+    if (
+        is_secret_value(f"{host} {capitals}")  # two words, one scan
+        or intake.holds_never_shown(capitals)
+        or ("eyJ" in host and intake.mask_text(host) != host)  # a JWT between other labels
+    ):
+        return f"{scheme}://{MASK}"
+    return origin
+
+
 def _build_origin(scheme: str, host: str, port: int | None, *, drop_default_port: bool = False) -> str:
     clean_host = host.rpartition("@")[2] if "@" in host else host
     if ":" in clean_host and not clean_host.startswith("["):
@@ -301,7 +319,16 @@ def _iter_query_pairs(  # NOSONAR - per-event path under the URL sink budgets; a
     return pairs
 
 
-def _match_text_from_parts(origin: str, raw_path: str, raw_query: str) -> str:
+def bounded_parts(origin: str, raw_path: str, raw_query: str) -> tuple[str, str, str, bool]:
+    """A URL a client already split, cut where the whole text would be, and whether it was."""
+    room = max(MAX_FIRST_LINE - len(origin), 0)
+    if len(raw_path) + len(raw_query) < room:
+        return origin, raw_path, raw_query, False
+    path = raw_path[:room]
+    return origin, path, raw_query[: max(room - len(path) - 1, 0)], True
+
+
+def match_text_from_parts(origin: str, raw_path: str, raw_query: str) -> str:
     decoded_path = raw_path if ("%" not in raw_path and SEPARATOR not in raw_path) else _decode_component(raw_path)
     trimmed_query = raw_query.rstrip("&") if raw_query.endswith("&") else raw_query
     if not trimmed_query:
@@ -418,12 +445,12 @@ def url_match_text(raw_url: str) -> str | None:
         scheme_len = 7
     else:
         parts = _split_url_slow(bounded)
-        return None if parts is None else _match_text_from_parts(parts[0], parts[1], parts[2])
+        return None if parts is None else match_text_from_parts(parts[0], parts[1], parts[2])
     slash = bounded.find("/", scheme_len)
     q = bounded.find("?", scheme_len)
     if (
         slash > scheme_len
-        and q > slash
+        and slash < q < len(bounded) - 1  # an empty query adds no part, so it is split below
         and "\t" not in bounded
         and "\r" not in bounded
         and "\n" not in bounded
@@ -440,21 +467,19 @@ def url_match_text(raw_url: str) -> str | None:
                 return f"{bounded[:slash]}{SEPARATOR}{bounded[slash:q]}{SEPARATOR}{bounded[q + 1 :]}"
             return f"{bounded[:slash]}{SEPARATOR}{bounded[slash:q]}{SEPARATOR}{bounded[q + 1 :]}="
     parts = _split_url(raw_url)
-    return None if parts is None else _match_text_from_parts(parts[0], parts[1], parts[2])
+    return None if parts is None else match_text_from_parts(parts[0], parts[1], parts[2])
 
 
 def _parse_send_line(  # NOSONAR - per-event path under the URL sink budgets; a split adds a call per event, unmeasured
-    data: object,
+    data: Any,  # what the event carries, told apart by its type below
 ) -> str | None:
     """Validate and decode the request target from ``http.client.send`` within 8 KiB, never touching bodies."""
     if type(data) is not bytes and type(data) is not bytearray:
         return None
-    crlf = data.find(b"\r\n", 0, MAX_FIRST_LINE)
-    if (
-        crlf < 12
-        or not (48 <= data[crlf - 1] <= 57)  # NOSONAR - type() checked; isinstance takes subclasses, cast() is a call
-        or not data.endswith(b" HTTP/1.", 0, crlf - 1)
-    ):
+    crlf = data.find(b"\n", 0, MAX_FIRST_LINE) - 1  # one byte is found many times faster than two in a body
+    if crlf > 0 and data[crlf] != 13:
+        crlf = data.find(b"\r\n", 0, MAX_FIRST_LINE) if _LONG_LINE.match(data) else -1
+    if crlf < 12 or not (48 <= data[crlf - 1] <= 57) or not data.endswith(b" HTTP/1.", 0, crlf - 1):
         return None
     sp2 = crlf - 9
     if data.startswith(b"GET "):
@@ -526,8 +551,17 @@ def send_match_text(conn: object, data: object) -> str | None:
         target_str = target_str.partition("#")[0]
     if "?" in target_str:
         raw_path, _, raw_query = target_str.partition("?")
-        return _match_text_from_parts(origin, raw_path, raw_query)
-    return _match_text_from_parts(origin, target_str, "")
+        return match_text_from_parts(origin, raw_path, raw_query)
+    return match_text_from_parts(origin, target_str, "")
+
+
+def unmatched_send(data: object) -> str | None:
+    """Why a request line that ``send_match_text`` gave no text for was not compared; None for data that is none."""
+    if _parse_send_line(data) is not None:
+        return "unread"
+    if not isinstance(data, (bytes, bytearray)) or len(data) < MAX_FIRST_LINE or not _LONG_LINE.match(data):
+        return None
+    return "urlsCut" if data.find(b"\r\n", 0, MAX_FIRST_LINE) < 0 else None
 
 
 def _render_matrix_part_raw(
@@ -636,7 +670,7 @@ class Url:
     bad_escape: bool = False
 
     @classmethod
-    def _from_parts(cls, origin: str, raw_path: str, raw_query: str, *, truncated: bool = False) -> Url:
+    def from_parts(cls, origin: str, raw_path: str, raw_query: str, *, truncated: bool = False) -> Url:
         decoded_path = _decode_component(raw_path)
         path_start = len(origin) + 1
         path_end = path_start + len(decoded_path)
@@ -679,13 +713,13 @@ class Url:
     def of(cls, raw_url: str) -> Url | None:
         """Parse a non-opaque URL string into a ``Url``, stripping userinfo and fragment."""
         parts = _split_url(raw_url)
-        return None if parts is None else cls._from_parts(parts[0], parts[1], parts[2], truncated=parts[3])
+        return None if parts is None else cls.from_parts(parts[0], parts[1], parts[2], truncated=parts[3])
 
     @classmethod
     def from_request_line(cls, conn: object, data: object) -> Url | None:
         """Parse an ``http.client.send`` connection and buffer without consuming bodies or calling properties."""
         parts = _split_send(conn, data)
-        return None if parts is None else cls._from_parts(*parts)
+        return None if parts is None else cls.from_parts(*parts)
 
     def _render_path(self, spans: Sequence[Span], formatted: Sequence[str | None], intake: Masker) -> str | None:
         if ";" not in self.raw_path and "%" not in self.raw_path:
@@ -742,7 +776,7 @@ class Url:
         masked_path = self._render_path(spans, formatted, intake)
         if masked_path is None:
             return None
-        out: list[str] = [self.origin, masked_path]
+        out: list[str] = [_shown_origin(self.origin, intake), masked_path]
         for idx, (key_start, key_end) in enumerate(self.key_spans):
             key = redact_span(self.text, key_start, key_end, spans, formatted)
             if key is None:

@@ -12,8 +12,10 @@ try:
 except ImportError:  # pluggy before the public re-export
     from pluggy._result import Result
 
+from sharpit.engine.masking import more
+from sharpit.engine.testsession.facts import PhaseFacts
 from sharpit.engine.testsession.partial import partial_run
-from sharpit.pytest_plugin import swallowed
+from sharpit.pytest_plugin import secret_output, swallowed
 from sharpit.pytest_plugin.apps import TEST_FILES, reconcile_workers
 from sharpit.pytest_plugin.paths import relativize_sql_locations
 
@@ -55,6 +57,9 @@ def register_worker_apps(config: Any) -> None:
         manager.register(WorkerApps(), WORKER_APPS)
 
 
+_SECTIONS_BEFORE = pytest.StashKey[int]()  # output sections of the item's earlier attempts
+
+
 def record_other_phase(test: Any, report: Any) -> None:
     if report.when == "setup":
         test.completed = None  # a rerun reuses the same facts
@@ -67,6 +72,34 @@ def record_other_phase(test: Any, report: Any) -> None:
 def record_call_completion(test: Any, report: Any) -> None:
     """Sticky across a test's call reports (one per subtest); read before a sharpit gate rewrites the outcome."""
     test.completed = report.passed and test.completed is not False
+
+
+def _phase_leaks(item: Any, test: Any, report: Any, canaries: Any) -> list[tuple[str, str]] | None:
+    """Record the phase; its declared-secret leaks, or None when the gates do not run for this report."""
+    call = report.when == "call"
+    if call:
+        record_call_completion(test, report)
+        test.outcome = report.outcome
+    else:
+        record_other_phase(test, report)
+    if not canaries:
+        return [] if call else None
+    start = item.stash.get(_SECTIONS_BEFORE, 0)
+    if report.when == "teardown":  # the item's sections are what pytest repeats, not what a plugin adds to a report
+        item.stash[_SECTIONS_BEFORE] = len(item._report_sections)
+    if report.when == "setup" and report.passed:  # the call's report repeats its output
+        return None
+    found = secret_output.leaks(report, canaries, start)
+    return found if call else found or None
+
+
+def _apply_gate_failures(state: Any, test: Any, report_obj: Any, messages: list[str]) -> None:
+    if not messages:
+        return
+    report_obj.longrepr = f"{report_obj.longrepr}\n" if report_obj.failed else ""
+    report_obj.longrepr = f"{report_obj.longrepr}{more(secret_output.shown(state, '\n'.join(messages)))}"
+    report_obj.outcome = "failed"
+    test.outcome = "failed" if report_obj.when == "call" else "error"
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -83,11 +116,9 @@ def pytest_runtest_makereport(item: Any, call: Any) -> Any:
         test = state.sink.current_test
         if test is None:
             return
-        if report_obj.when != "call":
-            record_other_phase(test, report_obj)
+        found = _phase_leaks(item, test, report_obj, state.options.canaries)
+        if found is None:
             return
-        record_call_completion(test, report_obj)
-        test.outcome = report_obj.outcome
         budget = plugin.budget_for(
             item,
             state.options.max_queries,
@@ -97,9 +128,16 @@ def pytest_runtest_makereport(item: Any, call: Any) -> Any:
         test.budget = budget
         from sharpit.engine import sqla
 
-        sqla.apply_relationship_facts(test)
-        sqla.apply_unbounded_read_facts(test)
-        relativize_sql_locations(test, item.config.rootpath)
+        if report_obj.when == "call":
+            sqla.apply_relationship_facts(test)
+            sqla.apply_unbounded_read_facts(test)
+            relativize_sql_locations(test, item.config.rootpath)
+        teardown = report_obj.when == "teardown"
+        # the call's findings are in its own report already
+        reported = {finding["fingerprint"] for finding in test.findings} if teardown else set[str]()
+        if found:
+            test.phases.setdefault("call", PhaseFacts())  # also when no call ran: a rerun is then a new attempt
+            test.phases.setdefault("teardown" if teardown else "call", PhaseFacts()).secret_outputs = found
         findings = plugin.gates.evaluate_test(
             test,
             budget,
@@ -115,13 +153,11 @@ def pytest_runtest_makereport(item: Any, call: Any) -> Any:
         messages = [
             f"sharpit: {finding.rule_id}: {finding.message}"
             for finding in findings
-            if plugin.gates.fails(finding.to_dto()) and not state.options.report_only
+            if finding.fingerprint not in reported
+            and plugin.gates.fails(finding.to_dto())
+            and not state.options.report_only
         ]
-        if messages:
-            report_obj.longrepr = f"{report_obj.longrepr}\n" if report_obj.failed else ""
-            report_obj.longrepr = f"{report_obj.longrepr}{'\n'.join(messages)}"
-            report_obj.outcome = "failed"
-            test.outcome = "failed"
+        _apply_gate_failures(state, test, report_obj, messages)
     except Exception as exc:  # noqa: BLE001
         plugin._record_hook_failure(state.sink, exc)
 
@@ -134,6 +170,7 @@ def pytest_collection_finish(session: Any) -> None:
         return
     state.partial_selection = _selected(session.config)
     state.partial_collected = len(getattr(session, "items", ()))
+    state.partial_uncollected = bool(getattr(session, "testsfailed", 0))  # so far only collection can have failed
     swallowed.attach_session(session.config, state)
 
 
@@ -164,6 +201,7 @@ def _partial_facts(state: Any, session: Any) -> dict[str, Any]:
     return {
         "deselected": state.partial_deselected,
         "selection": state.partial_selection or _selected(session.config),
+        "uncollected": state.partial_uncollected,
         "collected": state.partial_collected,
         "run": state.partial_run_count,
         "interrupted": getattr(session, "exitstatus", 0) == int(pytest.ExitCode.INTERRUPTED),
@@ -172,20 +210,26 @@ def _partial_facts(state: Any, session: Any) -> dict[str, Any]:
     }
 
 
+def record_runtime_gate(facts: Any, sink: Any) -> None:
+    """What the runtime gate read in this process, for a session that asked for it."""
+    if sink.runtime_gate is not None:
+        facts.runtime_gate = sink.runtime_gate.facts()
+
+
 def _finish_worker(plugin: Any, state: Any, session: Any, local_partial: dict[str, Any]) -> None:
     try:
-        plugin._final_facts(state)
+        record_runtime_gate(plugin._final_facts(state), state.sink)
     except Exception as exc:  # noqa: BLE001
         plugin._record_hook_failure(state.sink, exc)
     plugin._advisors(state)
     try:
-        session.config.workeroutput["sharpit"] = state.sink.facts.to_json()
-        session.config.workeroutput["sharpit_partial"] = {
-            key: value for key, value in local_partial.items() if key not in {"collected", "run"}
-        }
+        secret_output.keep_identities(state, state.sink.facts)
+        sent: dict[str, Any] = {"sharpit": state.sink.facts.to_json()}
+        sent["sharpit_partial"] = {k: v for k, v in local_partial.items() if k not in {"collected", "run"}}
         names = getattr(state, "autodetected", None)
         snapshot = names is None and state.options.advisors and not state.options.app
-        session.config.workeroutput[APPS_KEY] = {"names": names, "snapshot": snapshot}
+        sent[APPS_KEY] = {"names": names, "snapshot": snapshot}
+        session.config.workeroutput.update(secret_output.shown(state, sent))
     except Exception as exc:  # noqa: BLE001
         plugin._record_hook_failure(state.sink, exc)
 
@@ -227,7 +271,7 @@ def pytest_sessionfinish(session: Any, exitstatus: int) -> None:
         elif exitstatus != pytest.ExitCode.USAGE_ERROR:
             # xdist does not forward the worker's UsageError or its exit status.
             session.exitstatus = pytest.ExitCode.USAGE_ERROR
-            sys.stderr.write(f"ERROR: {marker_error}\n")
+            sys.stderr.write(f"ERROR: {more(marker_error)}\n")
         return
     if exitstatus == pytest.ExitCode.USAGE_ERROR:  # pytest's own usage errors (-m, -k, paths): no run, no report
         return

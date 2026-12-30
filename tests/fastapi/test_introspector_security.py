@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import threading
 import uuid
-from typing import Any
+from typing import Annotated, Any, cast
 
+import fastapi.params
 import fastapi.routing
 import pytest
 from fastapi.routing import APIRoute
@@ -19,6 +21,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.routing import BaseRoute, Match, Mount
+from starlette.testclient import TestClient
 
 from fastapi import APIRouter, Depends, FastAPI, Security
 from sharpit import install
@@ -130,6 +133,112 @@ def test_route_level_dependency_without_scheme_is_unknown():
 
     model = FastApiIntrospector(app).security_model()
     assert [(r.path, r.unknown_dependency) for r in model.routes] == [("/guarded", True), ("/plain", False)]
+
+
+@pytest.mark.skipif(not hasattr(fastapi.params, "Dependency"), reason="FastAPI < 0.167 takes Depends() items only")
+def test_annotated_dependency_of_an_included_router_guards_its_routes():
+    oauth2 = OAuth2PasswordBearer(tokenUrl="token")
+    router = APIRouter()
+
+    @router.get("/items")
+    def items() -> str:  # pyright: ignore[reportUnusedFunction]
+        return "items"
+
+    def app_with(dependency: Any) -> FastAPI:
+        app = FastAPI()
+        app.include_router(router, dependencies=[dependency])
+        return app
+
+    annotated = app_with(Annotated[str, Depends(oauth2)])
+    assert TestClient(annotated).get("/items").status_code == 401  # FastAPI enforces it
+    assert _rows(annotated) == [("/items", ("GET",), ((BEARER, True, ()),))]
+    assert _rows(annotated) == _rows(app_with(Depends(oauth2)))
+    beans = {p.name for p in FastApiIntrospector(annotated).providers()}
+    assert "fastapi.security.oauth2:OAuth2PasswordBearer" in beans
+
+
+def _verdict(app: FastAPI, path: str) -> tuple[str, list[str], bool]:
+    result = explain(FastApiIntrospector(app, "/sharpit").security_model(), "GET", path, "/sharpit")
+    return result["rule"], result["roles"], result["bestEffort"]
+
+
+def test_scopes_of_an_included_router_dependency_are_required_roles():
+    router = APIRouter()
+    router.get("/items")(lambda: "items")
+    app = FastAPI()
+    app.include_router(router, dependencies=[Security(OAuth2PasswordBearer(tokenUrl="token"), scopes=["admin"])])
+    assert _verdict(app, "/items") == ("hasAuthority", ["admin"], False)
+
+
+@pytest.mark.skipif(not hasattr(fastapi.params, "Dependency"), reason="FastAPI < 0.167 takes Depends() items only")
+def test_scopes_of_an_annotated_router_dependency_are_required_roles():
+    router = APIRouter()
+    router.get("/items")(lambda: "items")
+    guard = Annotated[str, Security(OAuth2PasswordBearer(tokenUrl="token"), scopes=["admin"])]
+    app = FastAPI()
+    app.include_router(router, dependencies=[cast(Any, guard)])
+    assert _verdict(app, "/items") == ("hasAuthority", ["admin"], False)
+
+
+OVERRIDE_SCHEME = OAuth2PasswordBearer(tokenUrl="token")
+
+
+def _current_user(token: str = Depends(OVERRIDE_SCHEME)) -> str:
+    return token
+
+
+def _unrelated() -> str:
+    return "db"
+
+
+def _guarded_app() -> FastAPI:
+    """One scheme on a route, behind a user dependency, and on an included router."""
+    app = FastAPI()
+    app.get("/scheme", dependencies=[Depends(OVERRIDE_SCHEME)])(lambda: "s")
+    app.get("/nested", dependencies=[Depends(_current_user)])(lambda: "n")
+    app.get("/other", dependencies=[Depends(APIKeyHeader(name="x-key"))])(lambda: "o")
+    router = APIRouter()
+    router.get("/included")(lambda: "i")
+    app.include_router(router, dependencies=[Depends(_current_user)])
+    return app
+
+
+CERTAIN = ("authenticated", [], False)
+UNKNOWN = ("unknown", [], True)
+
+
+@pytest.mark.parametrize(
+    ("overridden", "open_paths"),
+    [
+        (OVERRIDE_SCHEME, {"/scheme", "/nested", "/included"}),
+        (_current_user, {"/nested", "/included"}),
+        (_unrelated, set[str]()),
+    ],
+    ids=["scheme", "dependency-with-the-scheme", "unrelated"],
+)
+def test_overridden_guard_is_never_certain(overridden: Any, open_paths: set[str]):
+    app = _guarded_app()
+    app.dependency_overrides[overridden] = lambda: "test-user"
+    client = TestClient(app)
+    for path in ("/scheme", "/nested", "/included", "/other"):
+        is_open = client.get(path).status_code == 200  # what the application really answers
+        assert is_open == (path in open_paths)
+        assert _verdict(app, path) == (UNKNOWN if is_open else CERTAIN)
+
+
+def test_override_is_never_called_by_the_report():
+    app = _guarded_app()
+    app.dependency_overrides[OVERRIDE_SCHEME] = lambda: pytest.fail("an override was called")
+    assert _verdict(app, "/scheme") == UNKNOWN
+
+
+def test_guard_beside_an_overridden_one_still_requires_authentication():
+    app = FastAPI()
+    guards = [Depends(OVERRIDE_SCHEME), Depends(APIKeyHeader(name="x-key"))]
+    app.get("/both", dependencies=guards)(lambda: "b")
+    app.dependency_overrides[OVERRIDE_SCHEME] = lambda: "test-user"
+    assert TestClient(app).get("/both").status_code in (401, 403)
+    assert _verdict(app, "/both") == ("authenticated", [], True)
 
 
 def test_middleware_and_backend_types_read():
@@ -448,3 +557,159 @@ def test_https_only_false_flag_is_read_from_keyword_only():
     assert "https_only_false" in lax
     assert "same_site_none" not in lax
     assert secret not in shown  # no option value, secret_key included, appears in the facts
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["include_router", "router_nested", "app_with_router", "mounted_app_with_router", "mounted_include_router"],
+)
+def test_inherited_security_dependency_reports_scheme_urls_and_auth(kind: str):
+    oauth2 = OAuth2PasswordBearer(tokenUrl="http://auth.example.com/token")
+    router = APIRouter()
+    router.get("/items")(lambda: "items")
+    if kind == "include_router":
+        app = FastAPI()
+        app.include_router(router, dependencies=[Depends(oauth2)])
+    elif kind == "router_nested":
+        parent = APIRouter(dependencies=[Depends(oauth2)])
+        parent.include_router(router)
+        app = FastAPI()
+        app.include_router(parent)
+    elif kind == "app_with_router":
+        app = FastAPI(dependencies=[Depends(oauth2)])
+        app.include_router(router)
+    elif kind == "mounted_app_with_router":
+        sub = FastAPI(dependencies=[Depends(oauth2)])
+        sub.include_router(router)
+        app = FastAPI()
+        app.mount("/sub", sub)
+    else:
+        sub = FastAPI()
+        sub.include_router(router, dependencies=[Depends(oauth2)])
+        app = FastAPI()
+        app.mount("/sub", sub)
+
+    intro = FastApiIntrospector(app, "/sharpit")
+    facts = intro.security_facts()
+    api_routes = [route for route in intro.api_model().routes if route.path.endswith("/items")]
+
+    assert any(url.field == "tokenUrl" and url.insecure for url in facts.scheme_urls)
+    assert [route.authentication_auto_error for route in api_routes] == [True]
+
+
+def test_overridden_and_optional_inherited_guards_stay_unknown_for_rest_api():
+    required = OAuth2PasswordBearer(tokenUrl="https://auth.example.com/token")
+    optional = OAuth2PasswordBearer(tokenUrl="https://auth.example.com/token", auto_error=False)
+
+    def wrapped(token: str = Depends(required)) -> str:
+        return token
+
+    r_overridden = APIRouter()
+    r_overridden.get("/overridden")(lambda: "o")
+    r_wrapped = APIRouter()
+    r_wrapped.get("/wrapped")(lambda: "w")
+    r_optional = APIRouter()
+    r_optional.get("/optional")(lambda: "opt")
+
+    app = FastAPI()
+    app.include_router(r_overridden, dependencies=[Depends(required)])
+    app.include_router(r_wrapped, dependencies=[Depends(wrapped)])
+    app.include_router(r_optional, dependencies=[Depends(optional)])
+    app.dependency_overrides[required] = lambda: "test-token"
+
+    auth = {route.path: route.authentication_auto_error for route in FastApiIntrospector(app).api_model().routes}
+    assert auth["/overridden"] is None
+    assert auth["/wrapped"] is None
+    assert auth["/optional"] is None
+
+
+def test_router_included_twice_keeps_public_and_guarded_routes_apart():
+    oauth2 = OAuth2PasswordBearer(tokenUrl="https://auth.example.com/token")
+    shared = APIRouter()
+    shared.get("/items")(lambda: "items")
+    app = FastAPI()
+    app.include_router(shared, prefix="/public")
+    app.include_router(shared, prefix="/private", dependencies=[Depends(oauth2)])
+
+    intro = FastApiIntrospector(app, "/sharpit")
+    sec_rows = {route.path: route.schemes for route in intro.security_model().routes}
+    api_rows = {route.path: route.authentication_auto_error for route in intro.api_model().routes}
+
+    assert sec_rows["/public/items"] == ()
+    assert len(sec_rows["/private/items"]) == 1
+    assert api_rows["/public/items"] is None
+    assert api_rows["/private/items"] is True
+
+
+@pytest.mark.skipif(not hasattr(FastAPI, "frontend"), reason="older FastAPI has no app.frontend()")
+def test_frontend_route_security_priority_and_inherited_guard(tmp_path: Any):
+    (tmp_path / "index.html").write_text("<h1>ok</h1>", encoding="utf-8")
+    oauth2 = OAuth2PasswordBearer(tokenUrl="http://auth.example.com/token")
+
+    router = APIRouter()
+    router.frontend("/", directory=tmp_path)
+    app = FastAPI()
+    app.include_router(router)
+    app.get("/after", dependencies=[Depends(oauth2)])(lambda: "ok")
+
+    model = FastApiIntrospector(app, "/sharpit").security_model()
+    assert explain(model, "GET", "/after", "/sharpit")["pattern"] == "/after"
+    assert explain(model, "GET", "/after", "/sharpit")["rule"] == "authenticated"
+    assert explain(model, "GET", "/index.html", "/sharpit")["pattern"] == "/{path}"
+    assert explain(model, "GET", "/index.html", "/sharpit")["rule"] == "unsecured"
+    assert explain(model, "POST", "/index.html", "/sharpit")["matched"] is False
+
+    guarded_router = APIRouter()
+    guarded_router.frontend("/admin", directory=tmp_path)
+    guarded = FastAPI()
+    guarded.include_router(guarded_router, dependencies=[Depends(oauth2)])
+    guarded_intro = FastApiIntrospector(guarded, "/sharpit")
+
+    assert _verdict(guarded, "/admin/index.html") == ("authenticated", [], False)
+    assert any(url.field == "tokenUrl" and url.insecure for url in guarded_intro.security_facts().scheme_urls)
+    assert "fastapi.security.oauth2:OAuth2PasswordBearer" in {p.name for p in guarded_intro.providers()}
+
+
+def test_facts_of_a_dropped_row_do_not_pass_to_a_later_route():
+    """The facts of a row are kept under its ``id``, so every row has to live as long as they do."""
+    app = FastAPI()
+    for n in range(50):
+        app.add_api_route(f"/plain{n}", lambda: None)
+    inner = FastAPI()  # below a plain Starlette application: its dependencies do not count for this console
+    for n in range(50):
+        inner.add_api_route(f"/inner{n}", lambda: None, dependencies=[Depends(OAuth2PasswordBearer(f"token{n}"))])
+    app.mount("/outer", Starlette(routes=[Mount("/fast", inner)]))
+    introspector = FastApiIntrospector(app)
+    assert not any(route.schemes for route in introspector.security_model().routes)
+    assert introspector.security_facts().scheme_urls == ()
+
+
+@pytest.mark.parametrize("read", ["security_model", "api_model", "security_facts", "providers"])
+def test_a_second_read_during_the_first_changes_nothing(read: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Panels that load together share one introspector: each read keeps the facts of its own walk."""
+    router = APIRouter()
+
+    @router.get("/orders")
+    def orders() -> list[int]:
+        return []
+
+    app, shop = FastAPI(), FastAPI()
+    shop.include_router(router, dependencies=[Depends(OAuth2PasswordBearer("token"))])
+    app.mount("/shop", shop)
+    shared = FastApiIntrospector(app, "/sharpit")
+    undisturbed = getattr(FastApiIntrospector(app, "/sharpit"), read)()
+    walk, walks = FastApiIntrospector._entries, list[int]()
+
+    def walk_then_another_read(self: FastApiIntrospector) -> Any:
+        entries = walk(self)
+        walks.append(1)
+        if len(walks) == 1:  # the first read has its rows and not yet used them
+            other = threading.Thread(target=shared.routes)
+            other.start()
+            other.join()
+        return entries
+
+    monkeypatch.setattr(FastApiIntrospector, "_entries", walk_then_another_read)
+    disturbed = getattr(shared, read)()
+    assert len(walks) >= 2
+    assert disturbed == undisturbed

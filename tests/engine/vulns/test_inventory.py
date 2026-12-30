@@ -1,14 +1,18 @@
 """Installed-distribution inventory (spec 8 Vulnerabilities: dedupe/skip rules)."""
 
+import errno
+import os
+import sys
 import zipfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import FrozenInstanceError
 from importlib.metadata import distributions
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from sharpit.engine.collectors.vulns.inventory import Package, inventory
+from sharpit.engine.collectors.vulns.inventory import Package, read_inventory
 
 
 class FakeDist:
@@ -29,6 +33,10 @@ class FakeDist:
         if self._where == "boom":
             raise RuntimeError("third-party finder bug")
         return Path(self._where) / path
+
+
+def inventory(source: Callable[[], Iterable[Any]] = distributions) -> list[Package]:
+    return read_inventory(source).packages
 
 
 # new: spec 8 inventory rules (PEP 503 names, first-on-sys.path dedupe, skip versionless and sharpit)
@@ -52,6 +60,19 @@ def test_dedupes_skips_versionless_and_sharpit():
     ]
 
 
+# new: one unreadable distribution is counted and does not hide the packages after it
+@pytest.mark.parametrize("error", [FileNotFoundError("METADATA"), PermissionError("METADATA"), KeyError("Version")])
+def test_a_distribution_that_cannot_be_read_is_counted_and_the_others_are_listed(error: Exception):
+    class Unreadable:
+        @property
+        def metadata(self) -> dict[str, str]:
+            raise error
+
+    read = read_inventory(lambda: [Unreadable(), FakeDist("jinja2", "3.1.2", None)])  # type: ignore[list-item]
+    assert read.unreadable == 1
+    assert read.packages == [Package("jinja2", "3.1.2", None)]
+
+
 # adapted: OsvVulnerabilityScannerTests.deduplicatesIdenticalPackageVersionInputsBeforeQueryingOsv
 # (BootUI dedupes package:version before querying; sharpit does it once, in the inventory)
 def test_identical_name_version_queried_once():
@@ -60,9 +81,105 @@ def test_identical_name_version_queried_once():
     assert [p.name for p in inventory(lambda: dists)] == ["requests"]
 
 
+# new: metadata Name is carried in raw_name while name stays PEP 503 normalised and comparison ignores raw_name
+def test_inventory_carries_metadata_raw_name():
+    dists = [FakeDist("zope.interface", "7.2"), FakeDist("Typing_Extensions", "4.12.2")]
+
+    result = inventory(lambda: dists)
+
+    assert [(p.name, p.raw_name) for p in result] == [
+        ("zope-interface", "zope.interface"),
+        ("typing-extensions", "Typing_Extensions"),
+    ]
+    assert result[0] == Package("zope-interface", "7.2", str(Path("/site")))
+    assert hash(result[0]) == hash(Package("zope-interface", "7.2", str(Path("/site"))))
+
+
 # new: any locate_file failure leaves the location unknown instead of aborting the inventory
 def test_location_failure_of_any_kind_is_none():
     assert inventory(lambda: [FakeDist("rich", "13.7.1", "boom")]) == [Package("rich", "13.7.1", None)]
+
+
+def _site(root: Path, name: str) -> Path:
+    """A folder of the path with one installed distribution."""
+    info = root / name / f"{name}-1.0.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n", encoding="utf-8")
+    return root / name
+
+
+def _fail_to_list(monkeypatch: pytest.MonkeyPatch, folder: Path, error: OSError) -> None:
+    listdir = os.listdir
+
+    def fail(path: Any = ".") -> list[str]:
+        if Path(path) == folder:
+            raise error
+        return listdir(path)
+
+    monkeypatch.setattr(os, "listdir", fail)
+
+
+# new: importlib.metadata hides the error of a folder that it cannot list, and leaves out what is installed there
+@pytest.mark.parametrize("error", [PermissionError(errno.EACCES, "denied"), OSError(errno.EIO, "mount is gone")])
+def test_a_folder_of_the_path_that_cannot_be_listed_is_counted(
+    error: OSError, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    good, bad = _site(tmp_path, "good"), _site(tmp_path, "bad")
+    monkeypatch.setattr(sys, "path", [str(bad), str(good), str(bad)])
+    _fail_to_list(monkeypatch, bad, error)
+    read = read_inventory()
+    assert [package.name for package in read.packages] == ["good"]
+    assert read.unreadable == 1
+    assert read.folders == 1
+
+
+# new: importlib.metadata keeps the empty listing of a failed attempt until the folder changes
+@pytest.mark.parametrize("egg", [False, True])
+def test_a_folder_that_can_be_listed_again_is_counted_while_its_packages_are_missing(
+    egg: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    bad = tmp_path / "old-1.0-py3.egg" if egg else _site(tmp_path, "bad")
+    if egg:
+        (bad / "EGG-INFO").mkdir(parents=True)
+        (bad / "EGG-INFO" / "PKG-INFO").write_text("Name: old\nVersion: 1.0\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "path", [str(bad)])
+    with monkeypatch.context() as failing:
+        _fail_to_list(failing, bad, PermissionError(errno.EACCES, "denied"))
+        read_inventory()
+    read = read_inventory()
+    assert (len(read.packages), read.unreadable) in [(0, 1), (1, 0)]
+
+
+# the genuine cases: what a path normally holds beside folders with distributions
+def test_a_normal_path_has_nothing_unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    good = _site(tmp_path, "good")
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "unpacked" / "EGG-INFO").mkdir(parents=True)  # Python reads this name in a folder.egg only
+    (tmp_path / "file.txt").write_text("text", encoding="utf-8")
+    with zipfile.ZipFile(tmp_path / "library.zip", "w") as archive:
+        archive.writestr("module.py", "")
+    names = ("empty", "unpacked", "absent", "file.txt", "library.zip", "library.zip/inside", "a*b")
+    monkeypatch.setattr(sys, "path", ["", *(str(tmp_path / name) for name in names), str(good)])
+    monkeypatch.chdir(tmp_path / "empty")
+    read = read_inventory()
+    assert [package.name for package in read.packages] == ["good"]
+    assert read.unreadable == 0
+
+
+# new: a folder whose distributions were found was listed, so the large folders are listed once
+def test_a_folder_with_distributions_is_not_listed_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    good = _site(tmp_path, "good")
+    monkeypatch.setattr(sys, "path", [str(good)])
+    listed: list[str] = []
+    listdir = os.listdir
+
+    def record(path: Any = ".") -> list[str]:
+        listed.append(str(path))
+        return listdir(path)
+
+    monkeypatch.setattr(os, "listdir", record)
+    read_inventory()
+    assert listed.count(str(good)) == 1
 
 
 # new: Package is a dict key in QueryResult.ids

@@ -4,8 +4,7 @@ Runs only from the migrate action, never from a read. The caller builds a fixed 
 never request text); this module adds ``shell=False``, a closed stdin, one merged output pipe, a hard time cap and a
 tree kill on timeout. It returns raw output: masking and capping belong to the caller (``alembic.migrate``).
 
-Beyond the GitHub token module's job object (``github/token.py``, a different collector, so not importable here by
-rule 3): POSIX starts the child in its own process group and kills the group; Windows kills the tree with the system
+POSIX starts the child in its own process group and kills the group; Windows kills the tree with the system
 ``taskkill /T /F`` while the child is still alive, which is the timeout case. A grandchild orphaned earlier is not
 reached on Windows (shortcut: upgrade to a job object if Alembic's env.py is ever seen spawning detached workers).
 """
@@ -33,6 +32,7 @@ class RunResult:
     returncode: int | None
     output: str
     failure: str | None  # None, "timeout" or "error"
+    cut: bool = False  # the start of the output is missing: what is left may begin inside a secret
 
 
 class _Tail:
@@ -60,12 +60,16 @@ class _Tail:
     def alive(self) -> bool:
         return self._thread.is_alive()
 
+    @property
+    def cut(self) -> bool:
+        return self._total > MAX_OUTPUT_BYTES
+
     def text(self, wait: float) -> str:
         """The kept tail once the pipe closed (or after ``wait`` seconds: a grandchild may still hold it)."""
         self._thread.join(wait)
         with self._lock:
             data = b"".join(self._parts)
-            cut = self._total > MAX_OUTPUT_BYTES
+            cut = self.cut
         text = data[-MAX_OUTPUT_BYTES:].decode("utf-8", "replace")
         return text.partition("\n")[2] if cut else text  # drop the partial first line: a cut secret must not survive
 
@@ -137,4 +141,4 @@ def run_alembic(
     if not tail.alive:  # closing under a blocked reader (a grandchild holds the pipe) would wait on its lock
         with contextlib.suppress(OSError, ValueError):
             proc.stdout.close()
-    return RunResult(proc.returncode, output, None)
+    return RunResult(proc.returncode, output, None, tail.cut)

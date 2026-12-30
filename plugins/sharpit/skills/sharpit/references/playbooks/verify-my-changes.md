@@ -40,7 +40,7 @@ reloading. If the change already happened without a baseline, report that limita
    - When a side-effects sensor records, read `get_side_effects` for the affected routes and compare it with the rows
      read before the edit. sharpit compares no runs and a reload empties the recording, so a sensor that is disabled or
      unavailable, or a row that is merely absent, cannot establish that a file or process access disappeared.
-4. sharpit has no previous-run comparison. Re-read evidence after the change: request profile, SQL Trace, and runtime insights for the specific query; state when no comparable baseline exists.
+4. sharpit has no previous-run comparison beyond Profile resources. Re-read evidence after the change: request profile, SQL Trace, and runtime insights for the specific query; state when no comparable baseline exists.
 5. For advisor findings (such as Database advisor or FastAPI advisor), run an authorized re-scan (`sharpit db scan` (CLI only, after the user's approval),
    `sharpit fastapi scan` (CLI only, after the user's approval), or `sharpit architecture scan` (CLI only, after the user's approval)) and read the corresponding report (`get_database_advisor_report`,
    `get_fastapi_report`, `get_architecture_report`). Verify that the specific finding identities were resolved in

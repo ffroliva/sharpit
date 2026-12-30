@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import socket
 import sqlite3
+import threading
 import time
 
 import pytest
@@ -94,3 +96,27 @@ def test_a_connection_reusing_a_freed_earlier_connections_address_is_still_count
         assert _attached_count() == 1
     finally:
         early.close()
+
+
+def test_a_nested_run_does_not_import_hypothesis(pytester: pytest.Pytester) -> None:
+    """Its plugin imports all of it for the summary of a run that drew nothing, a quarter of the child's time."""
+    pytester.makeconftest(
+        "import sys\ndef pytest_unconfigure():\n    print('imported:', 'hypothesis.configuration' in sys.modules)"
+    )
+    pytester.makepyfile("def test_x(): pass")
+    result = pytester.runpytest_subprocess("-q")
+    result.assert_outcomes(passed=1)
+    result.stdout.fnmatch_lines(["imported: False"])
+
+
+def test_the_rerun_server_lets_go_of_a_worker_that_is_gone() -> None:
+    """A nested run with workers leaves its reader threads here: one that never ends slows every later test."""
+    reruns = pytest.importorskip("pytest_rerunfailures")
+    server = reruns.ServerStatusDB()
+    connection, worker = socket.socketpair()
+    reader = threading.Thread(target=server.run_connection, args=(connection,), daemon=True)
+    with server.sock, connection:
+        worker.close()
+        reader.start()
+        reader.join(10)
+        assert not reader.is_alive()

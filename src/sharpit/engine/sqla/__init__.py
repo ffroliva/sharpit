@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from sharpit.engine.context import SharpitContext
 
 logger = logging.getLogger("sharpit")
+SQLA_LISTENERS = "sqla-listeners"  # the capture hook of these listeners, as low-footprint mode lists it
 UNAVAILABLE = "SQLAlchemy is not imported by this application"
 TRACING_DISABLED = "SQL tracing is disabled via SHARPIT_SQL_TRACE_ENABLED=false"
 _lock = threading.Lock()  # one lock for the whole package (listeners, ORM facts, connection events)
@@ -52,7 +53,8 @@ def sqlite3_traced(ctx: SharpitContext) -> bool:
 
 
 SQLALCHEMY, SQLITE3 = "sqlalchemy", "sqlite3"  # the two SQL sources, as ``dispatch`` names them
-NOT_WRAPPED = "No DataSource has been wrapped for tracing yet."
+WATCHED = ("SQL through SQLAlchemy", "SQL through sqlite3.connect")  # as a pass of the runtime gate names the two
+NOT_WRAPPED = "No SQLAlchemy engine is traced yet."
 # SqlCapture.NOT_RECORDED with sharpit's recorders
 NOT_RECORDED = (
     "This application's database access is not recorded: sharpit records statements through SQLAlchemy (2.0+) and"
@@ -155,12 +157,14 @@ from sharpit.engine.sqla.listeners import (  # noqa: E402
     detach_session,
     engine_connect,
     following_connections,
+    following_sessions,
     following_statements,
     handle_error,
     listeners_were_attached,
     note_request_captured,
     remove,
     routed,
+    sessions_unavailable_reason,
 )
 from sharpit.engine.sqla.orm import (  # noqa: E402
     GENERIC_BATCH,
@@ -181,6 +185,7 @@ from sharpit.engine.sqla.readonly import (  # noqa: E402
     is_internal,
     run_db_read,
 )
+from sharpit.engine.sqla.session_events import publish_request  # noqa: E402
 
 __all__ = [
     "TEST",
@@ -201,6 +206,7 @@ __all__ = [
     "STATEMENT_EVENTS",
     "TRACING_DISABLED",
     "UNAVAILABLE",
+    "WATCHED",
     "add",
     "add_connection_listener",
     "after_cursor_execute",
@@ -215,6 +221,7 @@ __all__ = [
     "detach_session",
     "engine_connect",
     "following_connections",
+    "following_sessions",
     "following_statements",
     "handle_error",
     "is_internal",
@@ -224,8 +231,10 @@ __all__ = [
     "logger",
     "note_request_captured",
     "remove",
+    "publish_request",
     "routed",
     "run_db_read",
+    "sessions_unavailable_reason",
     "set_identity_key",
     "set_unbounded_read_factor",
     "SQLALCHEMY",

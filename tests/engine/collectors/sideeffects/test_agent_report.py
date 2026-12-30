@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections import Counter
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +12,7 @@ from sharpit.engine.collectors.sideeffects.agent_report import (
     LIMITATION_FILES,
     LIMITATION_NETWORK,
     LIMITATION_VALUES,
+    REQUEST_VALUE_KEYS,
     agent_limitations,
 )
 from sharpit.engine.collectors.sideeffects.service import SideEffectsService
@@ -30,7 +32,15 @@ def _service(exposure: Exposure = Exposure.MASKED) -> tuple[SideEffectsService, 
     _ROUTES.clear()
     rows = SensorRows()
     capture = SimpleNamespace(
-        sensors=SimpleNamespace(rows=rows, is_on=lambda _name: True, holder_status=lambda: None),
+        sensors=SimpleNamespace(
+            rows=rows,
+            is_on=lambda _name: True,
+            holder_status=lambda: None,
+            check_groups=dict,
+            text_sinks=tuple,
+            not_recorded=tuple,
+            gaps=Counter(),
+        ),
         journal=SimpleNamespace(request_routes=lambda ids: {key: _ROUTES[key] for key in ids if key in _ROUTES}),
     )
     return SideEffectsService(capture, Masker(exposure=exposure, mask_secrets=True), ready_at=lambda: None), rows
@@ -108,6 +118,7 @@ def test_the_report_keys_follow_the_dto_order_and_no_match_says_so() -> None:
         "rows",
         "omitted",
         "limitations",
+        *REQUEST_VALUE_KEYS,
     ]
     assert report["query"] == "nothing"
     assert 'No row matched "nothing": call get_side_effects without a query to list them.' in report["limitations"]
@@ -248,3 +259,176 @@ def test_without_the_lane_the_agent_report_is_unavailable_with_its_reason() -> N
     assert report["unavailableReason"].startswith("Requires the sharpit agent:")
     assert report["rows"] == []
     assert report["matched"] == 0
+
+
+_COUNTERS = ("valuesTooLong", "late", "errors", "sqlite3", "a reason of a later version")
+
+
+def _matching_service(
+    status: Counter[str], *, on: bool = True, not_recorded: tuple[str, ...] = ()
+) -> tuple[SideEffectsService, SensorRows]:
+    service, rows = _service()
+    lane = service.capture.sensors
+    lane.holder_status = lambda: Counter(status)
+    lane.is_on = lambda _name: on
+    lane.gaps = status
+    lane.not_recorded = lambda: not_recorded
+    return service, rows
+
+
+def _status(**counts: int) -> Counter[str]:
+    return Counter({"requests": 1, "values": 3, "checks": 5, "sqlChecks": 4, **counts})
+
+
+def _values(report: dict[str, object]) -> list[object]:
+    """BootUI's five figures."""
+    return [report[key] for key in REQUEST_VALUE_KEYS if key != "requestsWithValues"][:5]
+
+
+def test_agent_report_defaults_when_unavailable() -> None:
+    # adapted from: SideEffectsAgentReport's short constructor (:53-63)
+    assert _values(SideEffectsService(None).agent_report(None, None)) == [None, 0, -1, -1, -1]
+
+
+@pytest.mark.parametrize("service", [SideEffectsService(None), _service()[0]], ids=["no lane", "matching off"])
+def test_what_sharpit_adds_is_unknown_never_zero(service: SideEffectsService) -> None:
+    report = service.agent_report(None, None)
+    assert report["requestValueSqlChecks"] == -1
+    assert report["requestValuesTooShort"] == -1
+    assert report["requestsWithValues"] == -1
+    assert report["requestValueGaps"] is None
+
+
+def test_the_report_states_the_statements_compared_and_the_short_values() -> None:
+    service, _rows = _matching_service(_status(valuesTooShort=2))
+    report = service.agent_report(None, None)
+    assert report["requestValueSqlChecks"] == 4
+    assert report["requestValuesTooShort"] == 2
+    assert report["requestsWithValues"] == 1
+    assert report["requestValueGaps"] == {}
+
+
+def test_what_is_not_recorded_now_joins_the_ledger_without_being_counted_twice() -> None:
+    service, _rows = _matching_service(_status(expired=3, sqlite3=2), not_recorded=("sqlite3", "psycopg"))
+    for _ in range(2):  # a read changes nothing
+        gaps = service.agent_report(None, None)["requestValueGaps"]
+        assert gaps == {"expired": 3, "sqlite3": 2, "psycopg": 1}
+
+
+def test_with_matching_off_the_counts_are_unknown_never_zero() -> None:
+    # adapted from: SideEffectsService.holderCount (:1211-1221)
+    service, _rows = _service()
+    assert _values(service.agent_report(None, None)) == [False, 0, -1, -1, -1]
+
+
+def test_the_report_states_matching_its_values_and_its_checks() -> None:
+    # ported: SecuritySinksServiceTests.theAgentReportStatesRequestValueMatchingAndUnconfirmedMatchesAsFields
+    service, rows = _matching_service(_status())
+    _sink(rows, numeric=True)
+    assert _values(service.agent_report(None, None)) == [True, 1, 3, 0, 5]
+    assert service.store is not None
+    assert service.store.pending is not None
+    service.store.pending._last_read = 0  # the routes are read at most every 250 ms
+    _sink(rows, numeric=True, requestId="fedcba9876543210", rawHash=RAW_HASH + 1)
+    assert _values(service.agent_report(None, None)) == [True, 0, 3, 0, 5]
+
+
+def test_a_sensor_switched_off_matches_nothing() -> None:
+    service, _rows = _matching_service(_status(), on=False)
+    assert service.agent_report(None, None)["requestValueMatching"] is False
+
+
+_NOTHING_YET = {"requests": 0, "values": 0, "checks": 0, "sqlChecks": 0}
+
+
+def test_figures_no_sensor_could_measure_are_unknown_never_zero() -> None:
+    # adapted from: SideEffectsService.agentReport (:1171-1207), which reads zeros from a holder nothing ever used
+    service, _rows = _matching_service(_status(**_NOTHING_YET), on=False, not_recorded=("sqlite3",))
+    assert _values(service.agent_report(None, None)) == [False, 0, -1, -1, -1]
+
+
+def test_figures_a_sensor_measured_without_finding_anything_are_zero() -> None:
+    service, _rows = _matching_service(_status(**_NOTHING_YET))
+    assert _values(service.agent_report(None, None)) == [True, 0, 0, 0, 0]
+
+
+def test_figures_a_sensor_measured_before_it_was_switched_off_are_kept_with_the_gap() -> None:
+    service, _rows = _matching_service(_status(interrupted=1), on=False)
+    assert _values(service.agent_report(None, None)) == [False, 0, 3, 1, 5]
+
+
+def test_figures_read_while_the_sensor_is_being_switched_off_are_kept() -> None:
+    service, _rows = _matching_service(_status(), on=False)  # off already, the interruption not noted yet
+    assert _values(service.agent_report(None, None)) == [False, 0, 3, 0, 5]
+
+
+@pytest.mark.parametrize("counter", _COUNTERS)
+def test_every_gap_in_matching_counts_as_a_skipped_check(counter: str) -> None:
+    # ported: SecuritySinksServiceTests.theAgentReportCountsTruncatedChecksAndExcludedValuesAsIncomplete
+    service, _rows = _matching_service(_status(**{counter: 2}))
+    report = service.agent_report(None, None)
+    assert report["requestValueChecksSkipped"] == 2
+    assert report["requestValueGaps"] == {counter: 2}
+
+
+def test_a_match_the_ring_or_the_waiting_list_dropped_counts_as_a_skipped_check() -> None:
+    service, rows = _matching_service(_status())
+    rows.count_dropped("security-sinks")
+    assert service.store is not None
+    assert service.store.pending is not None
+    service.store.pending.dropped_by_sensor["security-sinks"] = 1
+    assert service.agent_report(None, None)["requestValueChecksSkipped"] == 2
+
+
+def test_a_sink_that_is_off_leaves_the_skipped_checks_unknown() -> None:
+    service, _rows = _matching_service(_status(sinksOff=1, unread=2))
+    assert service.agent_report(None, None)["requestValueChecksSkipped"] == -1
+
+
+def test_clearing_the_recording_leaves_a_gap() -> None:
+    # ported: SecuritySinksServiceTests.clearingRecordedOrPendingSinkMatchesCannotRestoreCompleteCapture
+    service, rows = _matching_service(_status())
+    _sink(rows, numeric=True)
+    service.clear_recording()
+    assert _values(service.agent_report(None, None)) == [True, 0, 3, 1, 5]
+
+
+@pytest.mark.parametrize("trigger", ["clear", "pause-files"])
+def test_clearing_or_pausing_other_sensors_never_flips_never_enabled_sinks_to_measured(trigger: str) -> None:
+    from sharpit.engine.capture.journal import RuntimeJournal
+    from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
+    from sharpit.engine.sensors.audit import AuditHub
+    from sharpit.engine.sensors.lane import build_lane
+
+    sampler = RequestSampler(SamplingSettings(1, 1, 0))
+    journal = RuntimeJournal(masker=Masker(exposure=Exposure.MASKED, mask_secrets=True), sampler=sampler)
+    for _ in range(10):
+        sampler.sample("GET", "/a")
+    assert sampler.unsampled > 0
+    lane = build_lane(
+        ("processes", "files"),
+        journal,
+        lambda path: path,
+        audit=AuditHub(),
+        request_values=True,
+        masker=journal.masker,
+    )
+    assert lane is not None
+    lane.attach()
+    try:
+        service = SideEffectsService(SimpleNamespace(sensors=lane, journal=journal), journal.masker)
+        if trigger == "clear":
+            service.clear_recording()
+        else:
+            lane.request_started()
+            lane.pause("files")
+            lane.unpause("files")
+            lane.request_ended("0" * 16)
+        agent = service.agent_report(None, None)
+        report = service.report()
+    finally:
+        lane.detach()
+    assert _values(agent) == [False, 0, -1, -1, -1]
+    assert agent["requestsNotSampled"] is None
+    assert report["requestsNotSampled"] is None
+    assert not any("Request-value matching:" in line for line in report["limitations"])

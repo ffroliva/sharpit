@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import fields
 from typing import Any, cast
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from sharpit.engine.masking import Exposure
 
@@ -79,7 +80,7 @@ def _min_two_int(raw: object) -> int:
 
 
 def _row_limit(raw: object) -> int:
-    """PostgreSQL/MySQL row limits: 1..2147483646, so ``limit + 1`` (one past, to detect truncation) fits an int4."""
+    """The database panels' row limits, 1..2147483646: ``limit + 1`` (one past, to detect truncation) fits an int4."""
     n = _int(raw)
     if n > 2147483646:
         raise ValueError(raw)
@@ -178,12 +179,38 @@ def _str(raw: object) -> str:
     raise ValueError(raw)
 
 
-def _http_uri(raw: object) -> str:
+def _api_key(raw: object) -> str:
+    """A provider key. It is replaced wherever a server repeats it, and a shorter one would destroy other texts."""
     value = _str(raw)
-    parts = urlsplit(value)
-    # urllib's default opener also reads file: and ftp:
-    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+    if len(value) < 8:
         raise ValueError(raw)
+    return value
+
+
+def _uuid(raw: object) -> str:
+    return str(raw) if isinstance(raw, UUID) else _str(raw)
+
+
+# What no base URI holds: anything but the URI characters without ``?`` and ``#``, so a query, fragment, blank or
+# control character, and a percent sign that starts no escape
+_NOT_A_BASE_URI = re.compile(r"[^A-Za-z0-9\-._~:/@!$&'()*+,;=\[\]%]|%(?![0-9A-Fa-f]{2})")
+
+
+def safe_base_uri(raw: object) -> str:
+    """BootUI ``ScanDeadline.parseSafeBaseUri``: an absolute http(s) URI without user info, query or fragment."""
+    value = _str(raw)
+    if _NOT_A_BASE_URI.search(value):
+        raise ValueError(raw)
+    parts = urlsplit(value)
+    # urllib's default opener also reads file: and ftp:, and it decodes "%40" or "%3A" in the authority
+    if (
+        parts.scheme.lower() not in ("http", "https")
+        or not parts.hostname
+        or "@" in parts.netloc
+        or "%" in parts.netloc
+    ):
+        raise ValueError(raw)
+    _ = parts.port  # raises ValueError on a port that is not a number or is out of range
     return value
 
 
@@ -253,15 +280,37 @@ SPECS: dict[str, tuple[_Parser, Any]] = {
     "free_on_idle_timeout": (_duration, 300.0),
     "state_dir": (_str, None),
     "config_scan": (_config_scan, None),
+    "vulnerabilities_enabled": (parse_bool, False),
+    "vulnerabilities_provider": (_str, "invalid"),  # an id no provider has: scanning stays disabled
     "vulnerabilities_osv_enabled": (parse_bool, False),
     "vulnerabilities_request_timeout": (_duration, None),
     "vulnerabilities_scan_timeout": (_duration, 60.0),
     "vulnerabilities_max_packages": (_int, None),
     "vulnerabilities_max_advisories": (_int, None),
     "vulnerabilities_vex_file": (_str, None),
-    "vulnerabilities_osv_base_uri": (_http_uri, None),
+    "vulnerabilities_osv_base_uri": (safe_base_uri, UNSET),  # never the public default: OSV is disabled
+    "vulnerabilities_dependency_track_base_uri": (safe_base_uri, "invalid"),  # the provider is disabled and says why
+    "vulnerabilities_dependency_track_api_key": (_api_key, UNSET),
+    "vulnerabilities_dependency_track_project_uuid": (
+        _uuid,
+        "invalid",
+    ),  # never unset: the name would be used
+    "vulnerabilities_dependency_track_project_name": (_str, UNSET),
+    "vulnerabilities_dependency_track_project_version": (_str, UNSET),
+    "vulnerabilities_dependency_track_upload_bom": (parse_bool, False),
+    "vulnerabilities_dependency_track_auto_create": (parse_bool, False),
+    "vulnerabilities_dependency_track_include_suppressed": (parse_bool, None),
+    "vulnerabilities_nexus_iq_base_uri": (safe_base_uri, "invalid"),  # the provider is disabled and says why
+    "vulnerabilities_nexus_iq_username": (_str, UNSET),
+    "vulnerabilities_nexus_iq_token": (_api_key, UNSET),
+    "vulnerabilities_nexus_iq_application_id": (_str, UNSET),
+    "vulnerabilities_nexus_iq_stage_id": (_str, UNSET),
+    "vulnerabilities_snyk_base_uri": (safe_base_uri, "invalid"),  # the provider is disabled and says why
+    "vulnerabilities_snyk_token": (_api_key, UNSET),
+    "vulnerabilities_snyk_org_id": (_uuid, "invalid"),
+    "vulnerabilities_snyk_api_version": (_str, "invalid"),
     "vulnerabilities_epss_enabled": (parse_bool, False),
-    "vulnerabilities_epss_base_uri": (_http_uri, None),
+    "vulnerabilities_epss_base_uri": (safe_base_uri, UNSET),  # never the public default: EPSS is skipped
     "mcp_enabled": (_mode, "OFF"),
     "mcp_max_results": (_int, None),
     "mcp_max_payload_bytes": (_int, None),
@@ -283,6 +332,7 @@ SPECS: dict[str, tuple[_Parser, Any]] = {
     "sql_trace_capture_parameters": (parse_bool, False),
     "sql_trace_capture_call_site": (parse_bool, None),
     "sql_trace_max_entries": (_int, None),
+    "sql_trace_reserved_share_percent": (_signed_int, None),
     "sql_trace_slow_query_threshold_millis": (_non_negative_int, None),
     "sql_trace_max_sql_length": (_int, None),
     "sql_trace_max_parameter_length": (_int, None),
@@ -298,6 +348,7 @@ SPECS: dict[str, tuple[_Parser, Any]] = {
     "health_timeout": (_duration, None),
     "threads_max_stack_frames": (_int, None),
     "advisors_max_retained_violations": (_int, None),
+    "advisors_require_dismissal_note": (parse_bool, True),
     "stream_max_seconds": (_duration, None),
     "ai_token_series_minutes": (_int, None),
     "ai_max_recent_chats": (_int, None),
@@ -307,6 +358,10 @@ SPECS: dict[str, tuple[_Parser, Any]] = {
     "runtime_journal_max_bytes": (_byte_size, 32 * 1024 * 1024),
     "runtime_journal_queue_capacity": (_int, 10_000),
     "runtime_journal_sources": (_journal_sources, None),
+    "runtime_journal_sampling_enabled": (parse_bool, False),
+    "runtime_journal_sampling_threshold_per_second": (_int, None),
+    "runtime_journal_sampling_target_per_second": (_int, None),
+    "runtime_journal_sampling_per_route_floor_per_second": (_non_negative_int, None),
     "agent_sensors": (_agent_sensors, None),
     "rest_api_naming_extra_action_words": (_rest_api_action_words, None),
     "rest_api_naming_ignored_words": (_rest_api_action_words, None),
@@ -333,6 +388,14 @@ SPECS: dict[str, tuple[_Parser, Any]] = {
     "mysql_max_lock_waits": (_row_limit, None),
     "mysql_max_replication_channels": (_row_limit, None),
     "mysql_max_settings": (_row_limit, None),
+    "oracle_max_sessions": (_row_limit, None),
+    "oracle_max_statements": (_row_limit, None),
+    "oracle_max_waits": (_row_limit, None),
+    "oracle_max_indexes": (_row_limit, None),
+    "oracle_max_tables": (_row_limit, None),
+    "oracle_max_tablespaces": (_row_limit, None),
+    "oracle_max_locks": (_row_limit, None),
+    "oracle_max_settings": (_row_limit, None),
     "database_advisor_max_tables": (_int, None),
     "database_advisor_max_columns": (_int, None),
     "database_advisor_max_indexes_per_table": (_int, None),
@@ -341,30 +404,7 @@ SPECS: dict[str, tuple[_Parser, Any]] = {
     "architecture_max_file_bytes": (_int, None),
     "startup_enabled": (parse_bool, False),
     "startup_capacity": (_signed_int, None),
-    "github_api_enabled": (parse_bool, False),
-    "github_request_timeout": (_duration, None),
-    "github_max_pull_requests": (_row_limit, None),
-    "github_max_issues": (_row_limit, None),
-    "github_max_security_alerts": (_row_limit, None),
-    "github_max_workflow_runs": (_row_limit, None),
-    "github_quota_safety_threshold": (_row_limit, None),
-    "github_max_api_calls": (_row_limit, None),
-    "github_allowed_api_hosts": (_lower_items, None),
     "app_package": (_module_name, None),
-    "copilot_enabled": (_mode, "AUTO"),
-    "copilot_session_state_dir": (_str, None),
-    "copilot_max_events_per_session": (_int, None),
-    "copilot_max_sessions": (_int, None),
-    "copilot_max_parsed_sessions": (_int, None),
-    "copilot_stream_debounce": (_duration, None),
-    "copilot_allow_raw_reveal": (parse_bool, False),
-    "claude_code_enabled": (_mode, "AUTO"),
-    "claude_code_session_state_dir": (_str, None),
-    "claude_code_max_events_per_session": (_int, None),
-    "claude_code_max_sessions": (_int, None),
-    "claude_code_max_parsed_sessions": (_int, None),
-    "claude_code_stream_debounce": (_duration, None),
-    "claude_code_allow_raw_reveal": (parse_bool, False),
     "overrides_file": (_str, None),
     "alembic_clean_enabled": (parse_bool, False),
     "dev_services_restart_enabled": (parse_bool, False),
@@ -380,13 +420,53 @@ NEVER_ECHOED = {
     "identity_key",
     "vulnerabilities_osv_base_uri",
     "vulnerabilities_epss_base_uri",
+    "vulnerabilities_dependency_track_base_uri",
+    "vulnerabilities_dependency_track_api_key",
+    "vulnerabilities_nexus_iq_base_uri",
+    "vulnerabilities_nexus_iq_username",
+    "vulnerabilities_nexus_iq_token",
+    "vulnerabilities_snyk_base_uri",
+    "vulnerabilities_snyk_token",
+    "vulnerabilities_provider",
 }
+
+RETIRED_PANELS_0_13_0: frozenset[str] = frozenset({"claude-code", "copilot", "github"})
+RETIRED_SETTINGS_0_13_0: frozenset[str] = frozenset(
+    {
+        "claude_code_allow_raw_reveal",
+        "claude_code_enabled",
+        "claude_code_max_events_per_session",
+        "claude_code_max_parsed_sessions",
+        "claude_code_max_sessions",
+        "claude_code_session_state_dir",
+        "claude_code_stream_debounce",
+        "copilot_allow_raw_reveal",
+        "copilot_enabled",
+        "copilot_max_events_per_session",
+        "copilot_max_parsed_sessions",
+        "copilot_max_sessions",
+        "copilot_session_state_dir",
+        "copilot_stream_debounce",
+        "github_allowed_api_hosts",
+        "github_api_enabled",
+        "github_max_api_calls",
+        "github_max_issues",
+        "github_max_pull_requests",
+        "github_max_security_alerts",
+        "github_max_workflow_runs",
+        "github_quota_safety_threshold",
+        "github_request_timeout",
+    }
+)
 
 _FLAG = "Boolean feature flag, not a credential."
 _ENTRY_LIMIT = "Entry count limit, not a credential."
 _INDEX_LIMIT = "Index count limit, not a credential."
 _TABLE_LIMIT = "Table count limit, not a credential."
 _SESSION_LIMIT = "Session count limit, not a credential."
+_STATEMENT_LIMIT = "Statement count limit, not a credential."
+_SETTING_LIMIT = "Setting count limit, not a credential."
+_RATE_LIMIT = "Requests per second, not a credential."
 
 _NON_CREDENTIAL_FIELDS = {
     "enabled": "Activation mode, not a credential.",
@@ -408,12 +488,23 @@ _NON_CREDENTIAL_FIELDS = {
     "free_on_idle_enabled": "Boolean capture retention option, not a credential.",
     "free_on_idle_timeout": "Idle duration before capture is released, not a credential.",
     "config_scan": "Configuration scan selection, not credentials.",
+    "vulnerabilities_enabled": _FLAG,
     "vulnerabilities_osv_enabled": _FLAG,
+    "vulnerabilities_nexus_iq_application_id": "Public id of an application, not a credential.",
+    "vulnerabilities_nexus_iq_stage_id": "Name of a policy stage, not a credential.",
+    "vulnerabilities_snyk_org_id": "Id of an organization, not a credential.",
+    "vulnerabilities_snyk_api_version": "Date of an API version, not a credential.",
     "vulnerabilities_request_timeout": "Request timeout, not a credential.",
     "vulnerabilities_scan_timeout": "Whole scan deadline, not a credential.",
     "vulnerabilities_max_packages": "Package count limit, not a credential.",
     "vulnerabilities_max_advisories": "Advisory count limit, not a credential.",
     "vulnerabilities_vex_file": "Local CycloneDX VEX file path, not a credential.",
+    "vulnerabilities_dependency_track_project_uuid": "Project identifier, not a credential.",
+    "vulnerabilities_dependency_track_project_name": "Project name, not a credential.",
+    "vulnerabilities_dependency_track_project_version": "Project version, not a credential.",
+    "vulnerabilities_dependency_track_upload_bom": _FLAG,
+    "vulnerabilities_dependency_track_auto_create": _FLAG,
+    "vulnerabilities_dependency_track_include_suppressed": _FLAG,
     "vulnerabilities_epss_enabled": _FLAG,
     "mcp_enabled": "Boolean feature mode, not a credential.",
     "mcp_max_results": "Result count limit, not a credential.",
@@ -436,6 +527,7 @@ _NON_CREDENTIAL_FIELDS = {
     "sql_trace_capture_parameters": "Boolean capture option, not a credential.",
     "sql_trace_capture_call_site": "Boolean capture option, not a credential.",
     "sql_trace_max_entries": _ENTRY_LIMIT,
+    "sql_trace_reserved_share_percent": "Buffer share in percent, not a credential.",
     "sql_trace_slow_query_threshold_millis": "Query duration threshold, not a credential.",
     "sql_trace_max_sql_length": "SQL text size limit, not a credential.",
     "sql_trace_max_parameter_length": "Parameter text size limit, not a credential.",
@@ -451,6 +543,7 @@ _NON_CREDENTIAL_FIELDS = {
     "health_timeout": "Health check timeout, not a credential.",
     "threads_max_stack_frames": "Stack frame limit, not a credential.",
     "advisors_max_retained_violations": "Violation count limit, not a credential.",
+    "advisors_require_dismissal_note": _FLAG,
     "stream_max_seconds": "Stream duration limit, not a credential.",
     "ai_token_series_minutes": "AI token-series window in minutes.",
     "ai_max_recent_chats": "Maximum recent AI chats in the overview.",
@@ -460,6 +553,10 @@ _NON_CREDENTIAL_FIELDS = {
     "runtime_journal_max_bytes": "Journal byte limit, not a credential.",
     "runtime_journal_queue_capacity": "Journal queue count limit, not a credential.",
     "runtime_journal_sources": "Journal source names, not credentials.",
+    "runtime_journal_sampling_enabled": _FLAG,
+    "runtime_journal_sampling_threshold_per_second": _RATE_LIMIT,
+    "runtime_journal_sampling_target_per_second": _RATE_LIMIT,
+    "runtime_journal_sampling_per_route_floor_per_second": _RATE_LIMIT,
     "agent_sensors": "Agent sensor ids, not credentials.",
     "rest_api_naming_extra_action_words": "REST API action path words, not credentials.",
     "rest_api_naming_ignored_words": "REST API resource path words, not credentials.",
@@ -468,24 +565,32 @@ _NON_CREDENTIAL_FIELDS = {
     "resources_jfr_max_duration": "Profiling duration limit, not a credential.",
     "security_logs_max_logs": "Log count limit, not a credential.",
     "postgresql_max_sessions": _SESSION_LIMIT,
-    "postgresql_max_statements": "Statement count limit, not a credential.",
+    "postgresql_max_statements": _STATEMENT_LIMIT,
     "postgresql_max_indexes": _INDEX_LIMIT,
     "postgresql_max_tables": _TABLE_LIMIT,
     "postgresql_max_vacuum_tables": "Vacuum table count limit, not a credential.",
     "postgresql_max_replicas": "Replica count limit, not a credential.",
-    "postgresql_max_settings": "Setting count limit, not a credential.",
+    "postgresql_max_settings": _SETTING_LIMIT,
     "transactions_enabled": _FLAG,
     "transactions_recording": "Boolean recording option, not a credential.",
     "transactions_max_entries": _ENTRY_LIMIT,
     "transactions_slow_transaction_threshold_millis": "Transaction duration threshold, not a credential.",
     "transactions_connection_hold_threshold_millis": "Connection duration threshold, not a credential.",
     "mysql_max_sessions": _SESSION_LIMIT,
-    "mysql_max_statements": "Statement count limit, not a credential.",
+    "mysql_max_statements": _STATEMENT_LIMIT,
     "mysql_max_indexes": _INDEX_LIMIT,
     "mysql_max_tables": _TABLE_LIMIT,
     "mysql_max_lock_waits": "Lock wait count limit, not a credential.",
     "mysql_max_replication_channels": "Replication channel count limit, not a credential.",
-    "mysql_max_settings": "Setting count limit, not a credential.",
+    "mysql_max_settings": _SETTING_LIMIT,
+    "oracle_max_sessions": _SESSION_LIMIT,
+    "oracle_max_statements": _STATEMENT_LIMIT,
+    "oracle_max_waits": "Wait event count limit, not a credential.",
+    "oracle_max_indexes": _INDEX_LIMIT,
+    "oracle_max_tables": _TABLE_LIMIT,
+    "oracle_max_tablespaces": "Tablespace count limit, not a credential.",
+    "oracle_max_locks": "Lock count limit, not a credential.",
+    "oracle_max_settings": _SETTING_LIMIT,
     "database_advisor_max_tables": _TABLE_LIMIT,
     "database_advisor_max_columns": "Column count limit, not a credential.",
     "database_advisor_max_indexes_per_table": _INDEX_LIMIT,
@@ -494,30 +599,7 @@ _NON_CREDENTIAL_FIELDS = {
     "architecture_max_file_bytes": "File size limit, not a credential.",
     "startup_enabled": _FLAG,
     "startup_capacity": "Startup step count limit, not a credential.",
-    "github_api_enabled": _FLAG,
-    "github_request_timeout": "GitHub API request timeout, not a credential.",
-    "github_max_pull_requests": "GitHub pull request count limit, not a credential.",
-    "github_max_issues": "GitHub issue count limit, not a credential.",
-    "github_max_security_alerts": "GitHub security alert count limit, not a credential.",
-    "github_max_workflow_runs": "GitHub workflow run count limit, not a credential.",
-    "github_quota_safety_threshold": "GitHub API quota threshold, not a credential.",
-    "github_max_api_calls": "GitHub API call count limit, not a credential.",
-    "github_allowed_api_hosts": "Allowed GitHub Enterprise host names, not credentials.",
     "app_package": "Python package name, not a credential.",
-    "copilot_enabled": _FLAG,
-    "copilot_session_state_dir": "Session state directory path, not a credential.",
-    "copilot_max_events_per_session": "Event count limit, not a credential.",
-    "copilot_max_sessions": _SESSION_LIMIT,
-    "copilot_max_parsed_sessions": "Parsed session count limit, not a credential.",
-    "copilot_stream_debounce": "Stream debounce window, not a credential.",
-    "copilot_allow_raw_reveal": "Raw reveal flag, not a credential.",
-    "claude_code_enabled": _FLAG,
-    "claude_code_session_state_dir": "Session state directory path, not a credential.",
-    "claude_code_max_events_per_session": "Event count limit, not a credential.",
-    "claude_code_max_sessions": _SESSION_LIMIT,
-    "claude_code_max_parsed_sessions": "Parsed session count limit, not a credential.",
-    "claude_code_stream_debounce": "Stream debounce window, not a credential.",
-    "claude_code_allow_raw_reveal": "Raw reveal flag, not a credential.",
     "overrides_file": "Overrides file path, not a credential.",
     "alembic_clean_enabled": _FLAG,
     "dev_services_restart_enabled": _FLAG,

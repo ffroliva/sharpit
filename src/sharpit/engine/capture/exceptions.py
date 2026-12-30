@@ -24,9 +24,9 @@ from sharpit.engine.capture.correlation import INTERNAL, RequestInfo
 from sharpit.engine.capture.frames import is_application_frame
 from sharpit.engine.capture.journal import JournalSink
 from sharpit.engine.capture.streams import ChangeStream
-from sharpit.engine.masking import Masker
+from sharpit.engine.masking import MASK, Masker
 from sharpit.engine.sqla.dialect_source import exception_dialect
-from sharpit.engine.sqltext import Dialect, error_text, exception_leaves, is_database_exception
+from sharpit.engine.sqltext import Dialect, error_text, exception_leaves, host_error_text, is_database_exception
 
 MAX_MESSAGE = 2000
 MAX_CAUSE_DEPTH = 8  # ExceptionStore.MAX_CAUSE_DEPTH: the panel's causes and the journal event's types walk this deep
@@ -172,6 +172,10 @@ def _common(frames: list[dict[str, Any]], enclosing: list[dict[str, Any]]) -> in
     return common
 
 
+def _shown_thread(name: str | None, masker: Masker) -> str | None:
+    return None if name is None else masker.mask_name(name)
+
+
 class _Group:
     def __init__(self, gid: str, class_name: str, now_ms: int) -> None:
         self.id = gid
@@ -189,18 +193,18 @@ class _Group:
         self.status = "OPEN"
         self.regressions = 0
 
-    def summary(self, scrub: Callable[[str | None], str | None]) -> dict[str, Any]:
+    def summary(self, masker: Masker) -> dict[str, Any]:
         last = self.occurrences[0] if self.occurrences else {}
         return {
             "id": self.id,
             "exceptionClassName": self.class_name,
-            "message": scrub(self.message),
+            "message": masker.scrub_literals(self.message),
             "count": self.count,
             "firstSeen": self.first_seen,
             "lastSeen": self.last_seen,
             "location": self.location,
             "applicationException": self.application,
-            "lastThread": last.get("thread"),
+            "lastThread": _shown_thread(last.get("thread"), masker),
             "lastRequestMethod": last.get("requestMethod"),
             "lastRequestPath": last.get("requestPath"),
             "lastHandler": last.get("handler"),
@@ -268,6 +272,19 @@ def _request_occurrence(request: RequestInfo | None) -> tuple[str | None, str | 
     return request.method, request.path, request.endpoint, request.id
 
 
+CUT_WORD_OMITTED = "[text not shown: cut inside a value that may be secret]"
+
+
+def without_cut_word(masked: str, cap: int) -> str:
+    """The masked head of a text that was cut first, without its last word when ``cap`` can reach it: the start of a cut
+    key looks like no key. A last word that ends in the mask has nothing left to show; one longer than ``cap`` is no
+    key, and the caller's own cut ends it. When dropping the last word leaves no text, return a fixed note instead."""
+    if len(masked) >= 2 * cap or masked[-1].isspace() or masked.endswith(MASK):
+        return masked
+    kept = masked[: -len(masked.rsplit(None, 1)[-1])]
+    return kept if kept.strip() else CUT_WORD_OMITTED
+
+
 class ExceptionStore:
     """Bounded groups (oldest ``lastSeen`` evicted) with bounded occurrences each; thread-safe."""
 
@@ -298,13 +315,15 @@ class ExceptionStore:
         shown = text[: 4 * MAX_MESSAGE] if text else None
         read_as = Dialect.UNSUPPORTED if dialect is None else dialect
         masked = None if shown is None else error_text(self.masker, shown, read_as)
+        if masked and text and len(text) > 4 * MAX_MESSAGE:
+            masked = without_cut_word(masked, MAX_MESSAGE)
         if masked is not None and len(masked) > MAX_MESSAGE:
             masked = masked[: MAX_MESSAGE - 1] + "…"
         return masked
 
-    def _text(self, exc: BaseException) -> str | None:
+    def _text(self, exc: BaseException, recorded: BaseException) -> str | None:
         dialect = exception_dialect(exc, self.application)
-        rendered = error_text(self.masker, exc, dialect)
+        rendered = host_error_text(self.masker, exc, recorded) or error_text(self.masker, exc, dialect)
         if rendered and len(rendered) > MAX_MESSAGE:
             return rendered[: MAX_MESSAGE - 1] + "…"
         return rendered
@@ -355,12 +374,12 @@ class ExceptionStore:
         binding_diagnostics: list[dict[str, object]] | None,
         binding_diagnostics_truncated: bool,
     ) -> None:
-        leaves = exception_leaves(exc)
+        recorded, leaves = exc, exception_leaves(exc)
         exc, extra = (leaves[0], leaves[1:]) if leaves else (exc, [])
         walked = _frames(exc)  # one uncapped walk: fingerprint, location and applicationException agree
         frames = walked[: self.max_frames]
-        causes = self._recorded_causes(exc, extra, frames, message_override_always)
-        message = self._recorded_message(exc, message_override, message_override_always)
+        causes = self._recorded_causes(exc, extra, frames, message_override_always, recorded)
+        message = self._recorded_message(exc, message_override, message_override_always, recorded)
         key = fingerprint(exc, walked)
         chosen = _chosen(walked)
         now_ms = time.time_ns() // 1_000_000
@@ -376,6 +395,7 @@ class ExceptionStore:
         extra: list[BaseException],
         frames: list[dict[str, Any]],
         message_override_always: bool,
+        recorded: BaseException,
     ) -> list[dict[str, Any]]:
         causes: list[dict[str, Any]] = []
         for cause in _causes(exc, extra):
@@ -383,7 +403,7 @@ class ExceptionStore:
             causes.append(
                 {
                     "exceptionClassName": class_name(type(cause)),
-                    "message": None if message_override_always else self._text(cause),
+                    "message": None if message_override_always else self._text(cause, recorded),
                     "frames": cause_frames,
                     "commonFrames": _common(cause_frames, frames),
                 }
@@ -391,9 +411,9 @@ class ExceptionStore:
         return causes
 
     def _recorded_message(
-        self, exc: BaseException, message_override: str | None, message_override_always: bool
+        self, exc: BaseException, message_override: str | None, message_override_always: bool, recorded: BaseException
     ) -> str | None:
-        message = None if message_override_always else self._text(exc)
+        message = None if message_override_always else self._text(exc, recorded)
         if message_override and (message_override_always or message is None) and not is_database_exception(exc):
             return self._message(message_override)
         return message
@@ -458,7 +478,7 @@ class ExceptionStore:
     def report(self) -> dict[str, Any]:
         with _guarded(self._lock):
             groups = sorted(self._groups.values(), key=lambda g: g.order, reverse=True)
-            summaries = [g.summary(self.masker.scrub_literals) for g in groups]
+            summaries = [g.summary(self.masker) for g in groups]
             total = sum(g.count for g in groups)
         return {
             "available": self.unavailable_reason is None,
@@ -478,7 +498,7 @@ class ExceptionStore:
                     "message": self.masker.scrub_literals(g.message),
                     "location": g.location,
                     "timestamp": o["timestamp"],
-                    "thread": o["thread"],
+                    "thread": _shown_thread(o["thread"], self.masker),
                     "handler": o["handler"],
                     "source": o["source"],
                     "bindingDiagnostics": o["bindingDiagnostics"],
@@ -496,10 +516,10 @@ class ExceptionStore:
             if group is None:
                 return None
             return {
-                "group": group.summary(self.masker.scrub_literals),
+                "group": group.summary(self.masker),
                 "frames": list(group.frames),
                 "causes": [{**c, "message": self.masker.scrub_literals(c["message"])} for c in group.causes],
-                "occurrences": list(group.occurrences),
+                "occurrences": [{**o, "thread": _shown_thread(o["thread"], self.masker)} for o in group.occurrences],
             }
 
     def set_status(self, gid: str, value: str | None) -> dict[str, Any] | None:
@@ -513,7 +533,7 @@ class ExceptionStore:
             if group is None:
                 return None
             group.status = status
-            updated = group.summary(self.masker.scrub_literals)
+            updated = group.summary(self.masker)
         self._signal()
         return updated
 

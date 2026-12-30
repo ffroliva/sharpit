@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import AsyncIterator
 
 from starlette.authentication import SimpleUser
 from starlette.responses import PlainTextResponse
 from starlette.types import Message
 from tests.overhead import check_budget, paired
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from sharpit import install
 from sharpit.fastapi.adapter import SharpitHandle
 
@@ -37,10 +38,14 @@ SCOPE = {
 }
 
 
+async def _session() -> AsyncIterator[None]:
+    yield  # its exit runs after the response, where the capture marks it
+
+
 def _app(capture: bool) -> tuple[FastAPI, SharpitHandle]:
     app = FastAPI()
 
-    @app.get("/bare")
+    @app.get("/bare", dependencies=[Depends(_session)])
     async def bare() -> PlainTextResponse:  # pyright: ignore[reportUnusedFunction]
         return PlainTextResponse("ok")
 
@@ -80,6 +85,9 @@ def test_request_overhead_budget():
     assert exchanges is not None
     report = exchanges.report(None, None, None, None, None)
     assert report["total"] > 0, "capture never ran: the number means nothing"
+    journal = on_handle.context.capture.journal
+    assert journal is not None
+    assert journal.sampler is None, "this budget is for a request that is recorded in full"
     assert any(
         header["name"].lower() == "x-sharpit-request-id"
         for row in report["exchanges"]

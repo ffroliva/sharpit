@@ -3,7 +3,8 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import path from 'node:path';
-import { openPanel, PANELS, settled } from './support';
+import poolSizing from '../component/fixtures/poolSizing.json' with { type: 'json' };
+import { openOracle, openPanel, PANELS, settled } from './support';
 
 // The committed images change only on purpose: `SHOTS=1 npm run e2e`.
 const SHOTS = process.env.SHOTS === '1' ? path.join(import.meta.dirname, 'screenshots') : null;
@@ -16,7 +17,7 @@ async function appSettingsOnly(page: Page): Promise<void> {
   await settled(page);
 }
 
-/** Every panel, plus the beans graph, which is its own view. Axe runs on the whole view, before `shot` narrows it. */
+/** Every panel, plus the beans graph and the pool sizing tab, which are their own views. Axe runs on the whole view, before `shot` narrows it. */
 const VIEWS: { name: string; open: (page: Page) => Promise<void>; shot?: (page: Page) => Promise<void> }[] = [
   ...PANELS.map((p) => ({
     name: p.id,
@@ -31,13 +32,34 @@ const VIEWS: { name: string; open: (page: Page) => Promise<void>; shot?: (page: 
       await settled(page);
     },
   },
+  {
+    name: 'pool-sizing',
+    // the example app does not import SQLAlchemy: the panel is made available and answers a recorded report
+    open: async (page: Page) => {
+      await page.route('**/api/panels', async (route) => {
+        const response = await route.fetch();
+        const { panels, ...rest } = (await response.json()) as { panels: { id: string }[] };
+        const available = { available: true, unavailableReason: null };
+        await route.fulfill({ response, json: { ...rest, panels: panels.map((p) => (p.id === 'database-connection-pools' ? { ...p, ...available } : p)) } });
+      });
+      await page.route('**/api/database-connection-pools/sizing', (route) => route.fulfill({ json: poolSizing.shorten }));
+      await openPanel(page, 'database-connection-pools');
+      await page.reload(); // the panels are read once per page
+      await page.getByRole('tab', { name: 'Pool sizing' }).click();
+      await expect(page.getByText('Shorten hold time first')).toBeVisible();
+      await settled(page);
+    },
+  },
+  { name: 'oracle', open: openOracle },
 ];
 
-for (const scheme of ['light', 'dark'] as const) {
-  test(`§10.8 axe finds no serious or critical violation in the ${scheme} theme`, async ({ page }) => {
+// A third of the views in each test: axe takes about 2 s a view, and all of them do not fit in one test's time.
+const PART = Math.ceil(VIEWS.length / 3);
+for (const scheme of ['light', 'dark'] as const) for (const part of [0, 1, 2]) {
+  test(`§10.8 axe finds no serious or critical violation in the ${scheme} theme, part ${part + 1} of 3`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
     const found: string[] = [];
-    for (const view of VIEWS) {
+    for (const view of VIEWS.slice(part * PART, (part + 1) * PART)) {
       await view.open(page);
       const { violations } = await new AxeBuilder({ page })
         .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])

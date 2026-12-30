@@ -2,8 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import stat
+import threading
 from collections import Counter
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -13,7 +17,7 @@ from engine.testsession.tsfakes import attempt_facts, part, render_parts
 from sharpit.engine.advisors.findings import AdvisorRun, Finding
 from sharpit.engine.sources import sqlite as sqlite_source
 from sharpit.engine.testsession import baseline, gates
-from sharpit.engine.testsession.facts import PhaseFacts
+from sharpit.engine.testsession.facts import PhaseFacts, TestKey
 from sharpit.pytest_plugin.report_io import _apply_baseline
 from sharpit.pytest_plugin.session import UNBOUNDED_READ_LIMITATION
 
@@ -195,7 +199,7 @@ def _apply(tmp_path, run: AdvisorRun, entry: Finding) -> tuple[dict, tuple]:
     old = _baseline_of(tmp_path, entry)
     data = render_parts(part(advisor_runs=[run]))
     state = SimpleNamespace(
-        baseline_data=old, partial=False, options=SimpleNamespace(baseline="old.json"), baseline_carried=()
+        baseline_data=old, partial=False, options=SimpleNamespace(baseline="old.json", canaries=()), baseline_carried=()
     )
     _apply_baseline(state, data)
     return data["baseline"], state.baseline_carried
@@ -343,8 +347,10 @@ def _entry_of(tmp_path, rule: str, node: str = OWN) -> baseline.Baseline:
     return _baseline_of(tmp_path, _old_finding(rule, node))
 
 
-def _compare(old: baseline.Baseline, *tests, current=(), incomplete=()) -> baseline.Comparison:
-    return baseline.compare(list(current), old, partial=False, tests=list(tests), incomplete=incomplete)
+def _compare(old: baseline.Baseline, *tests, current=(), incomplete=(), declared=()) -> baseline.Comparison:
+    return baseline.compare(
+        list(current), old, partial=False, tests=list(tests), incomplete=incomplete, declared=declared
+    )
 
 
 def _reasons(result: baseline.Comparison) -> list[str]:
@@ -425,9 +431,13 @@ def test_changed_statement_is_not_fixed(tmp_path) -> None:
     ids=["allow-n-plus-one", "raised-threshold", "raised-max-exceptions", "dropped-max-queries", "count-at-baseline"],
 )
 def test_finding_still_shown_outside_the_gate_is_not_fixed(tmp_path, rule, budget, call) -> None:
-    result = _compare(_entry_of(tmp_path, rule), attempt_facts(OWN, call=call, budget=budget))
+    facts = attempt_facts(OWN, call=call, budget=budget)
+    result = _compare(_entry_of(tmp_path, rule), facts)
     assert result.fixed == ()
     assert _reasons(result) == [STILL_SHOWN]
+    baseline.keep_identity(facts)  # a worker whose node ids are masked says the same
+    facts.key = TestKey("test_m.py::******", facts.key.worker, facts.key.attempt)
+    assert _reasons(_compare(_entry_of(tmp_path, rule), facts)) == [STILL_SHOWN]
 
 
 def test_finding_moved_to_setup_phase_is_not_fixed(tmp_path) -> None:
@@ -526,7 +536,7 @@ def _apply_run(tmp_path, data: dict, *findings: Finding, partial: bool = False) 
     state = SimpleNamespace(
         baseline_data=_baseline_of(tmp_path, *findings),
         partial=partial,
-        options=SimpleNamespace(baseline="old.json"),
+        options=SimpleNamespace(baseline="old.json", canaries=()),
         baseline_carried=(),
     )
     _apply_baseline(state, data, [_clean()])
@@ -594,7 +604,7 @@ def test_report_lists_inconclusive_while_an_advisor_entry_is_carried(tmp_path) -
     old = _baseline_of(tmp_path, Finding("RAPI-1", "rest-api", "HIGH", "GET /m/x", "m"), runtime)
     data = render_parts(part(advisor_runs=[AdvisorRun.of("rest-api", [], _GAP, app="A#1")]))
     state = SimpleNamespace(
-        baseline_data=old, partial=False, options=SimpleNamespace(baseline="old.json"), baseline_carried=()
+        baseline_data=old, partial=False, options=SimpleNamespace(baseline="old.json", canaries=()), baseline_carried=()
     )
     _apply_baseline(state, data, [_clean(OTHER)])
     assert data["baseline"]["inconclusiveFindings"] == [{"fingerprint": runtime.fingerprint, "reason": DID_NOT_RUN}]
@@ -677,3 +687,274 @@ def test_an_untraced_sqlite3_factory_leaves_the_exception_rule_provable(tmp_path
     data = render_parts(part(tests=[_clean()], sources=[tsfakes.source(), _untraced_sqlite_factory()]))
     result = _apply_run(tmp_path, data, _old_finding(gates.EXCEPTION))
     assert result["fixed"] == 1
+
+
+# --- the file is untrusted input: bounded, strict and regular ------------------------------------------------------
+
+LIMIT = 1024 * 1024
+FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "baseline"
+
+
+def _rows(count: int) -> list[dict[str, object]]:
+    return [
+        {"fingerprint": f"f{number}", "ruleId": "R", "target": "t", "message": "m", "observed": None}
+        for number in range(count)
+    ]
+
+
+def _document(rows: list[dict[str, object]]) -> str:
+    return json.dumps({"schema": "sharpit-baseline/1", "findings": rows}, separators=(",", ":"))
+
+
+def _refusal(path: Path) -> str:
+    """Why the file was refused; empty when it was read."""
+    try:
+        baseline.read(path)
+    except (OSError, ValueError) as exc:
+        return str(exc)
+    return ""
+
+
+def test_a_baseline_over_one_mebibyte_is_refused_and_one_at_the_limit_is_read(tmp_path: Path) -> None:
+    path = tmp_path / "baseline.json"
+    path.write_bytes(_document([]).encode().ljust(LIMIT))
+    assert baseline.read(path).entries == {}
+
+    path.write_bytes(_document([]).encode().ljust(LIMIT + 1))
+
+    assert "at most 1 MiB" in _refusal(path)
+
+
+def test_the_size_of_a_baseline_is_measured_while_reading(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "baseline.json"
+    path.write_bytes(_document([]).encode().ljust(LIMIT + 1))
+    real = os.fstat
+
+    def _small(descriptor: int) -> os.stat_result:
+        fields = list(real(descriptor))
+        fields[stat.ST_SIZE] = 10  # the file grew after it was looked at
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(os, "fstat", _small)
+
+    assert "at most 1 MiB" in _refusal(path)
+
+
+def test_an_empty_baseline_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "baseline.json"
+    path.write_bytes(b"")
+
+    assert "must not be empty" in _refusal(path)
+
+
+def test_a_baseline_of_more_than_ten_thousand_entries_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "baseline.json"
+    path.write_text(_document(_rows(10_000)), encoding="utf-8")
+    assert len(baseline.read(path).entries) == 10_000
+
+    path.write_text(_document(_rows(10_001)), encoding="utf-8")
+
+    assert "10,000 entries" in _refusal(path)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"schema":"sharpit-baseline/1","findings":[{"fingerprint":"f"}],"findings":[]}',
+        '{"schema":"sharpit-baseline/1","findings":[{"fingerprint":"a","fingerprint":"b","ruleId":"R",'
+        '"target":"t","message":"m","observed":null}]}',
+    ],
+    ids=["in-the-document", "in-an-entry"],
+)
+def test_a_repeated_key_is_refused_and_never_the_last_one_kept(tmp_path: Path, text: str) -> None:
+    path = tmp_path / "baseline.json"
+    path.write_text(text, encoding="utf-8")
+
+    assert "repeated key" in _refusal(path)
+
+
+def test_a_repeated_fingerprint_is_refused_without_showing_it(tmp_path: Path) -> None:
+    value = "sk_" + "live_" + "a1B2" * 6
+    path = tmp_path / "baseline.json"
+    path.write_text(_document([{**_rows(1)[0], "fingerprint": value}] * 2), encoding="utf-8")
+
+    refusal = _refusal(path)
+
+    assert value not in refusal
+    assert "duplicate fingerprint" in refusal
+
+
+_NOT_STRICT = {
+    "utf-16": _document([]).encode("utf-16"),
+    "utf-16-without-a-mark": _document([]).encode("utf-16-le"),
+    "utf-32": _document([]).encode("utf-32"),
+    "byte-order-mark": _document([]).encode("utf-8-sig"),
+    "surrogate-bytes": b'{"schema":"sharpit-baseline/1","findings":[],"note":"\xed\xa0\x80"}',
+    "nan": b'{"schema":"sharpit-baseline/1","findings":[],"note":NaN}',
+    "infinity": b'{"schema":"sharpit-baseline/1","findings":[],"note":-Infinity}',
+}
+
+
+@pytest.mark.parametrize("raw", _NOT_STRICT.values(), ids=_NOT_STRICT.keys())
+def test_a_baseline_that_is_not_strict_utf_8_json_is_refused(tmp_path: Path, raw: bytes) -> None:
+    path = tmp_path / "baseline.json"
+    path.write_bytes(raw)
+
+    assert _refusal(path) == "baseline is not valid UTF-8 JSON"
+
+
+def test_a_baseline_with_text_outside_ascii_and_windows_line_ends_is_read(tmp_path: Path) -> None:
+    path = tmp_path / "baseline.json"
+    document = {"schema": "sharpit-baseline/1", "findings": [{**_rows(1)[0], "target": "caf\u00e9 \U0001f600"}]}
+    path.write_bytes(json.dumps(document, indent=2, ensure_ascii=False).replace("\n", "\r\n").encode("utf-8"))
+
+    assert [entry.target for entry in baseline.read(path).entries.values()] == ["caf\u00e9 \U0001f600"]
+
+
+def test_a_baseline_that_is_not_a_regular_file_is_refused_by_its_type(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "baseline.json"
+    path.write_text(_document([]), encoding="utf-8")
+    real = os.fstat
+
+    def _pipe(descriptor: int) -> os.stat_result:
+        fields = list(real(descriptor))
+        fields[stat.ST_MODE] = stat.S_IFIFO | 0o600
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(os, "fstat", _pipe)
+
+    assert "regular file" in _refusal(path)
+
+
+def test_a_symbolic_link_as_baseline_is_refused(tmp_path: Path) -> None:
+    real = tmp_path / "real.json"
+    real.write_text(_document([]), encoding="utf-8")
+    link = tmp_path / "baseline.json"
+    try:
+        link.symlink_to(real)
+    except OSError:
+        pytest.skip("this machine cannot create symbolic links")
+
+    assert "symbolic link" in _refusal(link)
+
+
+def test_a_named_pipe_as_baseline_is_refused_without_waiting_for_a_writer(tmp_path: Path) -> None:
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("named pipes need a POSIX platform")
+    path = tmp_path / "baseline.json"
+    os.mkfifo(path)
+    seen: list[str] = []
+    reader = threading.Thread(target=lambda: seen.append(_refusal(path)), daemon=True)
+
+    reader.start()
+    reader.join(5)
+
+    waiting = reader.is_alive()
+    if waiting:  # let the reader end: a writer that opens and closes gives it an end of file
+        os.close(os.open(path, os.O_WRONLY))
+    assert not waiting
+    assert "regular file" in seen[0]
+
+
+def test_a_directory_as_baseline_is_refused(tmp_path: Path) -> None:
+    assert _refusal(tmp_path) != ""
+
+
+# --- writing -------------------------------------------------------------------------------------------------------
+
+
+def _write_refusal(path: Path, findings: list[Finding]) -> str:
+    try:
+        baseline.write(path, findings)
+    except (OSError, ValueError) as exc:
+        return str(exc)
+    return ""
+
+
+def test_a_baseline_is_not_written_through_a_symbolic_link(tmp_path: Path) -> None:
+    victim = tmp_path / "victim.txt"
+    victim.write_text("kept", encoding="utf-8")
+    link = tmp_path / "baseline.json"
+    try:
+        link.symlink_to(victim)
+    except OSError:
+        pytest.skip("this machine cannot create symbolic links")
+
+    assert "symbolic link" in _write_refusal(link, [_finding()])
+    assert victim.read_text(encoding="utf-8") == "kept"
+
+
+@pytest.mark.parametrize(
+    ("findings", "reason"),
+    [
+        ([_finding(target=f"node {number}") for number in range(10_001)], "10,000 entries"),
+        ([Finding("R", "test-runtime", "HIGH", "node", "word " * 220_000)], "at most 1 MiB"),
+    ],
+    ids=["entries", "bytes"],
+)
+def test_a_baseline_that_could_not_be_read_back_is_not_written(
+    tmp_path: Path, findings: list[Finding], reason: str
+) -> None:
+    path = tmp_path / "baseline.json"
+    path.write_text("previous", encoding="utf-8")
+
+    assert reason in _write_refusal(path, findings)
+    assert path.read_text(encoding="utf-8") == "previous"
+
+
+def test_a_baseline_written_by_release_0_12_0_still_loads() -> None:
+    """The fixture is the unchanged output of ``--sharpit-write-baseline`` in release 0.12.0."""
+    loaded = baseline.read(FIXTURES / "sharpit-0.12.0.json")
+
+    assert Counter(entry.rule_id for entry in loaded.entries.values()) == {
+        "RAPI-DTO-002": 2,
+        "RAPI-ERR-001": 1,
+        "RAPI-NAME-001": 2,
+        "RAPI-NAME-003": 1,
+        "sharpit.max-queries": 2,
+        "sharpit.n-plus-one": 1,
+    }
+    owned = [entry for key, entry in loaded.entries.items() if key.startswith("test-runtime:")]
+    assert [re.fullmatch(r"[0-9a-f]{16}", entry.owner or "") is not None for entry in owned] == [True] * len(owned)
+
+
+def _leaking(node: str, label: str = "api-token", sink: str = "stdout"):
+    return attempt_facts(node, call=PhaseFacts(secret_outputs=[(label, sink)]))
+
+
+def _secret_finding(label: str, node: str = OWN) -> Finding:
+    return gates._secret_output_findings(_leaking(node, label).phases, node, (), ())[0]
+
+
+LEAKED = "the same declared secret still reaches that stream in another test"
+
+
+@pytest.mark.parametrize(
+    ("known", "others", "reasons"),
+    [
+        (False, [_leaking(OTHER)], [LEAKED]),
+        (True, [_leaking(OTHER)], [LEAKED]),
+        (False, [_leaking(OTHER), _clean(OTHER, attempt=2)], [LEAKED]),
+        (False, [_leaking(OTHER, sink="stderr")], []),
+        (False, [_leaking(OTHER, "other-token")], []),
+    ],
+    ids=["new-there", "existing-there", "in-a-rerun", "other-stream", "other-label"],
+)
+def test_a_secret_is_fixed_only_when_no_test_shows_it(tmp_path: Path, known: bool, others: list, reasons: list) -> None:
+    """A shared fixture's leak belongs to whichever test ran it first: gone from one test proves no fix."""
+    first, second = (_secret_finding("api-token", node) for node in (OWN, OTHER))
+    old = _baseline_of(tmp_path, first, *([second] if known else []))
+    current = [second] if reasons else []
+    result = _compare(old, _clean(OWN), *others, current=current, declared=("api-token", "other-token"))
+    assert _reasons(result) == reasons
+    assert [entry.owner for entry in result.fixed or ()] == ([] if reasons else [baseline.owner_of(OWN)])
+    assert [entry.owner for entry in result.carried] == ([baseline.owner_of(OWN)] if reasons else [])
+
+
+def test_a_label_that_is_no_longer_declared_leaves_only_its_own_entry_inconclusive(tmp_path: Path) -> None:
+    old = _baseline_of(tmp_path, _secret_finding("api-token"), _secret_finding("old-token"))
+    result = _compare(old, _clean(OWN), declared=("api-token",))
+    assert [entry.message.split("'")[1] for entry in result.fixed or ()] == ["api-token"]
+    assert _reasons(result) == [INCOMPLETE]

@@ -6,10 +6,8 @@ the panel or sharpit is read-only.
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
-from sharpit.engine.collectors.mysql.limits import READ_BUDGET, STATEMENT_TIMEOUT
 from sharpit.engine.collectors.mysql.service import (
     has_async_engine,
     mysql_report,
@@ -18,35 +16,22 @@ from sharpit.engine.collectors.mysql.service import (
     unavailable_report,
 )
 from sharpit.engine.tools import CallContext, Tool
-from sharpit.engine.tools04.hostloop import running_host_loop, wait_on_host_loop
+from sharpit.engine.tools04._dbread import ASYNC_FROM_CLI as ASYNC_FROM_CLI
+from sharpit.engine.tools04._dbread import TOOL_WAIT_TIMEOUT, read_tool
 
 _NONE: dict[str, Any] = {"type": "object", "properties": {}, "additionalProperties": False}
 
 
-ASYNC_FROM_CLI = (
-    "Reads of async engines run from the panel only: the CLI cannot reach the application's event loop, and an "
-    "async engine's pool must not be driven from a second loop."
-)
-TOOL_WAIT_TIMEOUT = READ_BUDGET + 2 * STATEMENT_TIMEOUT + 5
-
-
 def _read(call: CallContext, _args: dict[str, Any]) -> dict[str, Any]:
-    """Tool handlers run on a worker thread: the read goes to the app's loop when it is running, else a fresh one."""
-    ctx = call.ctx
-    loop = running_host_loop(call.host_loop_provider)
-    if loop is not None:
-        return summary(
-            wait_on_host_loop(
-                loop,
-                refresh_mysql(ctx),
-                TOOL_WAIT_TIMEOUT,
-                "MySQL read timed out.",
-                "MySQL read is unavailable: the application's event loop is not running.",
-            )
-        )
-    if has_async_engine(ctx):
-        return summary(unavailable_report(ASYNC_FROM_CLI))
-    return summary(asyncio.run(refresh_mysql(ctx)))
+    return read_tool(
+        call,
+        product="MySQL",
+        timeout=TOOL_WAIT_TIMEOUT,
+        refresh=refresh_mysql,
+        summarize=summary,
+        has_async=has_async_engine,
+        unavailable=unavailable_report,
+    )
 
 
 TOOLS = (

@@ -37,7 +37,7 @@ from sharpit.engine.collectors.mysql.common import (
 from sharpit.engine.collectors.mysql.common import (
     rows as _rows,
 )
-from sharpit.engine.collectors.mysql.limits import ReadBudget, RowLimits, read_one_past
+from sharpit.engine.collectors.mysql.limits import RowLimits
 from sharpit.engine.collectors.mysql.queries import (
     CAPABILITIES_SQL,
     CONSUMERS_SQL,
@@ -68,6 +68,7 @@ from sharpit.engine.collectors.mysql.queries import (
 from sharpit.engine.collectors.mysql.querytext import mysql_query_text
 from sharpit.engine.collectors.mysql.replication import collect_replication
 from sharpit.engine.collectors.mysql.settings import collect_settings
+from sharpit.engine.dbread import BUDGET_SKIPPED, ReadBudget, read_one_past
 from sharpit.engine.masking import Exposure, Masker
 
 # A collector called without the context's masker still masks (fails closed).
@@ -937,9 +938,6 @@ def collect_innodb(conn: Any, data: DataSourceData, masker: Masker = _STRICT) ->
     if len(found) != 2:
         reasons.append("Some allow-listed InnoDB counters were not reported.")
     return section_dto("innodb", status, " ".join(reasons) or None, rows=len(data.innodb))
-
-
-BUDGET_SKIPPED = "The read budget ran out before this section was read."
 
 
 def collect_all(

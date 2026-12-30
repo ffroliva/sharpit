@@ -6,6 +6,8 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+from sharpit.engine.sensors.sinks.values import MEASURES
+
 # SideEffectsService.LIMITATION_VALUES, _NETWORK and _FILES, BootUI -> sharpit (see the adaptation table, F11)
 LIMITATION_VALUES = (
     "A process row shows the command's file name only, never its arguments or its environment, which can hold "
@@ -25,6 +27,21 @@ LIMITATION_SENSORS: Mapping[str, frozenset[str]] = {
     LIMITATION_NETWORK: frozenset({"network"}),
     LIMITATION_FILES: frozenset({"files"}),
 }
+# SideEffectsAgentReport's last five keys, and what its short constructor gives them: not known, never zero
+# and the keys sharpit adds after them
+REQUEST_VALUES_UNKNOWN: Mapping[str, Any] = {
+    "requestValueMatching": None,
+    "unconfirmedSinkMatches": 0,
+    "requestsWithValues": -1,
+    "requestValuesHeld": -1,
+    "requestValueChecksSkipped": -1,
+    "requestValueChecks": -1,
+    "requestValueSqlChecks": -1,
+    "requestValuesTooShort": -1,
+    "requestValueGaps": None,
+    "requestsNotSampled": None,
+}
+REQUEST_VALUE_KEYS = tuple(REQUEST_VALUES_UNKNOWN)
 DEFAULT_LIMIT, MAX_LIMIT = 20, 500  # SideEffectsAgentReport.DEFAULT_LIMIT, SideEffectsService.MAX_LIMIT
 _REQUEST_ID = re.compile(r"[0-9a-f]{16}")
 # SideEffectsService.matches: the fields of a built row DTO a query is compared with, never ``detail``
@@ -62,6 +79,32 @@ def no_match_line(asked: str) -> str:
     return f'No row matched "{asked}": call get_side_effects without a query to list them.{clause}'
 
 
+def request_values(
+    holder: Mapping[str, int] | None, on: bool, unconfirmed: int, not_sampled: int | None
+) -> dict[str, Any]:
+    """How far request values were matched, for a reader that must tell "nothing reached a sink" from "not checked"."""
+    if holder is None:
+        return {
+            **REQUEST_VALUES_UNKNOWN,
+            "requestValueMatching": False,
+            "unconfirmedSinkMatches": unconfirmed,
+            "requestsNotSampled": not_sampled,
+        }
+    gaps = {reason: count for reason, count in holder.items() if count and reason not in MEASURES}
+    return {
+        "requestValueMatching": on,
+        "unconfirmedSinkMatches": unconfirmed,
+        "requestsWithValues": holder["requests"],
+        "requestValuesHeld": holder["values"],
+        "requestValueChecksSkipped": -1 if "sinksOff" in gaps else sum(gaps.values()),  # the calls of a sink not seen
+        "requestValueChecks": holder["checks"],
+        "requestValueSqlChecks": holder["sqlChecks"],
+        "requestValuesTooShort": holder["valuesTooShort"],
+        "requestValueGaps": gaps,
+        "requestsNotSampled": not_sampled,
+    }
+
+
 def agent_dto(
     available: bool,
     reason: str | None,
@@ -70,8 +113,9 @@ def agent_dto(
     listed: Sequence[Mapping[str, Any]],
     matched: int,
     limitations: list[str],
+    values: Mapping[str, Any] = REQUEST_VALUES_UNKNOWN,
 ) -> dict[str, Any]:
-    """``SideEffectsAgentReport``, keys in BootUI's order."""
+    """``SideEffectsAgentReport``, keys in BootUI's order, then sharpit's."""
     return {
         "available": available,
         "unavailableReason": reason,
@@ -81,4 +125,5 @@ def agent_dto(
         "rows": list(listed),
         "omitted": matched - len(listed),
         "limitations": limitations,
+        **values,
     }

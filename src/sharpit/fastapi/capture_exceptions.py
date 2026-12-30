@@ -25,9 +25,11 @@ if TYPE_CHECKING:
     from sharpit.engine.capture.correlation import RequestInfo
     from sharpit.engine.capture.exceptions import ExceptionStore
     from sharpit.engine.context import SharpitContext
+    from sharpit.engine.masking import Masker
     from sharpit.fastapi.capture import CaptureWiring
 
 HOOK_EXCEPTION_HANDLERS = "exception-handlers"
+_STANDARD_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"})
 MAX_MOUNT_DEPTH = 32  # a sub-app mounted inside itself must not loop the walk
 
 
@@ -58,6 +60,16 @@ def record_exception(
     _record_binding_exception(store, exc, source, info, thread, ctx, host_app)
 
 
+def _binding_template(info: RequestInfo | None, host_app: object, masker: Masker) -> str | None:
+    if info is None:
+        return None
+    if info.template is not None:
+        return info.template()
+    if info.scope is None:
+        return None
+    return route_template(info.scope, str(info.scope.get("root_path", "")), host_app, masker)
+
+
 def _record_binding_exception(
     store: ExceptionStore,
     exc: Exception,
@@ -74,13 +86,9 @@ def _record_binding_exception(
         return
 
     full = ctx is not None and ctx.settings.expose_values.value == "FULL"
-    template = (
-        route_template(info.scope, str(info.scope.get("root_path", "")), host_app)
-        if info is not None and info.scope is not None
-        else None
-    )
+    template = None if full else _binding_template(info, host_app, store.masker)
     record_info = info
-    if template is not None and info is not None and not full:
+    if template is not None and info is not None:
         record_info = replace(info, path=template)
     route = route_for_scope(info.scope if info is not None else None, host_app)
     message, diagnostics, truncated = validation_details(exc, route, full)
@@ -124,20 +132,37 @@ def _mount_prefix(routes: Iterable[object], path: str, below: str) -> str | None
     return None
 
 
-def route_template(scope: Scope, root_path: str, app: object) -> str | None:
-    """The matched route's template behind the templates of its mounts, only when it matches the real path; ``None``
-    (the masked path) otherwise: FastAPI 0.16x's ``route.path`` has no ``include_router`` prefix."""
-    template = getattr(scope.get("route"), "path", None)
+def route_template(scope: Scope, root_path: str, app: object, masker: Masker) -> str | None:
+    """The matched route's template behind the templates of its mounts, masked as a request path is, only when it
+    matches the real path; ``None`` (the masked path) otherwise, and for a method no one declared: a router names the
+    route it refused, and only the client limits how many methods there are. FastAPI 0.16x's ``route.path`` has no
+    ``include_router`` prefix: the context it leaves in the scope for that route has it."""
+    route = scope.get("route")
+    state = scope.get("fastapi")
+    context = cast("dict[str, Any]", state).get("effective_route_context") if isinstance(state, dict) else None
+    template = getattr(context if getattr(context, "original_route", None) is route else route, "path", None)
     if not isinstance(template, str):
         return None
     below = route_path(scope)
     try:
+        if (method := scope["method"]) not in _STANDARD_METHODS and method not in (getattr(route, "methods", ()) or ()):
+            return None
         prefix = _mount_prefix(
             getattr(app, "routes", ()), route_path({"path": scope["path"], "root_path": root_path}), below
         )
-        return None if prefix is None or _template_regex(template).match(below) is None else prefix + template
+        if prefix is None or _template_regex(template).match(below) is None:
+            return None
+        return masker.mask_request_path(prefix + template)  # the match above needs the raw template
     except Exception:  # noqa: BLE001 - a drifted router or a custom route degrades to the masked path; the row stays
         return None
+
+
+def no_route(scope: Scope, status: int) -> bool:
+    """Whether a request without a template got its 404 because no declared route matched. The application's router
+    writes ``router`` into the scope, then ``endpoint`` when a route or a mount takes the request. Anything else may
+    hide a route that answered 404 itself: a middleware that hands on a copy of the scope, or one inside a mounted
+    application. A middleware that answers before the router looks the same as the first."""
+    return status == 404 and "router" in scope and "endpoint" not in scope
 
 
 def _wrapped_key(key: object) -> bool:

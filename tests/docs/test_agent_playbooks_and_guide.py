@@ -373,3 +373,18 @@ def test_all_cited_rule_ids_exist_in_rule_registries(file_path: Path) -> None:
         return
     unknown = rule_ids - ALL_REGISTERED_RULE_IDS
     assert not unknown, f"File {file_path.name} cites unknown rule ids: {sorted(unknown)}"
+
+
+def test_playbooks_and_guide_describe_the_shared_review_candidate_default() -> None:
+    for root_str in ("skills/sharpit", "plugins/sharpit/skills/sharpit"):
+        checkup = " ".join(
+            (ROOT / root_str / "references" / "playbooks" / "application-checkup.md")
+            .read_text(encoding="utf-8")
+            .split()
+        )
+        assert "omits kinds including repeated SELECTs" not in checkup
+        assert "review candidates" in checkup
+        assert "4xx exception summaries" in checkup
+    guide = " ".join(AI_AGENTS_DOC.read_text(encoding="utf-8").split())
+    assert "repeated SELECTs that are omitted from the default view" not in guide
+    assert "review-candidate" in guide

@@ -7,7 +7,7 @@ import posixpath
 import re
 import threading
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, MutableMapping
 from dataclasses import dataclass
 from typing import Any, cast
 from urllib.parse import quote, unquote, urlsplit
@@ -240,6 +240,51 @@ def _task_done(task: asyncio.Task[Any], on_complete: Callable[[], None]) -> None
 
 
 _PENDING_TASKS: set[asyncio.Task[Any]] = set()
+_CANCELLATION_TURNS = 20  # of the event loop, for host code that ends at its cancellation without a further wait
+
+
+def _hold(task: asyncio.Task[Any], on_complete: Callable[[], None]) -> None:
+    """Reference a host task until it ends (the loop does not), then retrieve its exception."""
+    _PENDING_TASKS.add(task)
+
+    def finish(completed: asyncio.Task[Any]) -> None:
+        _PENDING_TASKS.discard(completed)
+        _task_done(completed, on_complete)
+
+    task.add_done_callback(finish)
+
+
+async def await_host[T](
+    call: Awaitable[T], budget: asyncio.Timeout, on_complete: Callable[[], None] = lambda: None
+) -> T:
+    """``await call`` inside ``budget``, but a cancellation does not wait for host code that catches it and waits on.
+
+    anyio 4.17.0 does that while a worker thread runs. What ends within a few turns of the loop after ``budget``
+    expired still counts; anything else runs on detached. ``on_complete`` runs when the call has really ended.
+    """
+
+    async def run() -> T:
+        return await call
+
+    caller = cast("asyncio.Task[Any]", asyncio.current_task())
+    requests = caller.cancelling()
+    # a coroutine is the task itself: cancelled before its first step inside run(), it would never be awaited
+    task = asyncio.create_task(call if asyncio.iscoroutine(call) else run())
+    _hold(task, on_complete)
+    try:
+        await asyncio.wait({task})
+    except asyncio.CancelledError:
+        task.cancel()
+        # the caller itself was cancelled, perhaps in the same turn as the one request of budget
+        if not budget.expired() or caller.cancelling() - requests > 1:
+            raise
+        for _ in range(_CANCELLATION_TURNS):
+            if task.done():
+                break
+            await asyncio.sleep(0)
+        if not task.done():
+            raise
+    return task.result()
 
 
 def _probe_scope(request: ProbeRequest, caller_scope: Mapping[str, Any], host_root_path: str) -> dict[str, Any]:
@@ -311,31 +356,39 @@ def _detach_timed_out(
 ) -> bool:
     """Cancel a timed-out host task and keep it referenced until it ends; True when it now owns the slot release."""
     _cancel_host(cancel_host, task)
-    _PENDING_TASKS.add(task)
-    if on_complete is None:
-        task.add_done_callback(lambda completed: _PENDING_TASKS.discard(completed))
-        return False
-
-    def finish(completed: asyncio.Task[Any]) -> None:
-        _PENDING_TASKS.discard(completed)
-        _task_done(completed, on_complete)
-
-    task.add_done_callback(finish)
-    return True
+    _hold(task, on_complete or (lambda: None))
+    return on_complete is not None
 
 
-class _Channel:
-    """The probe's ASGI ``receive``/``send`` pair: one request body, then a response capped at ``max_body`` bytes."""
+class RequestChannel:
+    """The ASGI ``receive``/``send`` of an in-process request.
 
-    def __init__(self, request_body: bytes, max_body: int) -> None:
+    ``receive`` gives the request once, then a disconnect when ``finished`` is set, which ``send`` does when the
+    response has ended. A subclass records the response in ``_record``.
+    """
+
+    def __init__(self, request_body: bytes = b"") -> None:
         self.request_body = request_body
-        self.max_body = max_body
-        self.sent_body = bytearray()
-        self.headers: list[tuple[bytes, bytes]] = []
-        self.status = 0
-        self.truncated = False
         self.finished = asyncio.Event()
         self._first_receive = True
+        self._trailers_announced = False
+
+    async def send(self, message: MutableMapping[str, Any]) -> None:
+        self._record(message)
+        if message["type"] == "http.response.start":
+            self._trailers_announced = message.get("trailers", False)
+        elif message["type"] == "http.response.body":
+            if message.get("more_body", False):
+                # a handler that streams without a pause must give up the loop, or the time limit cannot fire; no
+                # other message yields, so an answer that is already late is still read whole
+                await asyncio.sleep(0)
+            elif not self._trailers_announced:
+                self.finished.set()
+        elif message["type"] == "http.response.trailers":
+            self.finished.set()
+
+    def _record(self, message: MutableMapping[str, Any]) -> None:
+        raise NotImplementedError
 
     async def receive(self) -> dict[str, Any]:
         if self._first_receive:
@@ -344,7 +397,19 @@ class _Channel:
         await self.finished.wait()
         return {"type": "http.disconnect"}
 
-    async def send(self, message: dict[str, Any]) -> None:  # NOSONAR - ASGI send protocol requires a coroutine
+
+class _Channel(RequestChannel):
+    """The probe's channel: one request body, then a response capped at ``max_body`` bytes."""
+
+    def __init__(self, request_body: bytes, max_body: int) -> None:
+        super().__init__(request_body)
+        self.max_body = max_body
+        self.sent_body = bytearray()
+        self.headers: list[tuple[bytes, bytes]] = []
+        self.status = 0
+        self.truncated = False
+
+    def _record(self, message: MutableMapping[str, Any]) -> None:
         if message["type"] == "http.response.start":
             self.status = message["status"]
             self.headers = list(message.get("headers", []))

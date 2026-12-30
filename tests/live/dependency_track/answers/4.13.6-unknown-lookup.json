@@ -1,0 +1,6 @@
+{
+  "request": "GET /api/v1/project/lookup?name=absent&version=1",
+  "status": 404,
+  "total": null,
+  "body": "The project could not be found."
+}

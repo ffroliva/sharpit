@@ -34,7 +34,10 @@ def _at(m: MiddlewareFacts, kind: str, message: str, severity: Severity | None =
     if m.mount is None:
         return Violation(kind, message, severity=severity)
     return Violation(
-        f"{kind} at {m.mount}", message.replace(kind, f"{kind} on the app mounted at {m.mount}", 1), severity=severity
+        f"{kind} at {m.mount}",
+        message.replace(kind, f"{kind} on the app mounted at {m.mount}", 1),
+        severity=severity,
+        scope=m.mount,
     )
 
 
@@ -323,4 +326,18 @@ RULES: tuple[SecurityRule, ...] = (
         ),
         _proxy_any,
     ),
+)
+
+# judge the middleware stacks only, so a mounted application without readable routes hides nothing of the root's
+MIDDLEWARE_RULES = frozenset(
+    {
+        "SEC-SESSION-002",
+        "SEC-SESSION-004",
+        "SEC-SESSION-008",
+        "SEC-CORS-001",
+        "SEC-CORS-002",
+        "SEC-CORS-006",
+        "SEC-FAPI-001",
+        "SEC-FAPI-003",
+    }
 )

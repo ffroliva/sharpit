@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import gc
+from collections.abc import Callable
+from typing import Any
 
 from sharpit.engine.context import SharpitContext
 from sharpit.engine.lowfootprint import LowFootprintService
-from sharpit.engine.tools import COMMANDS, TOOLS
+from sharpit.engine.tools import COMMANDS, RESUME_HINT, TOOLS, CallContext, Tool, call_tool
 from sharpit.settings import load_settings
 
 
@@ -155,3 +157,93 @@ def test_resume_recording_refusal_matches_bootui_hint() -> None:
             )
         else:
             raise AssertionError(f"{name} ran while low-footprint was active")
+
+
+# --- the notice on the result of a tool whose evidence is paused (McpLowFootprint.decorate) -------------------------
+
+PAYLOAD: dict[str, Any] = {"total": 0, "pools": []}
+
+
+class Hook:
+    def __init__(self, name: str, failure: str | None = None) -> None:
+        self.name, self.failure = name, failure
+
+    def suspend(self) -> None:
+        if self.failure:
+            raise RuntimeError(self.failure)
+
+    def resume(self) -> None:
+        return None
+
+
+def _held(*hooks: Hook) -> tuple[CallContext, LowFootprintService]:
+    settings = load_settings({"enabled": "ON", "show_banner": False, "config_scan": False}, {})
+    ctx = SharpitContext(settings=settings, activation=None, introspector=None)  # type: ignore[arg-type]
+    for hook in hooks:
+        ctx.capture.hooks.register(hook)
+    return CallContext(ctx, {}), ctx.lazy("low-footprint", lambda: LowFootprintService(ctx.capture.hooks))
+
+
+def _read(
+    call: CallContext, name: str = "get_database_connection_pool_sizing", during: Callable[[], object] = lambda: None
+) -> dict[str, Any]:
+    def handler(_call: CallContext, _args: dict[str, Any]) -> dict[str, Any]:
+        during()
+        return dict(PAYLOAD)
+
+    schema = {"type": "object", "properties": {}, "additionalProperties": False}
+    return call_tool(call, name, {}, via="mcp", tools=(Tool(name, name, schema, "overview", False, handler),))
+
+
+# ported: McpLowFootprintTests.mappedPanelReadsAndControlsKeepTheirPayloadAndIdentifyTheActualPausedSource
+def test_a_mapped_read_keeps_its_payload_and_names_only_its_own_paused_captures() -> None:
+    call, service = _held(Hook("runtime-journal"), Hook("log-handler"), Hook("sqla-listeners"))
+    service.suspend()
+    answer = _read(call)
+    assert answer.pop("lowFootprint", None) == {
+        "active": True,
+        "paused": True,
+        "sinceEpochMillis": service.since_epoch_millis,
+        "components": ["runtime-journal", "sqla-listeners"],
+        "warnings": [],
+        "hint": RESUME_HINT,
+    }
+    assert answer == PAYLOAD
+
+
+# ported: McpLowFootprintTests.inactiveModeAndUnaffectedJvmConfigurationAndAgentReadsAreUntouched
+def test_an_inactive_mode_and_an_unmapped_tool_leave_the_payload_alone() -> None:
+    call, service = _held(Hook("runtime-journal"))
+    assert _read(call) == PAYLOAD
+    service.suspend()
+    assert _read(call, "get_health") == PAYLOAD
+
+
+# ported: McpLowFootprintTests.absentComponentsAreNotInventedAndFailedSuspensionsAreNotCalledPaused
+def test_an_absent_capture_is_not_invented() -> None:
+    call, service = _held(Hook("log-handler"))
+    service.suspend()
+    assert _read(call) == PAYLOAD
+
+
+# ported: McpLowFootprintTests.absentComponentsAreNotInventedAndFailedSuspensionsAreNotCalledPaused
+def test_a_capture_that_could_not_be_paused_is_not_called_paused() -> None:
+    call, service = _held(Hook("runtime-journal", "pass" + "word=not-shown"))
+    service.suspend()
+    notice = _read(call).get("lowFootprint", {})
+    assert notice.get("paused") is False
+    assert [warning.partition(": ")[0] for warning in notice["warnings"]] == ["runtime-journal"]
+    assert "not-shown" not in notice["warnings"][0]
+    assert "not a quiet application" not in notice["hint"]
+
+
+# ported: McpLowFootprintTests.enablingDuringAReadMarksItsPotentiallyIncompleteEvidence
+def test_enabling_during_a_read_marks_its_evidence() -> None:
+    call, service = _held(Hook("runtime-journal"))
+    assert _read(call, during=service.suspend).get("lowFootprint", {}).get("paused") is True
+
+
+def test_disabling_during_a_read_marks_its_evidence() -> None:
+    call, service = _held(Hook("runtime-journal"))
+    service.suspend()
+    assert _read(call, during=service.resume).get("lowFootprint", {}).get("paused") is True

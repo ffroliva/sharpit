@@ -18,11 +18,12 @@ from typing import Any, cast
 
 from sharpit.engine import otel
 from sharpit.engine.capture.correlation import INTERNAL, REQUEST
-from sharpit.engine.capture.exceptions import class_name
+from sharpit.engine.capture.exceptions import class_name, without_cut_word
 from sharpit.engine.capture.journal import REENTRANT, JournalSink
 from sharpit.engine.capture.lockfree import LockFreeHandler
 from sharpit.engine.capture.streams import LineStream
 from sharpit.engine.masking import Masker
+from sharpit.engine.outgoing import HANDLES, outgoing
 from sharpit.engine.sqltext import Dialect, error_text, is_database_exception, log_statement
 
 LINE_KEYS = ("timestamp", "level", "logger", "message", "thread", "messageOmitted")  # BootUI LogLineDto, record order
@@ -95,12 +96,20 @@ class LogTailBuffer:
         return int(seq) if nonce == self.boot_nonce and seq.isascii() and seq.isdecimal() else None
 
 
-async def log_events(buffer: LogTailBuffer, after: int | None) -> AsyncIterator[tuple[str, str | None, str]]:
+def shown_line(line: dict[str, Any], masker: Masker) -> dict[str, Any]:
+    """The line as an output shows it: its message is kept masked, the name of its thread is masked here."""
+    return {**line, "thread": line["thread"] and masker.mask_name(line["thread"])}
+
+
+async def log_events(
+    buffer: LogTailBuffer, after: int | None, masker: Masker
+) -> AsyncIterator[tuple[str, str | None, str]]:
     """SSE events ``(event, id, data)`` for the log stream: the replay after ``after``, then live lines."""
     subscription = buffer.stream.subscribe(asyncio.get_running_loop(), after)
     try:
         async for seq, line in subscription:
-            yield "log", f"{buffer.boot_nonce}-{seq}", json.dumps(line, ensure_ascii=False, separators=(",", ":"))
+            shown = outgoing(shown_line(line, masker), masker, HANDLES["get_log_tail"])
+            yield "log", f"{buffer.boot_nonce}-{seq}", json.dumps(shown, ensure_ascii=False, separators=(",", ":"))
     finally:
         subscription.close()
 
@@ -250,12 +259,17 @@ class SharpitLogHandler(LockFreeHandler):
         family = self.application()
         return Dialect.UNSUPPORTED if family is None else family
 
-    def _masked(self, engine_log: bool, message: str, dialect: Dialect, limit: int = 4 * MAX_MESSAGE) -> str | None:
+    def _masked(
+        self, engine_log: bool, message: str, dialect: Dialect, limit: int = 4 * MAX_MESSAGE, cap: int = MAX_MESSAGE
+    ) -> str | None:
         # mask before the cut so a cut cannot hide a secret; the generous pre-cut bounds the regex work
         shown = message[:limit]
         # capture on shows a known dialect's raw text, but never one sharpit cannot read (owner, item 7)
         statement = engine_log and (not self.masker.capture_parameters or dialect is Dialect.UNSUPPORTED)
-        return log_statement(self.masker, shown, dialect) if statement else error_text(self.masker, shown, dialect)
+        render = log_statement if statement else error_text
+        masked = render(self.masker, shown, dialect)
+        # ``>=``: a cached template arrives cut at the limit
+        return without_cut_word(masked, cap) if masked and len(message) >= limit else masked
 
     def _offer_journal(self, record: logging.LogRecord) -> None:
         """BootUI ``RuntimeJournalLogAppender.append``: a WARN-or-above record becomes one ``log`` event. Built here,
@@ -315,7 +329,7 @@ class SharpitLogHandler(LockFreeHandler):
         }
 
     def _template(self, text: str, engine_log: bool, dialect: Dialect) -> str | None:
-        masked = self._masked(engine_log, text, dialect, MAX_TEMPLATE + TEMPLATE_MARGIN)
+        masked = self._masked(engine_log, text, dialect, MAX_TEMPLATE + TEMPLATE_MARGIN, MAX_TEMPLATE)
         return None if masked is None else masked[:MAX_TEMPLATE]
 
     def _cached_template(self, text: str, engine_log: bool, dialect: Dialect, masker_state: object) -> str | None:

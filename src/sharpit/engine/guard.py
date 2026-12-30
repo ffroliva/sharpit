@@ -65,11 +65,15 @@ _FORWARDED_HEADERS = frozenset(
 
 def has_forwarding_header(headers: Mapping[str, str]) -> bool:
     """True when any header name (lower case) says the request came through a layer that knows the caller's address."""
-    return any(
+    return any(map(_is_forwarding_name, headers))
+
+
+@lru_cache(maxsize=256)  # by name alone, which repeats on every request; a header value never comes here
+def _is_forwarding_name(name: str) -> bool:
+    return (
         name in _FORWARDED_HEADERS
         or name.startswith(_FORWARDED_PREFIXES)
-        or (name.endswith(_FORWARDED_SUFFIXES) and _FORWARDED_NAME.search(name))
-        for name in headers
+        or (name.endswith(_FORWARDED_SUFFIXES) and _FORWARDED_NAME.search(name) is not None)
     )
 
 
@@ -216,10 +220,17 @@ def _is_blank(value: str | None) -> bool:
     return value is None or all(c in _BLANK for c in value)
 
 
+# the peer of almost every request to a local console, parsed once. A fixed table, not a cache: a proxy-aware server
+# takes the peer from a request header, and no header value is kept
+_LOOPBACK_LITERALS: Mapping[str, _IpAddress] = {text: ipaddress.ip_address(text) for text in ("127.0.0.1", "::1")}
+
+
 def _parse_ip(value: str | None) -> _IpAddress | None:
     """Numeric IP literal only (never DNS); IPv4-mapped IPv6 unwraps to IPv4, as Java's InetAddress does."""
     if not value:
         return None
+    if type(value) is str and (loopback := _LOOPBACK_LITERALS.get(value)) is not None:  # a server may send any type
+        return loopback
     try:
         address = ipaddress.ip_address(value)  # no trimming: Java's getByName rejects padded input too
     except ValueError:

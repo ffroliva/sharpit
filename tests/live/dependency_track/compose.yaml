@@ -1,0 +1,21 @@
+# A throwaway Dependency-Track API server: no frontend, embedded database in memory, reachable from this machine only.
+#
+#     docker compose -f tests/live/dependency_track/compose.yaml up -d
+#     python tests/live/dependency_track/seed.py http://127.0.0.1:8081 --check tests/live/dependency_track/answers
+#     docker compose -f tests/live/dependency_track/compose.yaml down -v
+services:
+  apiserver:
+    image: ${DEPENDENCY_TRACK_IMAGE:-dependencytrack/apiserver:4.13.6@sha256:74bb6e9d82a4370930085934b4a4089864fefc7c65fcd180b45b045f7671c3d6}
+    environment:
+      EXTRA_JAVA_OPTIONS: -Xmx2g
+      SYSTEM_REQUIREMENT_CHECK_ENABLED: "false"
+      # A proxy that nothing listens on. About a minute after its start the server downloads the vulnerability
+      # databases; through this address each download fails at once.
+      ALPINE_HTTP_PROXY_ADDRESS: 127.0.0.1
+      ALPINE_HTTP_PROXY_PORT: "9"
+      ALPINE_HTTPS_PROXY_ADDRESS: 127.0.0.1
+      ALPINE_HTTPS_PROXY_PORT: "9"
+    tmpfs:
+      - /data:uid=1000,gid=1000,size=1g
+    ports:
+      - 127.0.0.1:${DEPENDENCY_TRACK_PORT:-8081}:8080

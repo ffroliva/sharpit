@@ -7,20 +7,18 @@ from . import (
     ai,
     architecture,
     cache,
-    claude_code,
     code_inventory,
     code_paths,
-    copilot,
     data,
     database_advisor,
     dev_services,
     email,
     fastapi,
     fastapi_security,
-    github,
     java_agent,
     metrics,
     mysql,
+    oracle,
     postgresql,
     profile_diff,
     runtime_insights,
@@ -39,6 +37,7 @@ IMPLEMENTED = {
     "transactions": transactions.IMPLEMENTED,
     "postgresql": postgresql.IMPLEMENTED,
     "mysql": mysql.IMPLEMENTED,
+    "oracle": oracle.IMPLEMENTED,
     "traces": traces.IMPLEMENTED,
     "security": security.IMPLEMENTED,
     "security-logs": security_logs.IMPLEMENTED,
@@ -51,9 +50,6 @@ IMPLEMENTED = {
     "startup": startup.IMPLEMENTED,
     "profile-diff": profile_diff.IMPLEMENTED,
     "scheduled": scheduled.IMPLEMENTED,
-    "copilot": copilot.IMPLEMENTED,
-    "claude-code": claude_code.IMPLEMENTED,
-    "github": github.IMPLEMENTED,
     "ai": ai.IMPLEMENTED,
     "java-agent": java_agent.IMPLEMENTED,
     "code-inventory": code_inventory.IMPLEMENTED,
@@ -69,6 +65,9 @@ PANEL_04_IDS = tuple(IMPLEMENTED)
 # panels with per-panel route/tool modules (fastapi/routes/<id>.py, engine/tools04/<id>.py): every 0.4 id plus the
 # existing sql-trace panel, which A-sqltrace-insights extends without editing shared files
 MODULE_PANEL_IDS = (*PANEL_04_IDS, "sql-trace")
+# panels with per-panel tool modules (engine/tools04/<id>.py): also a panel that adds tools without a separate route
+# module under fastapi/routes/
+TOOL_MODULE_IDS = (*MODULE_PANEL_IDS, "database-connection-pools")
 
 
 def module_implemented(panel_id: str) -> bool:
@@ -79,7 +78,7 @@ def module_implemented(panel_id: str) -> bool:
 def tool_definitions() -> tuple[tuple[Any, ...], dict[str, str]]:
     tools: list[Any] = []
     commands: dict[str, str] = {}
-    for panel_id in MODULE_PANEL_IDS:
+    for panel_id in TOOL_MODULE_IDS:
         if not module_implemented(panel_id):
             continue
         module = import_module(f"sharpit.engine.tools04.{panel_id.replace('-', '_')}")

@@ -31,7 +31,9 @@ from sharpit.engine.sqltext import load_key
 from sharpit.engine.testsession import gates as gates
 from sharpit.engine.testsession import outcome
 from sharpit.engine.testsession.facts import SessionFacts
+from sharpit.engine.testsession.redact import Redactor
 from sharpit.engine.testsession.sink import TestSessionSink, report_masker_warnings
+from sharpit.pytest_plugin import secret_output
 from sharpit.pytest_plugin.apps import (
     load_app as _load_app,
 )
@@ -138,10 +140,12 @@ class _State:
     partial_collected: int | None = None
     partial_run_count: int = 0
     partial_selection: bool = False
+    partial_uncollected: bool = False
     worker_partial_facts: list[dict[str, Any]] | None = None
     partial: bool = False
     baseline_carried: tuple[Any, ...] = ()
     marker_usage_error: str | None = None
+    redact: Redactor | None = None  # None: nothing is declared
 
 
 def _state(config: Any) -> _State | None:
@@ -164,18 +168,22 @@ def pytest_configure(config: Any) -> None:
     try:
         options = resolve(config)
     except (TypeError, ValueError) as exc:
-        raise pytest.UsageError(f"sharpit: {exc}") from exc
+        raise secret_output.usage_error(f"sharpit: {exc}", ()) from exc  # resolve took the values out
     if options.enabled:
         try:
             _validate_activation()
         except ValueError as exc:
-            raise pytest.UsageError(str(exc)) from exc
+            raise secret_output.usage_error(str(exc), options.canaries) from exc
         try:
             _attach(config)  # also covers pytester.runpytest_inprocess, where initial conftests already ran
         except pytest.UsageError:
             raise
         except Exception as exc:  # noqa: BLE001
             _record_config_hook_failure(config, exc)
+            # without a state nothing judges the gate; the controller counts such a worker as missing
+            if options.runtime_gate and _state(config) is None and not hasattr(config, "workerinput"):
+                text = f"sharpit: the runtime gate could not start ({type(exc).__name__})"
+                raise secret_output.usage_error(text, options.canaries) from None
 
 
 @pytest.hookimpl(trylast=True)  # after -k, -m and --deselect: only the selected items are validated
@@ -187,13 +195,14 @@ def pytest_collection_modifyitems(config: Any, items: list[Any]) -> None:
         for item in items:
             budget_for(item, options.max_queries, require_reason=options.require_reason)
     except pytest.UsageError as exc:
+        error = secret_output.usage_error(str(exc), options.canaries)
         if (state := _state(config)) is not None:
-            state.marker_usage_error = str(exc)
+            state.marker_usage_error = str(error)
         if hasattr(config, "workerinput"):
             # Let xdist complete its scheduling handshake with an empty collection.
             items.clear()
             return
-        raise
+        raise error from None
 
 
 def _validate_activation() -> list[str]:
@@ -237,7 +246,7 @@ def _source_state(sink: TestSessionSink, sql_attached: bool) -> None:
     else:
         source.update(details)
     facts.preexisting = sqlite.preexisting_connections()
-    facts.aliases = sqlite.early_aliases()
+    facts.aliases = [*sqlite.early_aliases(), *sqlite.early_holders()]
 
 
 def _record_sqlalchemy_source(state: _State) -> None:
@@ -266,19 +275,19 @@ def _attach(config: Any) -> None:
     try:
         warnings = _validate_activation()
     except ValueError as exc:
-        raise pytest.UsageError(str(exc)) from exc
+        raise secret_output.usage_error(str(exc), options.canaries) from exc
     worker = getattr(config, "workerinput", {}).get("workerid", "master")
-    sink = TestSessionSink(worker)
+    sink = TestSessionSink(worker, runtime_gate=bool(options.runtime_gate))
     sink.configure_http(options.http_required_headers, options.http_expected_statuses)
     settings = load_settings({}, os.environ)
     loaded_baseline = None
-    try:
-        from sharpit.engine.testsession import baseline as baseline_io
+    from sharpit.engine.testsession import baseline as baseline_io
 
+    try:
         loaded_baseline = baseline_io.read(options.baseline) if options.baseline else None
     except (OSError, ValueError, RecursionError) as exc:
         # fails closed: the session runs and the unusable baseline is an unknown reason (never sharpit off)
-        reason = f"baseline unusable: {exc}"
+        reason = f"{baseline_io.UNUSABLE}: {exc}"
         sink.facts.sources.append({"name": "baseline", "attached": False, "reason": reason, "limitations": []})
     sink.facts.warnings.extend(warnings)
     sink.facts.warnings.extend(report_masker_warnings(os.environ))
@@ -311,6 +320,7 @@ def _attach(config: Any) -> None:
         (),
         -1,
         worker_partial_facts=[],
+        redact=secret_output.redactor(options.canaries),
     )
     _active_state = state
     setattr(config, _STATE_ATTR, state)
@@ -370,10 +380,21 @@ def pytest_load_initial_conftests(early_config: Any, parser: Any, args: list[str
         raise
 
 
+def _start_secret_gate(config: Any, state: _State) -> None:
+    if not (canaries := state.options.canaries):
+        return
+    for plugin in ("capturemanager", "logging-plugin"):
+        if not config.pluginmanager.has_plugin(plugin):
+            text = f"sharpit: {secret_output.INI} needs pytest's {plugin} plugin; is it disabled with -p no:{plugin}?"
+            raise secret_output.usage_error(text, canaries)
+    state.sink.facts.sources.append(secret_output.source(config.option.capture))
+
+
 def pytest_sessionstart(session: Any) -> None:
     state = _state(session.config)
     if state is None:
         return
+    _start_secret_gate(session.config, state)
     key_errors: list[OSError | ValueError] = []
     try:
         identity_key = (
@@ -637,7 +658,9 @@ def _collect_worker_data(state: _State, node: Any, error: Any) -> None:
     else:
         from sharpit.engine.testsession.facts import SessionFacts
 
-        state.parts.append(SessionFacts.from_json(data))
+        part = SessionFacts.from_json(data)
+        secret_output.keep_identities(state, part, received=True)
+        state.parts.append(part)
 
 
 def pytest_unconfigure(config: Any) -> None:

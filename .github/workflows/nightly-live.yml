@@ -2,7 +2,24 @@ name: nightly-live
 # The server oracle and the live fuzz on a version matrix (design section 8, plan Task 20): what a real server returned
 # reaches no output, on more versions than the `live` job's one each. A schedule fires only from the default branch;
 # until a merge puts this file there, it runs by hand (`gh workflow run nightly-live.yml --ref <branch>`).
+# The Oracle panel has its live tests here and not in ci.yml, whose pull request runs get no further job. A push that touches what it
+# reads runs that job only, and so does `-f oracledb_only=true`.
 on:
+  push:
+    branches: [main, mvp, "release/**"]
+    paths:
+      - "src/sharpit/engine/collectors/oracle/**"
+      - "src/sharpit/engine/tools04/_dbread.py"
+      - "src/sharpit/engine/tools04/oracle.py"
+      - "src/sharpit/fastapi/routes/oracle.py"
+      - "src/sharpit/engine/sqla/readonly.py"
+      - "src/sharpit/engine/dbread.py"
+      - "src/sharpit/engine/masking.py"
+      - "tests/live/conftest.py"
+      - "tests/live/test_oracledb_panel.py"
+      - "tests/live/sql/**"
+      - ".github/workflows/nightly-live.yml"
+      - "uv.lock"
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
@@ -10,12 +27,17 @@ on:
       strings:
         description: Strings per fuzz session
         default: "100000"
+      oracledb_only:
+        description: Run only the Oracle Database Free job
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   server:
+    if: ${{ github.event_name != 'push' && !inputs.oracledb_only }}
     runs-on: ubuntu-latest # Linux only: GitHub's Windows runners cannot run Linux containers
     timeout-minutes: 90
     strategy:
@@ -43,7 +65,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
+        with: # zizmor: ignore[cache-poisoning]
           enable-cache: true
       - run: uv python install 3.14
       - run: uv sync --locked --extra test --python 3.14 # NOSONAR - installs sharpit from source for the live tests
@@ -80,3 +102,71 @@ jobs:
             live.xml
             fuzz-*.jsonl
           retention-days: 14
+
+  oracledb:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      IMAGE: gvenzl/oracle-free:23.26.4-slim-faststart@sha256:cebd977833411a42170777d8e9ccf616a028a2bb137ae96498354ab6c7510268
+    steps:
+      - name: Start the server with a password of this run
+        shell: bash
+        run: |
+          password="P$(openssl rand -hex 12)"
+          echo "::add-mask::$password"
+          ORACLE_PASSWORD="$password" docker run --detach --name oracledb --publish 127.0.0.1:1521:1521 \
+            --env ORACLE_PASSWORD --health-cmd healthcheck.sh --health-interval 5s --health-timeout 5s \
+            --health-retries 60 "$IMAGE"
+          docker image inspect --format 'Unpacked image: {{.Size}} bytes' "$IMAGE"
+          echo "SHARPIT_LIVE_ORACLEDB_URL=oracle+oracledb://system:$password@127.0.0.1:1521/?service_name=FREEPDB1" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with: # zizmor: ignore[cache-poisoning]
+          enable-cache: true
+      - run: uv python install 3.14
+      - run: uv sync --locked --extra test --python 3.14 # NOSONAR - installs sharpit from source for the live tests
+      - name: Wait until the server is healthy
+        shell: bash
+        run: |
+          for _ in $(seq 150); do
+            if [ "$(docker inspect --format '{{.State.Health.Status}}' oracledb)" = healthy ]; then exit 0; fi
+            sleep 2
+          done
+          docker logs --tail 50 oracledb
+          exit 1
+      - name: Oracle panel
+        run: >-
+          uv run --no-sync pytest tests/live/test_a_server_answers.py tests/live/test_oracledb_panel.py --live -n 0
+          -k oracledb -rP --durations=15 --junitxml=oracledb.xml
+      - name: Require executed Oracle panel tests, without skips
+        if: always()
+        run: >-
+          uv run --no-sync python scripts/ci/check_live_tests.py oracledb.xml --require
+          test_a_server_answers=1
+          test_the_reader_collects_every_section_without_literals_and_compares_two_reads=2
+          test_an_account_without_grants_reads_its_own_tables_and_no_false_zeros=2
+          test_an_account_in_another_schema_does_not_report_its_own_segments=2
+          test_a_connection_to_the_root_container_reports_each_metric_once=2
+          test_an_application_serves_one_read_over_http_mcp_and_the_command_line=2
+          test_an_application_with_a_read_only_or_disabled_panel_never_asks_the_server=2
+          test_the_server_refuses_an_insert_inside_the_read_and_takes_it_outside=2
+          test_without_the_read_only_statement_the_insert_runs=2
+          test_the_transaction_and_the_connections_of_the_application_survive_a_read=2
+          test_a_read_that_times_out_gives_the_same_connection_back_in_order=2
+          test_no_secret_of_another_session_stands_in_the_report=2
+          test_a_long_statement_is_cut_by_its_bytes_and_keeps_its_numbers=8
+          test_a_client_name_that_the_server_cut_is_hidden_and_the_other_sessions_stay=2
+          test_an_address_that_lost_its_end_shows_no_password=2
+          test_the_server_refuses_a_client_identifier_that_it_would_have_to_cut=1
+          test_a_program_that_its_column_cut_is_hidden=2
+          test_the_marker_stays_in_the_text_and_leaves_sharpits_statements_out=1
+          test_a_wait_for_a_row_lock_and_the_idle_session_after_it=4
+          test_an_open_transaction_is_found_by_its_address=2
+          test_a_missing_grant_leads_to_the_next_source_of_statements=2
+          test_a_statement_has_one_row_and_its_exact_signature=2
+          test_what_goes_out_on_the_first_connection_of_an_engine=1
+          test_the_run_time_of_the_two_widest_queries=1
+          test_the_age_of_a_transaction_while_the_date_is_fixed=1
+          test_the_age_of_a_transaction_in_a_container_with_another_time_zone=1

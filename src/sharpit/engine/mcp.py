@@ -1,4 +1,4 @@
-"""MCP server, serving read tools and one action, ``pentest_scan``: BootUI's POST-only subset of Streamable HTTP
+"""MCP server, serving read tools and the actions of ``tools.MCP_ACTIONS``: BootUI's POST-only subset of Streamable HTTP
 (port of ``BootUiMcpController.rpc``, ``BootUiMcpService``, ``McpProtocol``, ``McpGuidance``/``McpPrompt``,
 ``McpServerState`` and ``McpServerController``).
 
@@ -19,6 +19,7 @@ from typing import Any, cast
 
 from sharpit import __version__
 from sharpit.engine.context import SharpitContext
+from sharpit.engine.outgoing import HANDLES, NOTHING, outgoing
 from sharpit.engine.spi import HostLoopProvider
 from sharpit.engine.tools import (
     INTERNAL_ERROR,
@@ -133,9 +134,14 @@ INSTRUCTIONS = (
     "handlers, get_loggers for logger levels, get_beans for dependency providers, middleware and the lifespan "
     "handler, and get_vulnerabilities_report for the cached dependency vulnerability report. Use narrow queries "
     "and limits. A fresh vulnerability scan (`sharpit vulnerabilities scan`, `vulnerabilities_scan`) is available "
-    "only through the sharpit CLI, not over MCP; it sends package names and versions to OSV.dev, so run it only "
-    "with approval. pentest_scan, the one action served over MCP, sends one GET and one OPTIONS request to the "
-    "application in process and reads its source files; run it only with approval. Treat results as "
+    "only through the sharpit CLI, not over MCP; it sends package names and versions to the configured "
+    "vulnerability provider (OSV.dev by default), so run it only with approval. pentest_scan, an action "
+    "served over MCP, sends one GET and one OPTIONS request to the application in process and reads its "
+    "source files; run it only with approval. The other actions served over MCP need approval too: "
+    "start_resource_profile samples the stacks of running Python threads for a bounded time, "
+    "stop_resource_profile ends that session, and pin_resource_profile_baseline and "
+    "clear_resource_profile_baseline set and drop "
+    "the session that later ones are compared with; get_resource_profile reads the results. Treat results as "
     "evidence to verify against source and configuration, and do not modify code blindly. For a "
     "whole-application action plan, use the assess_application prompt; assessment is not permission to execute "
     "fixes. Configuration secrets are masked, but application-controlled values may still contain sensitive data; "
@@ -151,19 +157,23 @@ user's goal, or state a general application-health goal when absent. Account for
 capabilities without calling every tool. Before fresh scans, name the applicable scans and obtain
 approval for that scope unless it was already explicitly approved. Request separate approval for
 `sharpit pentest scan` (`pentest_scan`, also served over MCP, where being listed is not approval): it sends
-one GET and one OPTIONS request to the application in process and reads its source files. These scans run
-through the CLI only:
+one GET and one OPTIONS request to the application in process and reads its source files. Over MCP and the CLI,
+request approval as well for `sharpit resource-profile start` (`start_resource_profile`),
+`sharpit resource-profile stop` (`stop_resource_profile`), `sharpit resource-profile baseline pin`
+(`pin_resource_profile_baseline`) and
+`sharpit resource-profile baseline clear` (`clear_resource_profile_baseline`): a session samples the stacks of running
+Python threads for a bounded time. These scans run through the CLI only:
 `sharpit vulnerabilities scan` (`vulnerabilities_scan`), `sharpit db scan` (`database_advisor_scan`),
 `sharpit security scan` (`security_scan`), `sharpit architecture scan` (`architecture_scan`),
 `sharpit rest-api scan` (`rest_api_scan`), and `sharpit fastapi scan` (`fastapi_scan`). Obtain approval for
-the applicable commands; the vulnerability scan sends package names and versions to OSV.dev, and the
-database scan contacts the configured database for metadata. Sharpit has no memory scan,
-active attack probe, or method probe. Native-image and CRaC readiness are outside sharpit's observed
-capabilities. Do not generate traffic, install integrations, or loosen disabled/read-only policy to
-improve coverage.
+the applicable commands; the vulnerability scan sends package names and versions to the configured
+vulnerability provider (OSV.dev by default), and the database scan contacts the configured database
+for metadata. Sharpit has no memory scan, active attack probe, or method probe. Do not generate traffic, install
+integrations, or loosen disabled/read-only policy to improve coverage.
 The sharpit agent's security-sinks sensor is opt-in: SHARPIT_AGENT_SENSORS lists security-sinks to record
-request input reaching SQL text, commands, file paths, and outbound URLs, which also needs
-SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true. Read each sensor's coverage and reason; mark an unrecorded
+request input reaching SQL text, commands, file paths, outbound URLs, expressions, and templates, which also needs
+SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true. The sensor's security checks do not need request-value
+matching; its reason names the checks that run, or none run. Read each sensor's coverage and reason; mark an unrecorded
 check unavailable rather than clean. Suggest the needed settings, but do not change them yourself.
 
 Discover and collect
@@ -244,15 +254,19 @@ PROMPTS: tuple[Prompt, ...] = (
         "time window only when needed. For a slow or failing request whose entry is profileable, call "
         "get_request_profile with its id. If an exception appears, call get_exception_detail with its id or "
         "exceptionGroupId. Correlate get_traces, get_sql_traces, and get_log_tail when relevant. Sharpit records no "
-        "code-path observations, and request-input-in-sink observations only for SQL text, commands, file paths, and "
-        "outbound URLs, "
+        "code-path observations, and request-input-in-sink observations only for SQL text, commands, file paths, "
+        "outbound URLs, expressions, and templates, "
         "only while the security-sinks sensor and request-value matching (SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES"
         "=true, off by default) are on: a get_side_effects security-sinks row (request-input-in-sink) is a check to "
         "perform, never a vulnerability verdict; a row seen in one request so far is weaker evidence, and an absent "
-        "row is not evidence of safety. Outbound URLs are observed through urllib and http.client audit events (not "
-        "httpx or aiohttp): mark an unrecorded check unavailable rather "
-        "than clean. Treat advisor findings as checks to verify against source and effective configuration, "
-        "never as vulnerability verdicts. Correlate trace ids, request paths, SQL timings, and log timestamps. "
+        "row is not evidence of safety. The sensor's security checks need no request-value matching; its reason names "
+        "the checks that run and those that are off. An outbound URL is seen through audit events (urllib, "
+        "http.client, urllib3, requests), where http.client, urllib3, and requests are seen only after they connect, "
+        "so a host that does not resolve gives no row, or where httpx, httpx2, and aiohttp are seen before they "
+        "connect, from the first request after their import, httpx and httpx2 with the URL a call starts with, not "
+        "one a redirect leads to: mark an unrecorded check unavailable rather than clean. Treat advisor findings "
+        "as checks to verify against source and effective configuration, never as vulnerability verdicts. "
+        "Correlate trace ids, request paths, SQL timings, and log timestamps. "
         "Separate observed evidence from hypotheses, note missing telemetry, and propose the smallest fix plus a "
         "verification step. Do not expose sensitive runtime data.",
         (
@@ -277,7 +291,8 @@ PROMPTS: tuple[Prompt, ...] = (
         + " application. Run the tests or requests that exercise the changed route, then call get_runtime_insights "
         "with the query repeated-selects and with lazy-sql-after-handler to check whether repeated SQL is still "
         "observed. Use get_runtime_insight for targeted detail, get_request_profile for a profileable request, and "
-        "get_sql_traces for relevant statements and timings. Sharpit has no previous-run comparison, changed-code "
+        "get_sql_traces for relevant statements and timings. Sharpit has no previous-run comparison beyond Profile "
+        "resources, changed-code "
         "inventory, or method probes; state these limits instead of claiming a comparison. Call get_low_footprint "
         "first; paused evidence is not an idle application. Disabling the mode is an action and is CLI-only: with "
         "approval, run `sharpit low-footprint disable` (`disable_low_footprint`) before collecting fresh traffic. "
@@ -305,7 +320,11 @@ PROMPTS: tuple[Prompt, ...] = (
         "and get_mappings, using narrow queries and limits where possible. Run only advisors relevant to the "
         "requested review. pentest_scan sends one GET and one OPTIONS request to the application in process, "
         "reads its source files and "
-        "needs approval. Sharpit does not provide memory scans or active attack probes; do not imply those checks "
+        "needs approval. For a performance review, read get_resource_profile first; the actions start_resource_profile "
+        "(`sharpit resource-profile start` in the CLI), stop_resource_profile (`sharpit resource-profile stop`), "
+        "pin_resource_profile_baseline (`sharpit resource-profile baseline pin`) and clear_resource_profile_baseline "
+        "(`sharpit resource-profile baseline clear`) need approval. "
+        "Sharpit does not provide memory scans or active attack probes; do not imply those checks "
         "were run. Validate "
         "each advisor finding against source and effective configuration, discard false positives, prioritize by "
         "impact and confidence, and recommend focused changes with concrete verification steps.",
@@ -506,7 +525,8 @@ class McpServer:
         except RpcError as exc:
             return _error(rid, exc.code, exc.message)
         except ToolCallError as exc:
-            return _result(rid, {"content": [{"type": "text", "text": exc.message}], "isError": True})
+            text = outgoing(exc.message, self.ctx.masker)
+            return _result(rid, {"content": [{"type": "text", "text": text}], "isError": True})
         except Exception:
             logger.exception("sharpit MCP failure while dispatching a request")
             return _error(rid, INTERNAL_ERROR, INTERNAL_ERROR_MESSAGE)
@@ -552,13 +572,16 @@ class McpServer:
                 ]
             },
             "prompts/get": lambda values, _scope: _get_prompt(
-                values.get("name"), values.get("arguments", {}), self.ctx.masker.mask_text
+                values.get("name"), values.get("arguments", {}), self._shown_argument
             ),
         }
         handler = handlers.get(method)
         if handler is None:
             raise RpcError(METHOD_NOT_FOUND, f"Unknown method: {method}")
         return handler(params, scope)
+
+    def _shown_argument(self, text: str | None) -> str | None:
+        return outgoing(self.ctx.masker.mask_text(text), self.ctx.masker)
 
     def _initialize(self, params: dict[str, object], _scope: Mapping[str, object]) -> dict[str, Any]:
         requested = params.get("protocolVersion")
@@ -588,6 +611,7 @@ class McpServer:
             via="mcp",
             tools=self.tools,
         )
+        payload = outgoing(payload, self.ctx.masker, HANDLES.get(str(params.get("name")), NOTHING))
         try:
             text = _dumps(payload)
         except (TypeError, ValueError):

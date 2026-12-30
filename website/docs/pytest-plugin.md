@@ -44,8 +44,10 @@ continue to use `SHARPIT_*` environment variables.
 | `--sharpit-no-advisors` | `sharpit_advisors = false` | advisors on | Run count gates only and skip advisor scans |
 | `--sharpit-max-unattributed=PCT` | `sharpit_max_unattributed` | `10` | Maximum percentage of non-filtered statements allowed unattributed before run is `unknown` |
 | `--sharpit-report-only` | `sharpit_report_only = true` | off | Report findings without letting them change pytest's exit status (unknown still fails) |
+| `--sharpit-runtime-gate=KIND` | `sharpit_runtime_gate` (one kind per line) | off | Fail when a path or query value of a request reached a sink unchanged, or when the session cannot tell. The kind is `request-input-in-sink`. `--sharpit-allow-unknown` does not cover a kind that was not assessed. No baseline accepts a violation. A session that imports aiohttp finds violations but cannot pass |
 | `--sharpit-baseline=PATH` | `sharpit_baseline` | none | Compare findings with a baseline: existing findings do not fail, new ones do |
 | `--sharpit-write-baseline=PATH` | none | none | Write a baseline after a complete run; refused for a partial or `unknown` run |
+| none | `sharpit_canaries` | none | `label=value` lines declaring made-up secrets that no test output may hold; enables `sharpit.secret-output` |
 
 ### Which application the REST API advisor assesses
 
@@ -57,7 +59,7 @@ Pass `--sharpit-http-security` and build each test client from `sharpit_http_obs
 
 ## Count gates and the marker
 
-The `test-runtime` advisor evaluates five gates during the test's `call` phase.
+The `test-runtime` advisor evaluates six gates during the test's `call` phase. `sharpit.secret-output` also reads the output of the setup and the teardown.
 
 | Rule ID | Fails when | Severity |
 |---|---|---|
@@ -66,6 +68,7 @@ The `test-runtime` advisor evaluates five gates during the test's `call` phase.
 | `sharpit.exception` | Exceptions observed through log records with `exc_info` or registered framework exception handlers exceed `max_exceptions` (default 0) | `HIGH` |
 | `sharpit.swallowed-exception` | With capture attached, a broad handler silently swallows a programming or database error | `HIGH` for those errors, `INFO` for other swallowed exceptions |
 | `sharpit.unbounded-read` | An ORM query without a limit materializes at least the configured multiple of the requested page size (default 2) | `HIGH` |
+| `sharpit.secret-output` | A made-up secret declared in `sharpit_canaries` appears in the log records, stdout or stderr that pytest captured during a test's setup, call and teardown; off until one is declared | `HIGH` |
 
 A query is counted as one `execute`, one `executemany` batch, or one `executescript`.
 N+1 detection groups queries by normalized fingerprint (folding literals, collapsing `IN` lists, and ignoring case).
@@ -182,6 +185,7 @@ never accepts a finding that meets the gate.
 | `0` | `pass` | `0` |
 | `0` | `fail` | `1` |
 | `0` | `unknown` | `1`, or `0` with `--sharpit-allow-unknown` |
+| `0` | `unknown`, a kind of `--sharpit-runtime-gate` was not assessed | `1`, also with `--sharpit-allow-unknown` |
 | non-zero (failed tests, interrupted, internal or usage error, no tests collected, `pytest.exit(returncode=N)`) | any | pytest's own, unchanged |
 | any | `--sharpit-write-baseline` refused (partial or `unknown` run) | `4` (usage error); the report is still written, the baseline is not |
 

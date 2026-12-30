@@ -6,6 +6,17 @@ from collections.abc import Mapping
 
 from sharpit.engine.capture.routes import route_of
 
+RESPONSE_ENDED_AT = "responseEndedAt"
+CALL_ENDED_AT = "callEndedAt"
+DEPENDENCY_EXIT_AT = "dependencyExitAt"
+AFTER_RESPONSE_ERROR = "afterResponseError"
+AFTER_RESPONSE_ERROR_ORIGIN = "afterResponseErrorOrigin"
+ORIGIN_BACKGROUND_TASK = "background-task"
+ORIGIN_YIELD_DEPENDENCY = "yield-dependency"
+ORIGIN_DETACHED_TASK = "detached-task"
+# of a ``sql`` event: whether a synchronous driver held the loop that serves the application; null when not known
+ON_EVENT_LOOP = "onEventLoop"
+
 
 def text_or_none(value: object) -> str | None:
     """Return ``value`` if it is a non-empty ``str``, else ``None``."""

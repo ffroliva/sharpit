@@ -49,6 +49,13 @@ READS = [
     ("/side-effects", "side-effects/captured.json", SIDE_EFFECTS),
 ]
 
+# keys added past the 2.3.0 goldens (CodePathsReport, CodePathsRouteTreeReport, SideEffectsReport)
+ADDED_2_8_0 = {
+    "code-paths/captured.json": ["baseline"],
+    "code-paths/route.captured.json": ["baseline", "routeDiff"],
+    "side-effects/captured.json": ["requestsNotSampled"],
+}
+
 
 @pytest.fixture(scope="module")
 def client() -> TestClient:
@@ -98,8 +105,10 @@ def test_read_answers_bootui_shape_unavailable(client: TestClient, route: str, g
     assert resp.status_code == 200, f"{route} returned HTTP {resp.status_code}"
     body = resp.json()
     expected = _golden(golden)
-    assert list(body) == list(expected)
-    assert _keys(body) == _keys(expected)
+    added = ADDED_2_8_0.get(golden, [])
+    assert list(body) == [*expected, *added]
+    assert {key: body[key] for key in added} == dict.fromkeys(added)
+    assert _keys(body) == _keys({**expected, **dict.fromkeys(added)})
     assert body["available"] is False
     assert body["unavailableReason"].startswith(prefix)
 
@@ -141,7 +150,16 @@ def test_side_effects_sensor_answers_its_shape(client: TestClient) -> None:
     resp = client.get(f"{API}/side-effects/sensor?sensor=processes")
     assert resp.status_code == 200
     body = resp.json()
-    assert list(body) == ["available", "unavailableReason", "sensor", "rows", "page", "limitations"]
+    assert list(body) == [
+        "available",
+        "unavailableReason",
+        "sensor",
+        "rows",
+        "page",
+        "limitations",
+        "requestsNotSampled",
+    ]
+    assert body["requestsNotSampled"] is None
     assert body["sensor"]["id"] == "processes"
     assert body["sensor"]["state"] == "unavailable"
     assert body["rows"] == []
@@ -257,6 +275,8 @@ def test_read_only_panel_refuses_the_action(
 
 
 def test_sensor_reads_have_no_side_effects(no_side_effects: SideEffectGuard, recorded_audit_hook: object) -> None:
+    import jinja2.environment  # noqa: F401 - the sensor watches it, so shutdown releases a monitoring tool id
+
     app = FastAPI()
     install(
         app,
@@ -275,8 +295,8 @@ def test_sensor_reads_have_no_side_effects(no_side_effects: SideEffectGuard, rec
         statuses.append(client.get(f"{API}/java-agent").status_code)
         statuses.append(client.get(f"{API}/side-effects/sensor?sensor=network").status_code)
         statuses.append(client.get(f"{API}/code-paths/requests/0000000000000000").status_code)
+        no_side_effects.finish()
     assert statuses == [200] * (len(READS) + 3)
-    assert no_side_effects.violations == []
 
 
 @pytest.mark.parametrize(

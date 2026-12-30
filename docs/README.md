@@ -5,7 +5,7 @@
 | [../website/docs/how-it-works.md](../website/docs/how-it-works.md) | How sharpit works; published with the rest of the user docs at https://ffroliva.github.io/sharpit/ |
 | [../website/docs/installation.md](../website/docs/installation.md) | The extras and the panel to library to extra table: which panel needs which library |
 | [../website/docs/settings.md](../website/docs/settings.md) | Every `SHARPIT_*` setting, its `install()` keyword, default and meaning |
-| [../website/docs/mcp.md](../website/docs/mcp.md) | Every MCP read tool and every action tool (actions are CLI-only); checked against sharpit's registry by `tests/test_tracker_docs.py` |
+| [../website/docs/mcp.md](../website/docs/mcp.md) | Every MCP read tool and every action tool (MCP serves five of them; the others are CLI-only); checked against sharpit's registry by `tests/test_tracker_docs.py` |
 | [decisions/README.md](decisions/README.md) | Design decisions, status, rationale, and enforcement |
 | [../website/docs/llms.txt](../website/docs/llms.txt) | Published documentation index and offline CLI lookup |
 | [../design/DESIGN.md](../design/DESIGN.md) | Shared design tokens and rules for the console, docs site and launch slides |

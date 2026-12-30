@@ -17,7 +17,14 @@ from dataclasses import dataclass, field, replace
 from typing import cast
 
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
-from sharpit.engine.collectors.insights.requests import Request, ids_withheld, project_requests, text_or_none
+from sharpit.engine.collectors.insights.requests import (
+    Request,
+    among,
+    ids_withheld,
+    project_failures,
+    route_total,
+    text_or_none,
+)
 from sharpit.engine.collectors.insights.snapshot import Snapshot
 from sharpit.engine.collectors.insights.text import counted, simple_name, stable_hash, unit
 
@@ -31,6 +38,7 @@ IMPLEMENTED = True
 SOURCE = "exception"
 GENERIC_CHECK = "Open the exception group to read its message and stack trace."
 BEHIND_4XX = "Behind 4xx responses"
+EXCEPTIONS_PANEL = "The Exceptions panel lists the same exceptions and links here."
 ONLY_4XX = (
     f"It was recorded only behind 4xx responses, which are usually intended, and is counted in the row {BEHIND_4XX}."
 )
@@ -119,9 +127,10 @@ class _Group:
         self.classes.add(_status_class(request.status))
         self.rows.append([request.request_id, str(request.status or 0), str(count), group_id])
 
-    def on_every_request(self, eligible: int) -> bool:
+    def on_every_request(self, eligible: int | None) -> bool:
         return (
-            self.classes == {CLIENT}
+            eligible is not None
+            and self.classes == {CLIENT}
             and len(self.rows) >= EVERY_REQUEST_MIN
             and len(self.rows) >= eligible * EVERY_REQUEST_SHARE
         )
@@ -153,10 +162,10 @@ def _groups(requests: list[Request]) -> dict[str, _Group]:
     return groups
 
 
-def _finding(route: str, key: str, group: _Group, eligible: int) -> Finding:
+def _finding(route: str, key: str, group: _Group, kept: int, eligible: int | None) -> Finding:
     every = group.on_every_request(eligible)
     sentence = (
-        f"`{route}` recorded `{group.name}` in {len(group.rows)} of {counted(eligible, unit(route))} "
+        f"`{route}` recorded `{group.name}` in {among(len(group.rows), kept, eligible, unit(route))} "
         f"({counted(group.occurrences, 'occurrence')})."
     )
     checks = [*([EVERY_REQUEST_CHECK] if every else []), *group.checks[: 1 if every else 2], GENERIC_CHECK]
@@ -197,16 +206,18 @@ def _behind_4xx(named: list[tuple[Finding, str]]) -> Finding | None:
         exemplar_request_ids=[f.exemplar_request_ids[0] for f, _ in collapsed if f.exemplar_request_ids][:3],
         columns=["Route", "Exception", "Requests", "Occurrences", "Statuses"], rows=rows,
         limitations=["A group also seen behind a 5xx response, a redirect, or a 2xx response is not counted here."],
+        unlisted=EXCEPTIONS_PANEL,
     )  # fmt: skip
 
 
 def evaluate(snapshot: Snapshot) -> Evaluation:
     by_route: dict[str, list[Request]] = {}
-    for request in project_requests(snapshot, SOURCE):
+    for request in project_failures(snapshot, SOURCE):
         by_route.setdefault(request.route, []).append(request)
     named: list[tuple[Finding, str]] = []
     for route, requests in by_route.items():
-        named += [(_finding(route, key, group, len(requests)), group.name) for key, group in _groups(requests).items()]
+        kept, total = len(requests), route_total(snapshot, route, requests)
+        named += [(_finding(route, key, group, kept, total), group.name) for key, group in _groups(requests).items()]
     findings = [f for f, _ in named]
     if (row := _behind_4xx(named)) is not None:
         findings.append(row)

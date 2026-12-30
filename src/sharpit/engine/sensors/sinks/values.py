@@ -15,13 +15,16 @@ import re
 import threading
 import time
 import uuid
-from collections import deque
+from collections import Counter, defaultdict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import Literal, cast
 from urllib.parse import unquote_plus
 
 from sharpit.engine.capture.correlation import RequestInfo
+from sharpit.engine.masking import is_credential_name
+from sharpit.engine.sensors.gaps import Gaps
 
 # ported: RequestValues.java:62-98,166 (limits) and AgentRequestValues.java:55-59 (query limits)
 MIN_LENGTH = 4
@@ -39,6 +42,7 @@ DEADLINE_SECONDS = 60
 MAX_ARGUMENTS = 32
 MAX_QUERY = 8 * 1024
 MAX_PAIRS = 64
+MEASURES = ("requests", "values", "checks", "sqlChecks", "valuesTooShort", "credentialsNotHeld")
 
 # ported: RequestValues.java:109-129
 F_PARTIAL = 1
@@ -52,14 +56,31 @@ F_SEEN = 32
 FROM_REQUEST_INPUT = "(not kept: it held request input)"
 NOT_CHECKED = "(not kept: not checked for request input)"
 
-Kind = Literal["sql", "command", "file", "url"]
+Kind = Literal["sql", "command", "file", "url", "expression", "template"]
 
 _HASH_KEY = os.urandom(32)
 _BAD_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
-_NAME = re.compile(rf"[A-Za-z0-9_.\-\[\]]{{1,{MAX_NAME}}}")
-_PATH_TYPES = (str, int, float, uuid.UUID)
+_NAME = re.compile(rf"[A-Za-z0-9_.\-\[\]:]{{1,{MAX_NAME}}}")
+_NOT_PLAIN = re.compile(r"[^a-z0-9_\-]")
+# ported: RequestValues.bridgeSensitiveName and AgentRequestValues.isExactCredentialName. BootUI does not hold these
+# values; they are held here because a held value is what hides it in a process or file row.
+_CREDENTIAL_NAMES = frozenset(
+    {
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "apikey",
+        "api-key",
+        "api_key",
+        "authorization",
+        "proxy-authorization",
+        "cookie",
+    }
+)
 
 type _Pair = tuple[str | None, str]
+type _Hashes = tuple[int, ...]
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -71,6 +92,9 @@ class Match:
     numeric: frozenset[str]  # names whose first span is a number
     text_hash: int = field(default=0)  # the text's repeat key, for mark_seen
     unreported: frozenset[str] = field(default=frozenset())  # names none of whose spans is among the reported ones
+    hashes: tuple[int, ...] = field(default=())  # one per name (_parameter_hashes); empty: the text's own hash serves
+    credentials: tuple[bool, ...] = field(default=())  # one per name: the request named it like a credential
+    redact_only: frozenset[str] = field(default=frozenset())  # names held to hide their value: no row and no hash
 
 
 _EMPTY = Match((), (), 0, None, frozenset())
@@ -84,7 +108,13 @@ _KIND_SALTS: dict[Kind, int] = {
     "command": 0x62B2,
     "file": 0x73C3,
     "url": 0x84D4,
+    "expression": 0x95E5,
+    "template": 0xA6F6,
 }
+
+
+def _redact_only(name: str | None) -> bool:
+    return name is not None and name.lower() in _CREDENTIAL_NAMES
 
 
 class _Entry:
@@ -94,13 +124,20 @@ class _Entry:
         "begun",
         "checks",
         "comparisons",
+        "file_prefix",
+        "file_values",
         "generation",
         "lock",
+        "matchable",
         "misses",
         "misses_order",
         "names",
-        "path_pending",
+        "path",
+        "path_unread",
+        "plain",
         "prefix",
+        "raw_names",
+        "redact_only",
         "render_chars",
         "seen",
         "stopped",
@@ -108,14 +145,21 @@ class _Entry:
         "values",
     )
 
-    def __init__(self, generation: int, begun: float, path_pending: bool) -> None:
+    def __init__(self, generation: int, begun: float, path: object) -> None:
         self.lock = threading.Lock()
         self.generation = generation
         self.begun = begun
-        self.path_pending = path_pending
+        self.path = path  # the scope's ``path_params`` when they were read: a mounted application's route sets others
+        self.path_unread = False  # path parameters of another type than a plain dict are counted once in a request
         self.values: list[str] = []
         self.names: list[str] = []
+        self.raw_names: list[str | None] = []  # as the request gave them, None for one that does not decode
+        self.plain: bool | None = None  # asked for by the HTTP clients only
         self.prefix = ""
+        self.redact_only: list[bool] = []  # one per value: held only to hide it, under a credential's name
+        self.matchable = False  # whether a value is held for more than redaction
+        self.file_values: list[str] | None = None  # with ``/`` for ``\``; None when no value has a separator
+        self.file_prefix = ""
         self.value_chars = 0
         self.misses: set[object] = set()
         self.misses_order: deque[object] = deque(_EMPTY_MISSES, maxlen=HASHES)
@@ -126,18 +170,39 @@ class _Entry:
         self.stopped = False
 
     def add(self, name: str | None, value: str) -> str | None:
-        # ported: RequestValues.add (:523-551)
+        """What was not held, or None."""
+        # ported: RequestValues.add (:561-590); a credential's value that is not held is counted on its own: it can be
+        # shown in a process or file row
         vlen = len(value)
+        if not vlen:
+            return None
+        redact_only = _redact_only(name)
+        if vlen < MIN_LENGTH:
+            return "credentialsTooShort" if redact_only else "valuesTooShort"
         if vlen > MAX_LENGTH:
-            return "valuesTooLong"
-        if vlen < MIN_LENGTH or value in self.values:
+            return "credentialsNotCompared" if redact_only else "valuesTooLong"
+        shown = name if name is not None and valid_name(name) else fallback_name(name)
+        if value in self.values:
+            if not redact_only:
+                self._give_name(self.values.index(value), shown, name)
             return None
         if len(self.values) >= MAX_VALUES:
-            return "valuesOverCount"
+            return "credentialsNotCompared" if redact_only else "valuesOverCount"
         self.values.append(value)
-        self.names.append(name if name is not None and valid_name(name) else fallback_name(name))
+        self.names.append(shown)
+        self.raw_names.append(name)
+        self.redact_only.append(redact_only)
         self.value_chars += vlen
         return None
+
+    def _give_name(self, at: int, shown: str, name: str | None) -> None:
+        """Hold a value that was held only to hide it under the name of its other parameter, BootUI's only one."""
+        if self.redact_only[at]:
+            self.names[at], self.raw_names[at], self.redact_only[at] = shown, name, False
+
+
+def _slashes(text: str) -> str:
+    return text.replace("\\", "/")
 
 
 def _remember(ring: dict[int, None], size: int, key: int) -> None:
@@ -147,19 +212,23 @@ def _remember(ring: dict[int, None], size: int, key: int) -> None:
     ring[key] = None
 
 
-def _path_pairs(path_params: object, room: int) -> list[_Pair] | None:
+def _path_pairs(path_params: object, room: int) -> tuple[list[_Pair], int]:
     """A plain dict's values of exact str, int, float or UUID type, never another type converted (D7)."""
     if type(path_params) is not dict:
-        return None
+        return [], 0 if path_params is None else 1
     if not path_params:
-        return []
+        return [], 0
     pairs: list[_Pair] = []
+    skipped = 0
     for key, value in path_params.items():  # pyright: ignore[reportUnknownVariableType]
-        if len(pairs) >= room:
-            break
-        if type(key) is str and type(value) in _PATH_TYPES:  # pyright: ignore[reportUnknownArgumentType]
-            pairs.append((key, value if type(value) is str else str(value)))  # pyright: ignore[reportUnknownArgumentType]
-    return pairs
+        kind = type(value)  # pyright: ignore[reportUnknownArgumentType, reportUnknownVariableType]
+        # ``is``, never ``in``: that one asks the metaclass of a class of the application
+        plain = kind is str or kind is int or kind is float or kind is uuid.UUID
+        if len(pairs) < room and type(key) is str and plain:  # pyright: ignore[reportUnknownArgumentType]
+            pairs.append((key, value if kind is str else str(value)))  # pyright: ignore[reportUnknownArgumentType]
+        else:
+            skipped += 1
+    return pairs, skipped
 
 
 def _decode(text: str) -> str | None:
@@ -169,47 +238,51 @@ def _decode(text: str) -> str | None:
     return None if _BAD_ESCAPE.search(text) else unquote_plus(text, errors="replace")
 
 
-def _decoded_query_pairs(raw: str, room: int) -> list[_Pair]:
-    pairs: list[_Pair] = []
-    for part in raw.split("&"):
-        if len(pairs) >= room:
-            break
-        name, equals, value = part.partition("=")
-        decoded = _decode(value) if equals else None
-        if decoded is not None:
-            pairs.append((_decode(name), decoded))
-    return pairs
-
-
-def _query_pairs(query_string: object, room: int) -> list[_Pair]:
-    """The query's pairs, cut to MAX_QUERY characters, split by hand; a value that does not decode is skipped (D6)."""
-    # ported: AgentRequestValues.Values.addQuery (:267-292); latin-1, as Starlette reads query_string
-    if type(query_string) is not bytes or not query_string:
-        return []
+def _query_pairs(query_string: object, room: int) -> tuple[list[_Pair], int]:
+    """The query's pairs, cut to MAX_QUERY characters, split by hand, and how often a part of it was not read (D6)."""
+    # ported: AgentRequestValues.Values.addQuery (:634-664); latin-1, as Starlette reads query_string
+    if type(query_string) is not bytes:
+        return [], 0 if query_string is None else 1
+    if not query_string:
+        return [], 0
+    skipped = 1 if len(query_string) > MAX_QUERY else 0
     raw = query_string[:MAX_QUERY].decode("latin-1")
-    if "%" in raw or "+" in raw:
-        return _decoded_query_pairs(raw, room)
+    encoded = "%" in raw or "+" in raw
     pairs: list[_Pair] = []
     for part in raw.split("&"):
         if len(pairs) >= room:
-            break
+            return pairs, skipped + 1
         name, equals, value = part.partition("=")
-        if equals:
+        if not equals:
+            continue
+        if not encoded:
             pairs.append((name, value))
-    return pairs
+        elif (decoded := _decode(value)) is None:
+            skipped += 1
+        else:
+            pairs.append((_decode(name), decoded))
+    return pairs, skipped
 
 
 def _scope_value(scope: object, key: str) -> object:
-    """A key of an ASGI scope that is a plain dict; never a host mapping's own lookup."""
-    return cast("dict[str, object]", scope).get(key) if type(scope) is dict else None
+    """A key of an ASGI scope that is a plain dict, else the scope itself; never a host mapping's own lookup."""
+    return cast("dict[str, object]", scope).get(key) if type(scope) is dict else scope
 
 
-def _read_values(scope: object) -> tuple[list[_Pair], bool]:
-    """Path values before query values (D4), and whether the path values are still to come."""
-    path = _path_pairs(_scope_value(scope, "path_params"), MAX_PAIRS)
-    if not path:
-        return _query_pairs(_scope_value(scope, "query_string"), MAX_PAIRS), path is None
-    return path + _query_pairs(_scope_value(scope, "query_string"), MAX_PAIRS - len(path)), False
+def _brings(source: object, read: type) -> bool:
+    """Whether a value source holds something, or is of a type that is not read; never asks a class of the host."""
+    return source is not None and (type(source) is not read or bool(source))
+
+
+def _read_values(scope: object) -> tuple[list[_Pair], int, object]:
+    """Path values before query values (D4), how many were not read, and the path parameters they were read from."""
+    if type(scope) is not dict:
+        return [], 0 if scope is None else 1, scope
+    known = cast("dict[str, object]", scope)
+    path = known.get("path_params")
+    pairs, skipped = _path_pairs(path, MAX_PAIRS)
+    query, query_skipped = _query_pairs(known.get("query_string"), MAX_PAIRS - len(pairs))
+    return pairs + query, skipped + query_skipped, path
 
 
 def _scan(scanned: str, values: list[str]) -> tuple[list[tuple[int, int, int]], list[int], bool] | None:
@@ -253,6 +326,29 @@ def _redact(text: str, spans: list[tuple[int, int, int]], names: list[str], flag
     return "".join(out)
 
 
+def _parameter_hashes(
+    text: str, spans: list[tuple[int, int, int]], names: list[str], matched: list[int], redact_only: frozenset[str]
+) -> _Hashes:
+    """Per matched value, the keyed hash of ``text`` without the spans of the other parameters, 0 for a credential's.
+
+    It changes between two texts of one redacted form only when the parameter itself does. A parameter given twice is
+    one parameter, and a span two parameters share stays in the text of both.
+    """
+    # ported: RequestValues.publishEach (:851-852), which hides a shared span from a parameter that varies in it
+    if len({names[index] for index in matched}) == 1:
+        return ()
+    bounds = sorted({0, len(text), *(at for _, start, end in spans for at in (start, end))})
+    parts = [
+        (text[low:high], {names[index] for index, start, end in spans if start <= low and high <= end})
+        for low, high in pairwise(bounds)
+    ]
+    hashes = {
+        name: keyed_hash("".join(part for part, owners in parts if not owners or name in owners))
+        for name in {names[index] for index in matched} - redact_only
+    }
+    return tuple(hashes.get(names[index], 0) for index in matched)
+
+
 def _numeric(text: str, spans: list[tuple[int, int, int]], names: list[str], matched: list[int]) -> frozenset[str]:
     # ported: RequestValues.numericFlag (:815-830)
     first = {index: (start, end) for index, start, end in reversed(spans)}
@@ -274,54 +370,57 @@ class RequestValues:
         self._swept: dict[str, None] = {}
         self._table = threading.Lock()
         self._generation = 0
+        self.gaps = Gaps()  # the ledger of the application's session
         # shortcut: an increment racing another may be lost; the line is advisory (BootUI uses LongAdder);
         # move to per-entry counters if an exact count is ever asserted under concurrency.
         self._requests = 0
-        self._table_full = 0
-        self._values_too_long = 0
-        self._values_over_count = 0
-        self._checks = 0
-        self._partial = 0
-        self._stopped = 0
-        self._busy = 0
+        self._values_held = 0
+        self._too_short = {"valuesTooShort": 0, "credentialsTooShort": 0}
+        self._checks = defaultdict[Kind, int](int, dict.fromkeys(_KIND_SALTS, 0))  # storing in a Counter is slower
 
-    def _live_values(self, info: RequestInfo, entry: _Entry) -> bool:
-        """Whether the entry is live and holds values; path values are pulled only for a live entry (BootUI order)."""
+    def _refusal(self, info: RequestInfo, entry: _Entry) -> Match | None:
+        """The answer for an entry that is not live, holds no value or was stopped; None for one to compare with. Path
+        values are pulled only for a live entry (BootUI order)."""
         if entry.generation != self._generation or info.finished_ns is not None:
-            return False
-        if entry.path_pending:
-            self._pull_path(entry, info.scope)
-        return bool(entry.values)
+            return self._too_late(info)
+        if (path := _scope_value(info.scope, "path_params")) is not entry.path:
+            self._pull_path(entry, path)
+        if not entry.values:
+            return _EMPTY
+        return _STOPPED if entry.stopped else None
 
     def match(self, info: RequestInfo, text: str, kind: Kind) -> Match:
         """Which of ``info``'s values appear verbatim in ``text``, within the request's budgets. Never waits."""
         # ported: RequestValues.compare (:912-1060), same order of checks
         if (entry := self._entries.get(info.id)) is None and not isinstance(entry := self._insert(info), _Entry):
             return entry
-        text_len = len(text)
-        if text_len > MAX_SCAN:
-            return self._match_partial(info, entry, text, kind)
+        partial = (text_len := len(text)) > MAX_SCAN
+        scanned = text[:MAX_SCAN] if partial else text
         if not entry.lock.acquire(False):
-            self._busy += 1
+            self.gaps["busy"] += 1
             return _BUSY
         try:
-            if not self._live_values(info, entry):
-                return _EMPTY
-            if entry.stopped:
-                return _STOPPED
-            key = hash(text) ^ _KIND_SALTS[kind]
+            if (refused := self._refusal(info, entry)) is not None:
+                return refused
+            key = hash((kind, text_len, scanned)) if partial else hash(text) ^ _KIND_SALTS[kind]
             misses = entry.misses
             if key in misses:
                 return _REPEATED
-            seen = bool(entry.seen) and key in entry.seen
+            seen = key in entry.seen
             entry.checks += not seen
-            entry.comparisons += text_len * entry.value_chars
+            entry.comparisons += len(scanned) * entry.value_chars
             if entry.checks > MAX_CHECKS or entry.comparisons > MAX_COMPARISONS:
                 entry.stopped = True
-                self._stopped += 1
+                self.gaps["stopped"] += 1
                 return _STOPPED
-            self._checks += 1
-            if entry.prefix not in text or (scan := _scan(text, entry.values)) is None:
+            self._checks[kind] += entry.matchable
+            values, prefix = entry.values, entry.prefix
+            if kind == "file" and entry.file_values is not None:
+                # ported: RequestValues.indexOfSink (:1169-1186): every length stays, so a span is one of ``text``
+                scanned, values, prefix = _slashes(scanned), entry.file_values, entry.file_prefix
+            if prefix not in scanned or (scan := _scan(scanned, values)) is None:
+                if partial:  # never remembered: the rest of the text was not read
+                    return self._partial_miss(info, entry)
                 order = entry.misses_order
                 misses.discard(order[0])
                 order.append(key)
@@ -331,49 +430,30 @@ class RequestValues:
             names = list(entry.names)
         finally:
             entry.lock.release()
-        return self._matched(info, entry, text, spans, matched, names, key, False, overflow, seen)
+        return self._matched(info, entry, text, spans, matched, names, key, partial, overflow, seen)
 
-    def _match_partial(self, info: RequestInfo, entry: _Entry, text: str, kind: Kind) -> Match:
-        scanned = text[:MAX_SCAN]
-        if not entry.lock.acquire(False):
-            self._busy += 1
-            return _BUSY
-        try:
-            if entry.generation != self._generation or info.finished_ns is not None:
-                return _EMPTY
-            if entry.path_pending:
-                self._pull_path(entry, info.scope)
-            if not entry.values:
-                return _EMPTY
-            if entry.stopped:
-                return _STOPPED
-            key = hash((kind, len(text), scanned))
-            seen = bool(entry.seen) and key in entry.seen
-            entry.checks += not seen
-            entry.comparisons += MAX_SCAN * entry.value_chars
-            if entry.checks > MAX_CHECKS or entry.comparisons > MAX_COMPARISONS:
-                entry.stopped = True
-                self._stopped += 1
-                return _STOPPED
-            self._checks += 1
-            self._partial += 1
-            if entry.prefix not in scanned or (scan := _scan(scanned, entry.values)) is None:
-                return _PARTIAL if self._live(info, entry) else _EMPTY
-            spans, matched, overflow = scan
-            names = list(entry.names)
-        finally:
-            entry.lock.release()
-        return self._matched(info, entry, text, spans, matched, names, key, True, overflow, seen)
+    def _partial_miss(self, info: RequestInfo, entry: _Entry) -> Match:
+        self.gaps["partial"] += 1
+        return _PARTIAL if self._live(info, entry) else self._too_late(info)
+
+    def _too_late(self, info: RequestInfo) -> Match:
+        """Nothing is compared; counted when the request had ended and brought anything that could have been."""
+        scope = info.scope
+        if info.finished_ns is not None and (
+            _brings(_scope_value(scope, "path_params"), dict) or _brings(_scope_value(scope, "query_string"), bytes)
+        ):
+            self.gaps["late"] += 1
+        return _EMPTY
 
     def _insert(self, info: RequestInfo) -> _Entry | Match:
         generation = self._generation
         if info.finished_ns is not None or info.id in self._swept:
-            return _EMPTY
-        pairs, path_pending = _read_values(info.scope)
-        if not pairs:
+            return self._too_late(info)
+        pairs, skipped, path = _read_values(info.scope)
+        if not pairs and not skipped:
             return _EMPTY
         if not self._table.acquire(False):
-            self._busy += 1
+            self.gaps["busy"] += 1
             return _BUSY
         try:
             if generation != self._generation:
@@ -384,23 +464,39 @@ class RequestValues:
                 if info.id in self._swept:
                     return _EMPTY
                 if len(self._entries) >= ENTRIES:
-                    self._table_full += 1
+                    self.gaps["tableFull"] += 1
                     return _EMPTY
-                entry = _Entry(generation, self._clock(), path_pending)
-                self._add_pairs(entry, pairs)
+                entry = _Entry(generation, self._clock(), path)
+                self._add_pairs(entry, pairs, skipped)
                 self._entries[info.id] = entry
-                self._requests += 1
         finally:
             self._table.release()
         if info.finished_ns is not None or generation != self._generation:
             self._drop(info.id, entry)
-            return _EMPTY
+            return self._too_late(info)
         return entry
 
-    def _add_pairs(self, entry: _Entry, pairs: list[_Pair]) -> None:
+    def _add_pairs(self, entry: _Entry, pairs: list[_Pair], skipped: int) -> None:
+        before = entry.redact_only.count(False)
         for name, value in pairs:
-            self._count_add(entry, name, value)
+            if (why := entry.add(name, value)) in self._too_short:
+                self._too_short[why] += 1
+            elif why is not None:
+                self.gaps[why] += 1
+        held = entry.redact_only.count(False)
+        self._values_held += held - before
+        if skipped:
+            if type(entry.path) is not dict and entry.path is not None:
+                skipped -= entry.path_unread
+                entry.path_unread = True
+            self.gaps["pairsSkipped"] += skipped
+        entry.plain = None
+        entry.matchable = held > 0
+        self._requests += before == 0 < held
         entry.prefix = entry.values[0] if len(entry.values) == 1 else os.path.commonprefix(entry.values)
+        joined = "\n".join(entry.values)
+        if "/" in joined or "\\" in joined:
+            entry.file_values, entry.file_prefix = [_slashes(value) for value in entry.values], _slashes(entry.prefix)
 
     def _sweep(self) -> None:
         """Pops the entries past the deadline; their requests hold no values again (RequestValues.java:438)."""
@@ -414,6 +510,7 @@ class RequestValues:
                 continue
             if (entry := self._entries.pop(request_id, None)) is not None:
                 entry.generation = -1
+                self.gaps["expired"] += 1
             if len(self._swept) >= ENTRIES:
                 # end and clear change the dict without the table lock: an eviction they race is skipped
                 with contextlib.suppress(RuntimeError, StopIteration):
@@ -442,6 +539,11 @@ class RequestValues:
         seen: bool,
     ) -> Match:
         flags = (F_PARTIAL if partial else 0) | (F_OVERFLOW if overflow else 0) | (F_SEEN if seen else 0)
+        if partial:
+            self.gaps["partial"] += 1
+        if overflow:
+            self.gaps["overflow"] += 1
+        redact_only = frozenset([names[i] for i in matched if entry.redact_only[i]])
         redacted = _redact(text, spans, names, flags)
         remap = {orig: pos for pos, orig in enumerate(matched)}
         mapped_spans = tuple((remap[index], start, end) for index, start, end in spans)
@@ -453,20 +555,28 @@ class RequestValues:
             _numeric(text, spans, names, matched),
             key,
             _unreported(spans, names, matched),
+            () if seen or redacted is None else _parameter_hashes(text, spans, names, matched, redact_only),
+            tuple((raw := entry.raw_names[i]) is None or is_credential_name(raw) for i in matched),
+            redact_only,
         )
-        return result if self._live(info, entry) else _EMPTY
+        return result if self._live(info, entry) else self._too_late(info)
 
-    def _pull_path(self, entry: _Entry, scope: object) -> None:
-        """Path values routing set after the first check: added once, and remembered texts checked again."""
+    def _pull_path(self, entry: _Entry, path: object) -> None:
+        """Path values routing set after the last check: added, and remembered texts checked again."""
         # ported: RequestValues.compare (:948-957)
-        path = _path_pairs(_scope_value(scope, "path_params"), MAX_VALUES)
-        if path is None:
-            return
-        self._add_pairs(entry, path)
+        entry.path = path
+        self._add_pairs(entry, *_path_pairs(path, MAX_VALUES))
         entry.misses.clear()
         entry.misses_order.extend(_EMPTY_MISSES)
         entry.seen.clear()
-        entry.path_pending = False
+
+    def holds(self, info: RequestInfo) -> bool:
+        """Whether the request holds a value, a credential's included, or routing has set path values that no check has
+        read yet."""
+        entry = self._entries.get(info.id) or self._insert(info)
+        return isinstance(entry, _Entry) and (
+            bool(entry.values) or _scope_value(info.scope, "path_params") is not entry.path
+        )
 
     def mark_seen(self, request_id: str, match: Match) -> None:
         """Remembers an owned match's text, so the request's next check of it reports ``F_SEEN`` (D2)."""
@@ -480,6 +590,19 @@ class RequestValues:
                 _remember(entry.seen, MATCHED_HASHES, match.text_hash)
         finally:
             entry.lock.release()
+
+    def plain(self, request_id: str) -> bool:
+        """Whether every value of the request holds small letters, digits, ``-`` and ``_`` only.
+
+        An HTTP client writes such a value as it is given, or drops it with the path segment a ``..`` removes. One with
+        a dot, a capital, a colon or a space may be written in another way.
+        """
+        entry = self._entries.get(request_id)
+        if entry is None:
+            return True
+        if entry.plain is None:
+            entry.plain = _NOT_PLAIN.search("-".join(entry.values)) is None
+        return entry.plain
 
     def charge_render_budget(self, request_id: str, chars: int, budget: int) -> bool:
         """Charge ``chars`` against this request's target-render budget; return False once spent (fail closed)."""
@@ -518,26 +641,17 @@ class RequestValues:
         """The number of requests whose values are held: a status and test helper, never read on a request path."""
         return len(self._entries)
 
-    def status(self) -> dict[str, int]:
-        return {
+    def status(self) -> Counter[str]:
+        """What was compared (``MEASURES``), and the ledger of what was not."""
+        measures = {
             "requests": self._requests,
-            "tableFull": self._table_full,
-            "valuesTooLong": self._values_too_long,
-            "valuesOverCount": self._values_over_count,
-            "checks": self._checks,
-            "partial": self._partial,
-            "stopped": self._stopped,
-            "busy": self._busy,
-            "notKept": 0,
-            "dropped": 0,
+            "values": self._values_held,
+            "checks": sum(self._checks.values()),
+            "sqlChecks": self._checks["sql"],
+            "valuesTooShort": sum(self._too_short.values()),
+            "credentialsNotHeld": self._too_short["credentialsTooShort"] + self.gaps["credentialsNotCompared"],
         }
-
-    def _count_add(self, entry: _Entry, name: str | None, value: str) -> None:
-        if (result := entry.add(name, value)) is not None:
-            if result == "valuesTooLong":
-                self._values_too_long += 1
-            else:
-                self._values_over_count += 1
+        return Counter({**measures, **self.gaps})
 
 
 def unchecked(match: Match) -> bool:
@@ -552,7 +666,7 @@ def keyed_hash(text: str) -> int:
 
 
 def valid_name(name: str) -> bool:
-    """1 to MAX_NAME characters of ``[A-Za-z0-9_.\\-\\[\\]]`` (RequestValues.validName, :565)."""
+    """1 to MAX_NAME characters of ``[A-Za-z0-9_.\\-\\[\\]:]`` (RequestValues.validName, :604)."""
     if 0 < len(name) <= MAX_NAME and name.isascii() and name.isalnum():
         return True
     return _NAME.fullmatch(name) is not None

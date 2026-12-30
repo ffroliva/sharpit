@@ -1,7 +1,8 @@
 """Health panel (F8, spec §7.8): engine pings and user checks, run only on ``POST {api}/health/check``.
 
 A GET returns the cached tree; before the first run every component is ``UNKNOWN``. Python cannot stop a thread, so a
-check's deadline is a wait limit: a timed-out check is ``DOWN`` and single-flight stays held until its thread returns.
+check's deadline is a wait limit: a timed-out check is ``DOWN`` and single-flight stays held until its thread returns
+or, for an awaitable check, until the awaitable has ended.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from sharpit.engine import sqla
 from sharpit.engine.context import application_family
 from sharpit.engine.daemon_executor import DaemonExecutor
 from sharpit.engine.masking import MASK, is_sensitive_key
+from sharpit.engine.probe import await_host
 from sharpit.engine.singleflight import ActionBusy, Flight, SingleFlight
 from sharpit.engine.sqla.dialect_source import exception_dialect
 from sharpit.engine.sqltext import error_text, is_database_exception
@@ -192,13 +194,13 @@ class HealthService:
         done = flight.worker()
         work = None
         try:
-            async with asyncio.timeout(self._ctx.settings.health_timeout):
+            async with asyncio.timeout(self._ctx.settings.health_timeout) as budget:
                 work = executor.submit(contextvars.copy_context().run, fn)
                 # fires when the thread returns, or at once when the queued call is cancelled before it starts
                 work.add_done_callback(lambda _work: done())
                 result = await asyncio.wrap_future(work)
                 if inspect.isawaitable(result):  # an async __call__ or a sync wrapper returning a coroutine
-                    result = await result
+                    result = await await_host(result, budget, flight.worker())
             status, details = self._interpret(result)
         except TimeoutError:
             status, details = "DOWN", {"error": self._timed_out()}

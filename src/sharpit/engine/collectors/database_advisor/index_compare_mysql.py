@@ -9,7 +9,17 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any, cast
 
-from sharpit.engine.collectors.database_advisor.catalog import Hit, Outcome, Source, Table, identity, pairs, where
+from sharpit.engine.collectors.database_advisor.catalog import (
+    Hit,
+    NoTargets,
+    Outcome,
+    Source,
+    Table,
+    identity,
+    pairs,
+    settled,
+    where,
+)
 
 _Obj = dict[str, Any]
 _Columns = list[str | None]
@@ -53,8 +63,8 @@ _NON_TEMPORAL_BASES = frozenset(
         "JSON",
     }
 )
-_NO_DUP_CANDIDATES = "No comparable index pairs were observed."
-_NO_PK_CANDIDATES = "No comparable primary-key overlap candidates were observed."
+_NO_DUP_CANDIDATES = NoTargets("No comparable index pairs were observed.")
+_NO_PK_CANDIDATES = NoTargets("No comparable primary-key overlap candidates were observed.")
 
 
 @dataclass(frozen=True)
@@ -457,11 +467,7 @@ def duplicate_index_mysql(source: Source) -> Outcome:
         for ix in comparable:
             groups.setdefault(_exact_key(ix), []).append(ix.name)
         hits += pairs(source, table, groups, "indexes", "index")
-    if hits:
-        return hits
-    if unknown is not None:
-        return unknown
-    return _NO_DUP_CANDIDATES if eligible == 0 else []
+    return settled(hits, unknown) or ([] if eligible else _NO_DUP_CANDIDATES)
 
 
 def _could_duplicate_primary_key(table: Table, backing: _EnrichedIndex | None, index: _EnrichedIndex) -> bool:
@@ -588,8 +594,4 @@ def pk_overlap_mysql(source: Source) -> Outcome:
         hits.extend(t_hits)
         eligible += t_eligible
         unknown = unknown or t_unknown
-    if hits:
-        return hits
-    if unknown is not None:
-        return unknown
-    return _NO_PK_CANDIDATES if eligible == 0 else []
+    return settled(hits, unknown) or ([] if eligible else _NO_PK_CANDIDATES)

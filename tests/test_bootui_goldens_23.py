@@ -19,6 +19,8 @@ CONFORMANCE_PROBES = {
     "/code-inventory/methods?status=never-executed",
     "/side-effects/sensor?sensor=processes",
 }
+# BootUI 2.8.0 removed these panels (PR #1853): the 2.3.0 catalogue lists their reads, sharpit keeps no golden for them.
+RETIRED_PANELS = frozenset({"claude-code", "copilot", "github"})
 UNCAPTURED_STATUSES = {"404", "disabled", "error", "needs-external", "not-probed"}
 ADVISOR_PANELS = (
     "security",
@@ -89,6 +91,9 @@ def test_every_23_get_has_a_golden_or_an_uncaptured_status() -> None:
     for path, panel in sorted(expected):
         key = f"GET {path}"
         sharpit_id = ids.get(panel, panel)
+        if panel in RETIRED_PANELS:
+            assert not _golden_route(path, panel, sharpit_id), f"retired panel keeps a golden: {key}"
+            continue
         if _golden_route(path, panel, sharpit_id):
             continue
         status = uncaptured.get(key, {}).get("status")

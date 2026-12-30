@@ -66,7 +66,7 @@ delegation; dependencies are not implicitly approved. The MCP `assess_applicatio
 Generic server prompts and onboarding hints do not broaden permission: apply these approval boundaries before any
 suggested live read, scan, or traffic generation.
 
-Name the exact `sharpit` command or tool and obtain the user’s approval before running any action, including scans, low-footprint controls, and raw database reads (`sharpit db mysql read` / `sharpit db postgres read`). MCP serves one action, `pentest_scan`, which needs the same approval; the others run through the CLI or the CLI endpoint.
+Name the exact `sharpit` command or tool and obtain the user’s approval before running any action, including scans, low-footprint controls, and raw database reads (`sharpit db mysql read` / `sharpit db oracle read` / `sharpit db postgres read`). MCP serves five actions, `pentest_scan` and `start_resource_profile`, `stop_resource_profile`, `pin_resource_profile_baseline` and `clear_resource_profile_baseline`, which need the same approval; the others run through the CLI or the CLI endpoint.
 For the read-only sharpit plugin agents, [`agent-core.md`](../agent-core.md) says how an explicit ownership or scan
 grant and an outbound-lookup grant map to playbook scans, while clears, sensor switches, and low-footprint switches
 stay under Approval.

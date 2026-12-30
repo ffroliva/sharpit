@@ -95,13 +95,13 @@ Executed SQL statements, execution durations, slow query alerts and a live SSE f
 |---|---|
 | ![SQL Trace, light](../ui/tests/e2e/screenshots/sql-trace-light.png) | ![SQL Trace, dark](../ui/tests/e2e/screenshots/sql-trace-dark.png) |
 
-### Database Connection Pools
+### Connection Pools
 
 SQLAlchemy engine connection pool sizes, checkouts and overflow status.
 
 | Light | Dark |
 |---|---|
-| ![Database Connection Pools, light](../ui/tests/e2e/screenshots/database-connection-pools-light.png) | ![Database Connection Pools, dark](../ui/tests/e2e/screenshots/database-connection-pools-dark.png) |
+| ![Connection Pools, light](../ui/tests/e2e/screenshots/database-connection-pools-light.png) | ![Connection Pools, dark](../ui/tests/e2e/screenshots/database-connection-pools-dark.png) |
 
 ### Alembic
 

@@ -16,7 +16,7 @@ from sharpit.engine.collectors.insights.sql_readability import (
     read_statement,
 )
 from sharpit.engine.collectors.insights.text import counted, millis, primary_call_site, statement_text
-from sharpit.engine.collectors.insights.transaction_windows import TransactionWindows
+from sharpit.engine.collectors.insights.transaction_windows import NO_TRANSACTIONS, TransactionWindows
 from sharpit.engine.sqltext import MASK
 
 KIND = "unbatched-write-loop"
@@ -143,12 +143,7 @@ def _grouping(
 
 def _unit_of(windows: TransactionWindows, event: dict[str, object]) -> int:
     committing = windows.committing(event)
-    if committing is None:
-        return _OUTSIDE_UNIT
-    for index, window in enumerate(windows.windows, start=1):
-        if window is committing:
-            return index
-    return _OUTSIDE_UNIT
+    return _OUTSIDE_UNIT if committing is None else windows.number(committing)
 
 
 def _shape_loop(
@@ -176,15 +171,12 @@ def _shape_loop(
     return best if best.executions >= MIN_STATEMENTS else None
 
 
-def _tally(request: Request, transactions_recorded: bool, transactions_dropped: bool) -> _Tally:
+def _tally(
+    request: Request, windows: TransactionWindows | None, transactions_recorded: bool, transactions_dropped: bool
+) -> _Tally:
     unreadable, unknown_batch, known, singles = _collect_writes(request)
     if len(singles) < MIN_STATEMENTS:
         return _Tally(unreadable, unknown_batch, known, [])
-    windows = (
-        TransactionWindows(request.children["transaction"], request.children["sql"])
-        if transactions_recorded and not transactions_dropped
-        else None
-    )
     by_shape: dict[str, list[dict[str, object]]] = {}
     for fingerprint, event in singles:
         by_shape.setdefault(fingerprint, []).append(event)
@@ -207,12 +199,12 @@ def _sentence(
     shown_statement = f"`{statement}`" if MASK not in statement else "one write statement shape"
     if sufficient:
         return (
-            f"`{route}` ran {shown_statement} {MIN_STATEMENTS} or more times, each without a JDBC batch, "
+            f"`{route}` ran {shown_statement} {MIN_STATEMENTS} or more times, each without a DBAPI batch, "
             f"in {len(loops)} of {counted(eligible, 'request')}, up to {loops[0].executions} times in one."
         )
     return (
         f"`{route}`: {len(loops)} of {MIN_REQUESTS} requests needed to report {shown_statement} run "
-        f"{MIN_STATEMENTS} or more times without a JDBC batch."
+        f"{MIN_STATEMENTS} or more times without a DBAPI batch."
     )
 
 
@@ -227,7 +219,7 @@ def _total_time_text(total: int, unknown_time: bool) -> str:
 def _limitations(loops: list[_Loop], total: int, unknown_time: bool) -> list[str]:
     groupings = dict.fromkeys(loop.grouping for loop in loops)
     return [
-        "Counts executions the database ran with a batch size of one: a statement sent in a JDBC batch is "
+        "Counts executions the database ran with a batch size of one: a statement sent in a DBAPI batch is "
         "not counted, and neither is one whose batch size is unknown.",
         *(grouping.value for grouping in groupings),
         _total_time_text(total, unknown_time),
@@ -286,12 +278,14 @@ def _uncounted_reason(unreadable: int, unknown_batch: int) -> str | None:
 def evaluate(snapshot: Snapshot) -> Evaluation:
     transactions_recorded = snapshot.available("transaction")
     transactions_dropped = transactions_recorded and snapshot.dropped("transaction") > 0
+    placed = snapshot.transaction_windows if transactions_recorded and not transactions_dropped else None
     requests = project_requests(snapshot, "sql", "transaction")
     routes: dict[str, dict[str, list[_Loop]]] = {}
     route_eligible: dict[str, int] = {}
     eligible = unreadable = unknown_batch = 0
     for request in requests:
-        tally = _tally(request, transactions_recorded, transactions_dropped)
+        windows = None if placed is None else placed.get(request.request_id, NO_TRANSACTIONS)
+        tally = _tally(request, windows, transactions_recorded, transactions_dropped)
         unreadable += tally.unreadable
         unknown_batch += tally.unknown
         if tally.known == 0:

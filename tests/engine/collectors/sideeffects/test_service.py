@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import sys
 import threading
 import time
+from collections import Counter
 from types import SimpleNamespace
 
 import pytest
@@ -13,10 +15,23 @@ from sharpit.engine.sensors.floor import SensorRefusal
 from sharpit.engine.sensors.rows import SensorRows
 
 
+def _lane(rows: SensorRows) -> SimpleNamespace:
+    """A lane with every sensor on, request-value matching off and an empty ledger."""
+    return SimpleNamespace(
+        rows=rows,
+        is_on=lambda _name: True,
+        holder_status=lambda: None,
+        check_groups=dict,
+        text_sinks=tuple,
+        not_recorded=tuple,
+        gaps=Counter(),
+    )
+
+
 def test_every_sensor_is_listed_in_tab_order_and_those_not_shipped_say_so() -> None:
     # ported: SideEffectsServiceTests.everySensorIsListedInTabOrderAndThoseNotShippedSaySo
     capture = SimpleNamespace(
-        sensors=SimpleNamespace(rows=SensorRows(), is_on=lambda _name: True, holder_status=lambda: None),
+        sensors=_lane(SensorRows()),
         journal=SimpleNamespace(request_routes=lambda _ids: {}),
     )
     report = SideEffectsService(capture, object()).report()
@@ -148,7 +163,13 @@ def test_an_idle_or_low_footprint_suspend_keeps_the_side_effects_rows() -> None:
 
 def test_report_keys_follow_the_dto_order() -> None:
     service, _rows = _service_with_rows()
-    assert list(service.report()) == ["available", "unavailableReason", "sensors", "limitations"]
+    assert list(service.report()) == [
+        "available",
+        "unavailableReason",
+        "sensors",
+        "limitations",
+        "requestsNotSampled",
+    ]
 
 
 def test_sensor_report_keys_follow_the_dto_order() -> None:
@@ -160,6 +181,7 @@ def test_sensor_report_keys_follow_the_dto_order() -> None:
         "rows",
         "page",
         "limitations",
+        "requestsNotSampled",
     ]
 
 
@@ -206,7 +228,7 @@ _ROUTES: dict[str, str] = {}
 def _service_with_rows() -> tuple[SideEffectsService, SensorRows]:
     _ROUTES.clear()
     rows = SensorRows()
-    lane = SimpleNamespace(rows=rows, is_on=lambda _name: True, holder_status=lambda: None)
+    lane = _lane(rows)
     capture = SimpleNamespace(
         sensors=lane,
         journal=SimpleNamespace(request_routes=lambda ids: {key: _ROUTES[key] for key in ids if key in _ROUTES}),
@@ -363,7 +385,10 @@ def test_the_security_sinks_label_names_commands_file_paths_and_outbound_urls() 
     from sharpit.engine.sensors.floor import SIDE_EFFECT_SENSORS
 
     label = next(item[2] for item in SIDE_EFFECT_SENSORS if item[0] == "security-sinks")
-    assert label == "Request input reaching SQL text, commands, file paths, and outbound URLs"
+    assert label == (
+        "Request input reaching SQL text, commands, file paths, outbound URLs, expressions, and templates; weak"
+        " digests and ciphers; XML parsers with external entities"
+    )
 
 
 def test_the_security_sinks_limitation_names_commands_file_paths_and_outbound_urls() -> None:
@@ -384,10 +409,25 @@ def test_get_side_effects_tool_and_mcp_prompts_name_sql_text_and_outbound_urls()
     assert "SQL text" in desc
     assert "outbound URL" in desc
     assert "outbound URLs are not checked" not in desc
-    assert "SQL text, commands, file paths, and outbound URLs" in mcp._ASSESSMENT  # pyright: ignore[reportPrivateUsage]
+    assert "SQL text, commands, file paths, outbound URLs, expressions, and templates" in mcp._ASSESSMENT  # pyright: ignore[reportPrivateUsage]
     diagnose = next(p.text for p in mcp.PROMPTS if p.name == "diagnose_runtime_issue")
-    assert "SQL text, commands, file paths, and outbound URLs" in diagnose
+    assert "SQL text, commands, file paths, outbound URLs, expressions, and templates" in diagnose
     assert "Outbound URLs are not checked" not in diagnose
+
+
+def test_the_diagnosis_prompt_states_the_outbound_clients_as_the_sensor_does() -> None:
+    from sharpit.engine import mcp
+
+    limitations = " ".join(SideEffectsService(None).limitations())
+    diagnose = next(p.text for p in mcp.PROMPTS if p.name == "diagnose_runtime_issue")
+    seen = [
+        "http.client, urllib3, and requests are seen only after they connect",
+        "so a host that does not resolve gives no row",
+        "httpx, httpx2, and aiohttp are seen before they connect, from the first request after their import",
+        "httpx and httpx2 with the URL a call starts with, not one a redirect leads to",
+    ]
+    assert [text for text in seen if text not in limitations] == []
+    assert [text for text in seen if text not in diagnose] == []
 
 
 def test_while_http_exchanges_is_hidden_route_rows_are_merged_without_request_ids() -> None:
@@ -417,7 +457,7 @@ def test_the_sinks_line_says_hand_off_work_is_checked_only_while_the_request_is_
 
 def _hidden_service(*, http_journaled: bool, exchanges_enabled: bool) -> tuple[SideEffectsService, SensorRows]:
     rows = SensorRows()
-    lane = SimpleNamespace(rows=rows, is_on=lambda _name: True, holder_status=lambda: None)
+    lane = _lane(rows)
     journal = SimpleNamespace(request_routes=lambda _ids: {}, accepts=lambda source: http_journaled or source != "http")
     service = SideEffectsService(
         SimpleNamespace(sensors=lane, journal=journal),
@@ -499,7 +539,7 @@ def test_rows_the_pending_list_dropped_are_reported_as_dropped_by_their_sensor()
 
 def test_a_service_built_without_ready_at_records_an_unowned_row() -> None:
     rows = SensorRows()
-    lane = SimpleNamespace(rows=rows, is_on=lambda _name: True, holder_status=lambda: None)
+    lane = _lane(rows)
     capture = SimpleNamespace(sensors=lane, journal=SimpleNamespace(request_routes=lambda _ids: {}))
     service = SideEffectsService(capture, Masker(exposure=Exposure.MASKED, mask_secrets=True))
     rows.append({"source": "processes", "at": time.time_ns() // 1_000_000, "kind": "start", "target": "python"})
@@ -518,17 +558,8 @@ def test_the_sinks_limitation_names_the_per_request_sql_target_budget() -> None:
     assert "64 KiB" in line
 
 
-def test_b9_limitations_report_unobserved_httpx_or_aiohttp_only_when_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
-    import sys
-
-    monkeypatch.delitem(sys.modules, "httpx", raising=False)
-    monkeypatch.delitem(sys.modules, "aiohttp", raising=False)
-    assert not any("not observed" in line for line in SideEffectsService(None).limitations())
-
-    monkeypatch.setitem(sys.modules, "httpx", object())
-    only_httpx = SideEffectsService(None).limitations()
-    assert any("httpx" in line and "aiohttp" not in line and "not observed" in line for line in only_httpx)
-
-    monkeypatch.setitem(sys.modules, "aiohttp", object())
-    both = SideEffectsService(None).limitations()
-    assert any("httpx" in line and "aiohttp" in line and "not observed" in line for line in both)
+def test_no_limitation_calls_a_loaded_httpx_or_aiohttp_unobserved(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("httpx", "aiohttp"):
+        monkeypatch.setitem(sys.modules, name, object())
+    lines = SideEffectsService(None).limitations()
+    assert [line for line in lines if "not observed" in line or "not httpx" in line] == []

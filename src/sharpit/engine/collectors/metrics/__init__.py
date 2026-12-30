@@ -98,16 +98,16 @@ def _text(ctx: Any, value: object) -> str | None:
 
 def _name(ctx: Any, value: str) -> str:
     """Meter names and units are metadata, shown under ``METADATA_ONLY`` too, but a secret-shaped one stays hidden."""
-    shown = ctx.masker.mask_text(value)
-    if shown is not None:
-        return shown
-    return MASK if is_secret_value(value) else value
+    if ctx.masker.mask_text("") is None and is_secret_value(value):
+        return MASK
+    return ctx.masker.mask_name(value)
 
 
 def _unavailable(ctx: Any, collector: object) -> dict[str, Any]:
     # sharpit's own text, so BootUI's CURATED (console-authored) source rather than NATIVE (the registry's HELP)
     name = _name(ctx, type(collector).__name__)
     return {
+        "realName": type(collector).__name__,
         "name": name,
         "description": UNAVAILABLE,
         "source": "CURATED",
@@ -153,6 +153,7 @@ def _family(ctx: Any, family: Any) -> dict[str, Any] | None:
         name = name[: -len(unit)] + str(shown_unit)
     description = _text(ctx, family.documentation)
     return {
+        "realName": str(family.name),  # for the lookup only, never shown
         "name": _name(ctx, name),
         "description": description,
         "source": "NATIVE" if description else "UNKNOWN",
@@ -339,6 +340,20 @@ def metrics_report(
     }
 
 
+def _find(ctx: Any, asked: str) -> dict[str, Any] | None:
+    """The metric of that real name, else the one shown as ``asked``; a shown name several metrics share is refused."""
+    families = _families(ctx)
+    real = next((m for m in families if m["realName"] == asked), None)
+    if real is not None:
+        return real
+    shown = {m["realName"]: m for m in reversed(families) if m["name"] == asked}
+    if len(shown) > 1:
+        raise MetricsRequestError(
+            f"'{_name(ctx, asked)}' is ambiguous: {len(shown)} names look like it with their keys hidden"
+        )
+    return next(iter(shown.values()), None)
+
+
 def metric_detail(
     ctx: Any,
     name: str | None,
@@ -355,12 +370,11 @@ def metric_detail(
             raise MetricsRequestError("Metric tag filters must use key:value syntax")
         required[key] = _label(ctx, key, value)
     start, size = _page(offset, limit, DEFAULT_SAMPLE_LIMIT)
-    wanted = _name(ctx, name.strip())  # names are shown masked, so the lookup and the echo are masked too
-    meter = next((m for m in _families(ctx) if m["name"] == wanted), None)
+    meter = _find(ctx, name.strip())
     if meter is None:
         return {
             "metricsAvailable": registry() is not None,
-            "name": wanted,
+            "name": _name(ctx, name.strip()),
             "description": None,
             "baseUnit": None,
             "type": None,

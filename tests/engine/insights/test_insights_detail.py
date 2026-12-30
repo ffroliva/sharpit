@@ -10,6 +10,7 @@ import pytest
 from sharpit.engine.capture.journal import RuntimeJournal
 from sharpit.engine.collectors.insights.agent_view import UNDER_DEFAULT_FLOOR
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
+from sharpit.engine.collectors.insights.kinds import after_commit_writes
 from sharpit.engine.collectors.insights.service import InsightsService, id_of
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.settings_registry import JOURNAL_SOURCES
@@ -128,7 +129,7 @@ def test_proxy_bypass_never_applicable_pending_owner(kind: str) -> None:
 def test_after_commit_writes_not_applicable_without_app_event() -> None:
     check = _check("after-commit-writes")
     assert check["status"] == "NOT_APPLICABLE"
-    assert check["reason"] == APP_EVENT
+    assert check["reason"] == after_commit_writes.NOT_APPLICABLE_REASON
 
 
 def test_a_masker_returning_the_empty_string_never_lets_a_raw_exemplar_id_through() -> None:
@@ -151,3 +152,17 @@ def test_metadata_only_keeps_a_check_with_uncounted_work_from_reading_clean() ->
     kind = FakeKind(evaluate=lambda _s: Evaluation(1, [], "3 AI operations joined no retained request."))
     check = InsightsService(journal, [kind]).report()["checks"][0]
     assert check["reason"] == UNCOUNTED_WITHHELD
+
+
+def test_insight_evaluates_only_the_kind_named_in_the_id() -> None:
+    ran: list[str] = []
+
+    def make(name: str) -> FakeKind:
+        return FakeKind(kind=name, evaluate=lambda _s: ran.append(name) or Evaluation(1, [_finding()]))
+
+    journal = RuntimeJournal(sources=JOURNAL_SOURCES, masker=Masker(Exposure.MASKED, True))
+    journal.offer(AI)
+    service = InsightsService(journal, [make("first-kind"), make("second-kind")])
+    detail = service.insight(id_of("second-kind", "GET /x"))
+    assert detail["available"] is True
+    assert ran == ["second-kind"]

@@ -10,7 +10,7 @@ const ALL = [
   'overview', 'activity', 'health', 'threads', 'startup', 'scheduled', 'metrics', 'log-tail', 'exceptions', 'http-exchanges', 'http-probe', 'sql-trace',
   'database-connection-pools', 'alembic', 'config', 'loggers', 'mappings', 'beans', 'mcp-server', 'cli', 'rest-api',
   'vulnerabilities', 'pentesting', 'runtime-insights',
-  'data', 'transactions', 'postgresql', 'mysql', 'traces', 'security', 'security-logs', 'database-advisor',
+  'data', 'transactions', 'postgresql', 'mysql', 'oracle', 'traces', 'security', 'security-logs', 'database-advisor',
   'architecture', 'sqlalchemy-statistics', 'fastapi-security', 'fastapi',
 ];
 
@@ -53,12 +53,13 @@ it('keeps every 0.4 panel unimplemented and out of navigation', () => {
   expect(shown.every((id) => !PANEL_04_IDS.includes(id))).toBe(true);
 });
 
-it('keeps all 12 O4 panel implementation flags registered', () => {
+it('keeps all 13 O4 panel implementation flags registered', () => {
   expect(ALL_PANEL_04_IDS).toEqual([
     'data',
     'transactions',
     'postgresql',
     'mysql',
+    'oracle',
     'traces',
     'security',
     'security-logs',

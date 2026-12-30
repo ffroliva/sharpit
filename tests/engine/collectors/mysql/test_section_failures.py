@@ -5,9 +5,10 @@ from __future__ import annotations
 import pytest
 from tests.engine.collectors.mysql.fakes import FakeMySqlConnection
 
+from sharpit.engine.collectors.mysql.common import SECTIONS, section_dto
 from sharpit.engine.collectors.mysql.limits import ReadBudget, RowLimits
 from sharpit.engine.collectors.mysql.sections import DataSourceData, collect_all
-from sharpit.engine.collectors.mysql.service import _datasource
+from sharpit.engine.collectors.mysql.service import _datasource, _timed_out_data, refresh_mysql
 from sharpit.engine.masking import Exposure, Masker
 
 MASKED = Masker(Exposure.MASKED, True)
@@ -150,3 +151,65 @@ def test_lock_wait_rows_are_read(dialect: str) -> None:
     )
     data = _collect(FakeMySqlConnection(dialect).with_rows("ROW_LOCKS", row))
     assert len(data.lock_waits) == 1
+
+
+def test_timed_out_data_copies_sections_without_sharing_partial_list() -> None:
+    partial = DataSourceData("primary")
+    partial.sections.append(section_dto("vital-signs", "AVAILABLE", None, rows=1))
+    timed_out = _timed_out_data(partial)
+    partial.sections.append(section_dto("sessions", "AVAILABLE", None, rows=2))
+
+    ids = [section["id"] for section in timed_out.sections]
+    assert timed_out.sections is not partial.sections
+    assert len(timed_out.sections) == len(SECTIONS)
+    assert len(ids) == len(set(ids))
+    assert len(partial.sections) == 2
+
+
+def test_wall_timeout_in_refresh_mysql_isolates_report_sections_from_late_worker_append(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio  # noqa: PLC0415
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from tests.engine.collectors.mysql.fakes import FakeMySqlEngine, FakeRegistry  # noqa: PLC0415
+
+    from sharpit.engine import sqla  # noqa: PLC0415
+    from sharpit.engine.activation import ActivationStatus  # noqa: PLC0415
+    from sharpit.engine.collectors.mysql import service as mysql_service  # noqa: PLC0415
+    from sharpit.engine.context import SharpitContext  # noqa: PLC0415
+    from sharpit.settings import load_settings  # noqa: PLC0415
+
+    captured: list[DataSourceData] = []
+
+    def fake_collect_all(
+        _conn: object, _masker: object, _limits: object, _budget: object, partial: DataSourceData
+    ) -> DataSourceData:
+        partial.sections.append(section_dto("vital-signs", "AVAILABLE", None, rows=1))
+        captured.append(partial)
+        return partial
+
+    async def fake_run_db_read(engine: object, fn: object, *args: object, **kwargs: object) -> object:
+        assert callable(fn)
+        fn(None)
+        raise TimeoutError
+
+    monkeypatch.setattr(mysql_service, "collect_all", fake_collect_all)
+    monkeypatch.setattr(sqla, "run_db_read", fake_run_db_read)
+    monkeypatch.setattr(sqla, "unavailable_reason", lambda: None)
+
+    introspector = SimpleNamespace(app_info=lambda: None, routes=lambda: [], providers=lambda: [])
+    ctx = SharpitContext(
+        load_settings({"config_scan": False}, {}),
+        ActivationStatus(True, True, "test", ()),
+        introspector,  # type: ignore[arg-type]
+    )
+    ctx.capture.engine_registry = FakeRegistry(("primary", FakeMySqlEngine()))  # type: ignore[assignment]
+
+    report = asyncio.run(refresh_mysql(ctx))
+    assert len(captured) == 1
+    captured[0].sections.append(section_dto("sessions", "AVAILABLE", None, rows=2))
+
+    ids = [section["id"] for section in report["dataSources"][0]["sections"]]
+    assert len(ids) == len(SECTIONS)
+    assert len(ids) == len(set(ids))

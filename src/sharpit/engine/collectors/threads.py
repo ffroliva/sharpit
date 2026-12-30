@@ -13,7 +13,7 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from sharpit.engine.capture.correlation import REQUEST
@@ -122,11 +122,13 @@ def task_stack(task: Any, max_frames: int) -> list[str]:
     return [_frame_text(f) for f in frames[:max_frames]]
 
 
-def task_info(ctx: SharpitContext, task: Any, max_frames: int, *, names_only: bool) -> dict[str, Any]:
+def task_info(
+    ctx: SharpitContext, task: Any, max_frames: int, *, names_only: bool, name: str | None = None
+) -> dict[str, Any]:
     """``AsyncTaskDto``; ``max_frames`` 0 gives an empty stack (``METADATA_ONLY``); the name is masked."""
-    name = _thread_name(ctx, task.get_name())
+    shown = _thread_name(ctx, task.get_name()) if name is None else name
     if names_only:
-        return dict(zip(TASK_KEYS, (name, None, _task_state(task), [], None), strict=True))
+        return dict(zip(TASK_KEYS, (shown, None, _task_state(task), [], None), strict=True))
     info = task.get_context().get(REQUEST)
     request = (
         None
@@ -138,7 +140,7 @@ def task_info(ctx: SharpitContext, task: Any, max_frames: int, *, names_only: bo
         }
     )
     return {
-        "name": name,
+        "name": shown,
         "coroutine": getattr(task.get_coro(), "__qualname__", None),  # an eager task's coroutine can be None
         "state": _task_state(task),
         "stackTrace": task_stack(task, max_frames) if max_frames else [],
@@ -157,7 +159,10 @@ def _collect(ctx: SharpitContext, max_frames: int, cap: int, names_only: bool) -
     me = asyncio.current_task()
     tasks = [t for t in asyncio.all_tasks() if t is not me and not t.get_context().get(SSE_TASK, False)]
     tasks.sort(key=lambda t: t.get_name())
-    return [task_info(ctx, t, max_frames, names_only=names_only) for t in tasks[:cap]], len(tasks)
+    # The raw order only picks the MAX_TASKS rows that are masked: masking every name would hold up the host's loop.
+    mask_name = _name_masker(ctx)
+    named = sorted(((mask_name(t.get_name()), t) for t in tasks[:MAX_TASKS]), key=lambda pair: pair[0])
+    return [task_info(ctx, t, max_frames, names_only=names_only, name=name) for name, t in named[:cap]], len(tasks)
 
 
 def _tasks(
@@ -184,12 +189,17 @@ def _tasks(
         return [], 0, LOOP_BUSY
 
 
-def _thread_name(ctx: SharpitContext, name: str) -> str:
+def _name_masker(ctx: SharpitContext) -> Callable[[str], str]:
     """BootUI ``maskName``: a secret-looking name is masked; under ``METADATA_ONLY`` too (a name is metadata)."""
-    shown = ctx.masker.mask_text(name)
-    if shown is not None:
-        return shown
-    return MASK if ctx.settings.mask_secrets and is_secret_value(name) else name
+    masker = ctx.masker
+    if masker.mask_text("") is None:
+        twin = masker.masked_twin()
+        return lambda name: MASK if is_secret_value(name) else (twin.mask_text(name) or "")
+    return masker.mask_name
+
+
+def _thread_name(ctx: SharpitContext, name: str) -> str:
+    return _name_masker(ctx)(name)
 
 
 def _thread_rows(
@@ -200,13 +210,14 @@ def _thread_rows(
     current: dict[int, Any] = {} if names_only else sys._current_frames()  # pyright: ignore[reportPrivateUsage]
     current_thread_id = threading.get_ident()
     user_time_ms = _thread_user_time_ms()
+    mask_name = _name_masker(ctx)
     rows: list[dict[str, Any]] = []
     for thread in threading.enumerate():
         frames = _thread_frames(current.get(thread.ident or 0), max(max_frames, 1))
         is_current_thread = thread.ident == current_thread_id
         values = (
             thread.ident or 0,
-            _thread_name(ctx, thread.name),
+            mask_name(thread.name),
             "UNKNOWN" if names_only else infer_state(frames),
             0, thread.daemon, False, cpu_time_ms if is_current_thread else None,
             user_time_ms if is_current_thread else None, 0, 0, False, False, False, None, None, None,

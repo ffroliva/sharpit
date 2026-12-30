@@ -12,9 +12,11 @@ id) and the ``selectCallSite`` StackWalker cases (replaced by the frame-walk cas
 from __future__ import annotations
 
 import functools
+import gc
 import re
 import sys
 import threading
+import weakref
 from typing import Any
 
 import pytest
@@ -282,7 +284,7 @@ def test_evicts_oldest_and_counts_evictions():
     report = recorder.report([])
     assert [e["sql"] for e in report["entries"]] == ["select third", "select second"]
     assert (report["totalCaptured"], report["stats"]["evicted"]) == (3, 1)
-    assert "Older queries were dropped; the buffer keeps the most recent 2." in report["warnings"]
+    assert "Older queries were dropped; the buffer keeps up to 2 executions, newest first." in report["warnings"]
 
 
 def test_sqlite_without_an_identity_key_explains_missing_group_identities() -> None:
@@ -321,6 +323,18 @@ def test_flags_slow_queries_by_threshold():
     off = _recorder(slow_query_threshold_millis=0)
     _record(off, duration_ns=5_000_000_000)
     assert _entries(off)[0]["slow"] is False
+
+
+@pytest.mark.parametrize(
+    ("rowcount", "shown"),
+    [(3, 3), (0, 0), (2**63 - 1, None), (2**64 - 1, None), (-1, None)],
+    ids=["exact", "none", "signed-sentinel", "unbuffered-pymysql", "unknown"],
+)
+def test_affected_rows_never_shows_a_driver_sentinel(rowcount: int, shown: int | None):
+    """PyMySQL's unbuffered cursor sets ``rowcount`` to 18446744073709551615 before its rows are read."""
+    recorder = _recorder()
+    _record(recorder, "select", rowcount=rowcount)
+    assert _entries(recorder)[0]["affectedRows"] == shown
 
 
 def test_computes_aggregate_stats():
@@ -384,6 +398,36 @@ def test_clear_empties_buffer_but_keeps_total():
     recorder.clear()
     report = recorder.report([])
     assert (report["entries"], report["topStatements"], report["totalCaptured"]) == ([], [], 1)
+
+
+def test_clear_evicts_raw_statements_from_recorder_cache():
+    recorder = _recorder()
+    other = _recorder()
+    raw = "SELECT * FROM users WHERE email = 'raw-cache-sentinel@example.com'"
+    _record(recorder, raw)
+    _record(other, raw)
+    assert recorder._statement_output.cache_info().currsize > 0  # pyright: ignore[reportPrivateUsage]
+    recorder.clear()
+    assert recorder._statement_output.cache_info().currsize == 0  # pyright: ignore[reportPrivateUsage]
+    assert other._statement_output.cache_info().currsize > 0  # pyright: ignore[reportPrivateUsage]
+
+
+class _Statement(str):
+    """A statement that can be watched: ``str`` itself takes no weak reference."""
+
+
+def test_no_raw_statement_stays_in_memory_after_a_clear():
+    raw = _Statement("SELECT * FROM users WHERE email = 'raw-memory-sentinel@example.com'")
+    held = weakref.ref(raw)
+    recorder = _recorder()
+    _record(recorder, raw)
+    category_of(raw)  # as the journal and the test-session sink ask, beside the recorder
+    del raw
+    gc.collect()
+    assert held() is not None  # the control: the recorder keeps it until the clear
+    recorder.clear()
+    gc.collect()
+    assert held() is None
 
 
 def test_signals_on_record_clear_and_recording_change(monkeypatch: pytest.MonkeyPatch):
@@ -726,9 +770,9 @@ def test_sql_trace_entry_includes_duration_micros_and_report_retention():
     assert report.get("retention") == {
         "applicationManaged": False,
         "capacity": 2,
-        "reservedCapacity": None,
+        "reservedCapacity": 0,
         "retained": 2,
-        "reserved": None,
+        "reserved": 0,
         "evicted": 1,
         "slowThresholdMillis": 100,
     }

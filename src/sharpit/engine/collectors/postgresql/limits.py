@@ -2,25 +2,22 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING
 
+from sharpit.engine.dbread import (
+    LOCK_TIMEOUT,
+    MAX_ROW_LIMIT,
+    READ_BUDGET,
+    STATEMENT_TIMEOUT,
+    read_one_past,
+    validate_limit,
+)
+
+__all__ = ["LOCK_TIMEOUT", "MAX_ROW_LIMIT", "READ_BUDGET", "RowLimits", "STATEMENT_TIMEOUT", "read_one_past"]
+
 if TYPE_CHECKING:
     from sharpit.settings import SharpitSettings
-
-STATEMENT_TIMEOUT = 5.0
-LOCK_TIMEOUT = 2.0
-READ_BUDGET = 15.0
-MAX_ROW_LIMIT = 2_147_483_646
-
-
-def _validate_limit(value: int, name: str) -> int:
-    if isinstance(value, bool) or value < 1:
-        raise ValueError(f"{name} must be >= 1")
-    if value > MAX_ROW_LIMIT:
-        raise ValueError(f"{name} must be <= {MAX_ROW_LIMIT}")
-    return value
 
 
 @dataclass(frozen=True)
@@ -35,7 +32,7 @@ class RowLimits:
 
     def __post_init__(self) -> None:
         for f in fields(self):
-            _validate_limit(getattr(self, f.name), f.name)
+            validate_limit(getattr(self, f.name), f.name)
 
     @classmethod
     def from_settings(cls, settings: SharpitSettings) -> RowLimits:
@@ -59,9 +56,3 @@ class RowLimits:
             "maxReplicas": self.max_replicas,
             "maxSettings": self.max_settings,
         }
-
-
-def read_one_past[T](rows: Sequence[T], limit: int) -> tuple[list[T], bool]:
-    if len(rows) > limit:
-        return list(rows[:limit]), True
-    return list(rows), False

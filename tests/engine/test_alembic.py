@@ -12,11 +12,13 @@ import sys
 import textwrap
 import types
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from sharpit.engine.collectors.alembic import AlembicFiles, read_alembic_files
+from sharpit.engine.collectors.alembic import AlembicFiles, _capped, read_alembic_files
 from sharpit.engine.masking import MASK, Exposure, Masker
+from sharpit.engine.sqltext import Dialect
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "alembic"
 ROOT = Path(__file__).resolve().parents[2]
@@ -189,3 +191,58 @@ def test_no_ini_unavailable(tmp_path: Path):
     assert files.reason is not None
     assert files.reason.startswith("No Alembic configuration")
     assert files.revisions == []
+
+
+def _alembic_ctx(family: Dialect | None) -> Any:
+    return types.SimpleNamespace(
+        masker=MASKER,
+        capture=types.SimpleNamespace(engine_registry=types.SimpleNamespace(family=lambda: family)),
+    )
+
+
+@pytest.mark.parametrize("family", [None, Dialect.POSTGRESQL, Dialect.SQLITE, Dialect.MYSQL_FAMILY])
+@pytest.mark.parametrize(
+    ("case_id", "output"),
+    [
+        ("single-quoted-multiline", "INFO  [alembic.x] [SQL: INSERT INTO c VALUES ('first\nbob@example.com')]"),
+        ("double-quoted-multiline", 'INFO  [alembic.x] [SQL: INSERT INTO c VALUES ("first\nbob@example.com")]'),
+        ("sql-block-multiline", "INFO  [alembic.x] [SQL: INSERT INTO c VALUES (\n'bob@example.com')]"),
+    ],
+    ids=["single-quoted-multiline", "double-quoted-multiline", "sql-block-multiline"],
+)
+def test_capped_does_not_split_quoted_alembic_log_line(family: Dialect | None, case_id: str, output: str) -> None:
+    shown = _capped(_alembic_ctx(family), output)
+    assert "bob@" not in shown, (family, case_id, shown)
+
+
+@pytest.mark.parametrize("family", [None, Dialect.POSTGRESQL, Dialect.SQLITE])
+def test_capped_keeps_running_upgrade_and_hides_following_multiline_sql_log_line(family: Dialect | None) -> None:
+    output = (
+        "INFO  [alembic.runtime.migration] Running upgrade a1 -> b2, add email\n"
+        "INFO  [alembic.x] [SQL: INSERT INTO c VALUES ('first\nbob@example.com')]\n"
+    )
+    shown = _capped(_alembic_ctx(family), output)
+    assert "bob@" not in shown, (family, shown)
+    assert "Running upgrade a1 -> b2, add email" in shown, (family, shown)
+
+
+@pytest.mark.parametrize("family", [None, Dialect.POSTGRESQL, Dialect.SQLITE])
+@pytest.mark.parametrize(
+    ("case_id", "tail"),
+    [
+        ("plain-apostrophe", "RuntimeError: column can't be null\n"),
+        (
+            "db-error-apostrophe",
+            "sqlalchemy.exc.OperationalError: (sqlite3.OperationalError) can't insert 'alice@example.com'\n"
+            "[SQL: INSERT INTO users (email) VALUES ('alice@example.com')]\n",
+        ),
+    ],
+    ids=["plain-apostrophe", "db-error-apostrophe"],
+)
+def test_capped_keeps_running_upgrade_when_following_message_has_apostrophe(
+    family: Dialect | None, case_id: str, tail: str
+) -> None:
+    output = "INFO  [alembic.runtime.migration] Running upgrade a1 -> b2, add email\n" + tail
+    shown = _capped(_alembic_ctx(family), output)
+    assert "Running upgrade a1 -> b2, add email" in shown, (family, case_id, shown)
+    assert "alice@example.com" not in shown, (family, case_id, shown)

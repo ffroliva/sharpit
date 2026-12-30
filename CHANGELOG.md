@@ -5,9 +5,574 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-31
+
 ### Added
 
+- Profile resources in Runtime Insights, ported from BootUI and adapted for Python:
+  `POST /sharpit/api/runtime-insights/resource-profile` starts a session that reads the stacks of the application's
+  threads every 50 ms, less often once that takes more than 3 % of one processor, `POST .../stop` ends it, and `GET` returns its state or its results. The report lists, for each
+  route, the samples of threads that were not waiting and the frames that had most of them. It covers `async` and `def`
+  endpoints, background tasks and tasks that a request starts; work whose request cannot be read counts as outside
+  requests. A session lasts `SHARPIT_RESOURCES_JFR_MAX_DURATION` (30 seconds by default, 1 to 600), one runs in the
+  process at a time, and nothing runs without one. Allocations and pinned threads are not measured in Python: those keys
+  are `null`. The profile is unavailable on a free-threaded Python build.
+- A finished Profile resources session is compared with the one before it, or with a pinned baseline:
+  `POST /sharpit/api/runtime-insights/resource-profile/baseline` pins the last finished session and `DELETE` clears the
+  baseline, each answering 409 with the reason when it is refused. The comparison lists the routes and frames that grew,
+  shrank, are new or are gone. A baseline lives in the memory of the process and belongs to one application.
+- The tool `get_resource_profile` (MCP and `sharpit resource-profile status`), whose query filters routes, frames and
+  statuses of the comparison, and four actions, over MCP and the command line: `sharpit resource-profile start` and `stop`, and
+  `sharpit resource-profile baseline pin` and `clear`.
+- `--sharpit-runtime-gate request-input-in-sink` (ini `sharpit_runtime_gate`), ported from BootUI: a pytest session fails
+  when a path or query value of a request reached a SQL text, a command, a file path, an outbound URL, an expression or a
+  template unchanged. It also fails when the session cannot tell, which `--sharpit-allow-unknown` does not cover. The
+  applications and xdist workers of the session are judged together. The terminal, the JSON report, the JUnit file and
+  the SARIF log name the call sites, or what was watched and every limit, and never a value of a request. A session that
+  imports aiohttp finds violations but cannot pass. Neither can one whose plugin module calls `gc.freeze()` after
+  `sqlite3` is imported and before sharpit looks for open connections: Side Effects names that as a gap too.
+- Runtime Insights displays `unlistedReason` when an unlisted observation is opened, formats machine and call-site
+  evidence columns in monospace, states the omitted row count when an evidence table is truncated, links exemplar
+  request ids to `#/activity?request=<id>`, matches check titles and limitations in search, and recognizes `EVALUATED`
+  and `NOT_APPLICABLE` check statuses in styling and empty-list coverage notices.
+- Live Activity fetches `GET /sharpit/api/activity/request/{id}/journal` in the request profile drawer and renders
+  route standing, a null-safe SQLAlchemy ORM session summary, the ordered request timeline (outbound HTTP calls, ORM
+  flushes, SQL, connections, transactions, logs, and GC pauses worded as completed during the request, shown 200 rows
+  at a time with a count and a button to reveal more), touched resources, and deduplicated notes, with empty-timeline
+  wording that stays true when adaptive sampling did not select the request's children or a source panel is switched
+  off.
+- The `transaction-across-remote-call` Runtime Insights check, ported from BootUI, reports a transaction that was still
+  open when an outbound HTTP or AI call of 20 ms or more started: the line that opened it, the call, how long the
+  connection was held and, when the pool size is known, the request rate at which the route alone would use every
+  connection. The advice depends on whether the transaction wrote, and says that SQLAlchemy keeps a transaction from
+  the first statement until `commit()`, `rollback()` or `close()`, so a session dependency holds it during an awaited
+  call.
+- `route-time-breakdown` has the phases `REST client` and `AI calls`, ported from BootUI. Calls at the same time, and an
+  HTTP call inside an AI call, count once. A call whose time was not recorded stays unattributed, and a limitation says
+  how many requests had one.
+- The runtime journal records the outgoing HTTP calls of httpx, requests, urllib3, `urllib.request` and aiohttp as
+  `rest-client` events, one for each call, and the profile of a request shows them on its timeline: method, host, shape of
+  the path, status, duration, and whether the call held the event loop. A path keeps ordinary words such as `users` and
+  versions such as `v1`; every other segment reads `{…}`, because the address of a webhook is its credential. The query,
+  the user information, headers, bodies and exception texts are never kept. A call ends with the head of its response, so
+  the time to read a body is not counted. `errors-behind-2xx`, `route-latency-outliers`, `split-transaction-writes`,
+  `work-after-response`, `route-time-breakdown`, `connection-reacquisition`, `pool-demand` and the pool sizing report
+  read the events. A client that another tool has replaced is named in a log warning as not observed.
+  `SHARPIT_RUNTIME_JOURNAL_SOURCES` without `rest-client` wraps no client.
+- The `gc-inflated-latency` Runtime Insights check, ported from BootUI, compares a route's slowest requests with its
+  others: it reports a route when garbage-collection pauses of 1 ms or more completed during at least two of the slowest
+  requests, and at least twice as often as during the others. It says that a pause completed during a request, never that
+  it caused the latency. While requests are recorded, sharpit keeps one function in `gc.callbacks` to measure the pauses,
+  and it changes no setting of the collector. The pauses are the `gc` source of the runtime journal, and the `http` event
+  of a request has their number in `gcPauses`, the time they overlapped it and the oldest generation. Suspending the recording removes the function. On a
+  free-threaded Python build the pauses are not assessed, and the check says so.
+- The console shows adaptive request sampling (`SHARPIT_RUNTIME_JOURNAL_SAMPLING_ENABLED=true`). Live Activity has a line
+  with its state now (`active` above the threshold, else `quiet`) and how many requests were selected and not selected,
+  and marks the error rate and the latencies as sampled once a request was not selected. The drawer of a request that
+  was not selected says that its total SQL time and share are unknown.
+  `#/activity?request=<id>` opens a request by its id. Runtime Insights names a sampled capture window, and Side Effects
+  says how many requests were not checked in full. A number that is not known reads "unknown". With sampling off, the
+  default, the three pages look the same and send the same requests as before.
+- `GET /sharpit/api/activity` has `sampling` (null while sampling is off), `GET /sharpit/api/activity/request/{id}` has
+  `childrenSampled`, and `GET /sharpit/api/side-effects` and `GET /sharpit/api/side-effects/sensor` have
+  `requestsNotSampled`. The last two are null when the value is not known.
+- The `oracle` panel, ported from BootUI, reports what Oracle Database 19c or later knows of itself: vital signs and DB
+  time, sessions and locks, statements, wait events, tables, indexes, tablespaces and settings. It reads on request only,
+  with `POST /sharpit/api/oracle/read` or `sharpit db oracle read`, in a read-only transaction on the application's own
+  SQLAlchemy engines (python-oracledb, sync and async). `GET /sharpit/api/oracle`, `sharpit db oracle report` and the MCP
+  tool `get_oracle_report` return the last read. BootUI also serves the read over MCP; sharpit does not. No view of the
+  Diagnostics Pack or the Tuning Pack is queried, and a missing grant affects its own section only. The row limits are
+  `SHARPIT_ORACLE_MAX_*`. The console page shows the last report, and only its button starts a read; a value that could
+  not be read is shown as unknown, and a skipped or failed section names its reason and the grant that it needs.
+- The `readonly-candidate-transaction` Runtime Insights check, ported from BootUI 2.8.0 and adapted for SQLAlchemy
+  2.0, reports routes whose committed read-write ORM transactions changed no entity and issued no write. Implicit
+  rollbacks from closing a read session without committing are ignored, and so are transactions that no ORM session
+  committed. A statement counts as a read only when each part of it is known to read in its own database (PostgreSQL,
+  MySQL, MariaDB or SQLite). It is judged once, as it was sent, and the `sql` journal event keeps only the answer in the
+  new field `sqlEffect`: `read`, `write` or `unknown`. Functions that are not listed, `SELECT ... FOR UPDATE`, statements
+  over 20,000 characters and incomplete ORM sessions cannot be judged, and a route with one of them is no candidate,
+  also when it ran in a transaction that did not commit. Advice recommends omitting `session.commit()` for reads and
+  using `execution_options(postgresql_readonly=True)` on PostgreSQL only.
+- The `connection-reacquisition` Runtime Insights check, ported from BootUI 2.8.0 and adapted for SQLAlchemy 2.0,
+  reports routes whose ORM session re-acquires a connection from the same engine (excluding multi-engine
+  `Session(binds=...)` transactions via the new `maxPoolAcquisitions` field on `orm` events), exempts two borrows
+  known to be cheap around an outbound HTTP or AI call, keeps the two-borrow `commit()` then `refresh(obj)` pattern unlisted by
+  default, and suggests `flush()`, `refresh()`, then `commit()` together with `expire_on_commit=False`, and loading
+  the relationships that the response reads before the commit, with a warning about stale values.
+- Three ORM Runtime Insights checks (`slow-flush`, `orm-auto-flush`, `large-persistence-context`) and the `ORM
+  flushes` phase of `route-time-breakdown`, ported from BootUI 2.8.0 and adapted for SQLAlchemy 2.0
+  (`session.no_autoflush`, `session.execute(insert(Model), rows)`, `execution_options(yield_per=...)`,
+  `session.expunge_all()`, and column selection). Weak-identity-map entity counts are shown as lower bounds (`at least
+  N`, true for each request counted), incomplete ORM timings and unknown-origin flushes are reported as unknown or
+  uncounted rather than zero, and routes without recorded ORM sessions report `NOT_APPLICABLE`.
+- The runtime journal records the `orm` source: one event for each SQLAlchemy ORM session of a request, with its
+  statements, connection acquisitions, flushes (automatic, explicit, and at a commit), flush time without the statements,
+  and the largest number of entities seen in its identity map, which is a lower bound. Entities, parameters and
+  statements are never recorded. The request profile in Live Activity and the route latency outliers show these numbers.
+  What sharpit cannot know is reported as unknown: the statements of two sessions on one connection or of a transaction
+  that began before the listeners, and the origin of a flush behind a wrapper. A request that stays open publishes a
+  session once it is gone, and keeps at most 100 at a time; the others are counted as dropped.
+  Sessions of `AsyncSession`, `scoped_session` and subclasses of `Session` are included. The listeners need SQL tracing
+  on and `sqlalchemy.orm` imported by the time the application starts.
+- The `work-after-response` Runtime Insights check, ported from BootUI, reports SQL, commits, email, AI calls,
+  outbound HTTP calls (through `httpx`, `requests`, `urllib3`, `urllib.request` and `aiohttp`) and failures recorded
+  after the last response body byte. It names where they ran: `BackgroundTasks` or middleware, the exit of a `yield`
+  dependency, or a task or thread that the request started. Broker messages are not recorded, so they are not reported.
+  The outcome of a commit is
+  reported as unknown unless its error left the request, because a commit is recorded before the database answers it.
+  Work that starts more than 5 minutes after its request, or whose request is not retained, is counted as unknown.
+  Closing a session is not work. The `http` journal event has the new fields `responseEndedAt` and `callEndedAt`.
+  The duration of a request, in that event and in HTTP Exchanges, now includes handing the last body part to the
+  server.
+- The `event-loop-blocking` Runtime Insights check, ported from BootUI, reports SQL statements of a synchronous driver
+  that ran on the event loop: a synchronous engine or `sqlite3` used in `async def`. One statement is enough, and from
+  three requests on the row says that it recurs. It gives the call site and the time the statements took. The same code
+  in `def`, `run_in_threadpool` or `asyncio.to_thread`, and an asynchronous engine, are not reported. Neither
+  are statements of a WebSocket handler, which belong to no request. The check also reports calls of a synchronous HTTP
+  client (`httpx.Client`, `requests`, `urllib3`, `urllib.request`) that ran on the event loop, by method, host and shape
+  of the path. The `sql` journal event has the new field `onEventLoop`, which is null when it is not known.
+- `pytest --sharpit` can fail a test that writes a secret to its output. Declare made-up secrets in `sharpit_canaries`; the new `sharpit.secret-output` gate looks for them in the log records, stdout and stderr pytest captured during a test's setup, call and teardown. Off until a secret is declared (#488).
+- `SHARPIT_RUNTIME_JOURNAL_SAMPLING_ENABLED=true`, ported from BootUI, records only some of the requests while more than
+  `SHARPIT_RUNTIME_JOURNAL_SAMPLING_THRESHOLD_PER_SECOND` (100) arrive in a second, down to about
+  `SHARPIT_RUNTIME_JOURNAL_SAMPLING_TARGET_PER_SECOND` (50) and at least
+  `SHARPIT_RUNTIME_JOURNAL_SAMPLING_PER_ROUTE_FLOOR_PER_SECOND` (5; 0 disables the floor) of each route. A request that failed or was slow is
+  kept, every request counts for its route, and Runtime Insights reads only the requests recorded in full. It is off by
+  default, where BootUI's is on, and a test session of the pytest plugin records every request. Each worker process
+  decides alone. SQL Trace and its insights, Transactions, HTTP Exchanges, SQLAlchemy Statistics and the database rule
+  DB-RUNTIME-001 say how many requests were kept once one was left out.
+- `SHARPIT_VULNERABILITIES_PROVIDER=snyk`, ported from BootUI, asks the REST API of Snyk for the issues of each installed
+  package. It needs an API token, the id of the organization and, outside the default region, the address of the region
+  (`SHARPIT_VULNERABILITIES_SNYK_*`). Snyk limits this API to Enterprise plans and to 180 requests per minute; when Snyk
+  refuses a request for one of these reasons, the scan stops and keeps what it has. The provider was checked against
+  Snyk's documentation and local test servers, not against a real Snyk account.
+- `SHARPIT_VULNERABILITIES_PROVIDER=nexus-iq`, ported from BootUI, asks a Sonatype Nexus IQ server (Sonatype Lifecycle)
+  for the advisories of the installed packages. It needs the server address, a user name and a token
+  (`SHARPIT_VULNERABILITIES_NEXUS_IQ_*`), and no registered application. A package that Nexus IQ does not recognize, or
+  an answer that cannot be matched to the request, makes the scan `PARTIAL`. The provider was checked against Sonatype's
+  documentation and local test servers, not against a real Nexus IQ server.
+- With `SHARPIT_VULNERABILITIES_NEXUS_IQ_APPLICATION_ID`, and optionally `SHARPIT_VULNERABILITIES_NEXUS_IQ_STAGE_ID`, the
+  Nexus IQ provider also lists the newer versions that Nexus IQ suggests for each affected package, ported from BootUI.
+  When the application is not found or a lookup fails, the findings stay and the scan is `PARTIAL`.
+- `SHARPIT_VULNERABILITIES_PROVIDER=dependency-track`, ported from BootUI, reads the findings of one OWASP
+  Dependency-Track project for the installed packages. It needs the server address, an API key with `VIEW_PORTFOLIO` and
+  `VIEW_VULNERABILITY`, and the project (`SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_*`). By default it only reads. A
+  package that is not in the project, or a list that was not read in full, makes the scan `PARTIAL`.
+- `SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_UPLOAD_BOM` (default `false`), ported from BootUI, uploads a CycloneDX bill
+  of materials to the Dependency-Track project before each scan, which replaces the component list of the project. It
+  holds the name, version and package URL of all installed packages, and nothing is uploaded when one of them cannot be
+  read. The report before the scan, the tool list of the command line and the result name the server and the project.
+  sharpit cannot confirm that the analysis on the server has ended: a scan with an upload is `PARTIAL`, and its evidence
+  holds that limitation.
+  `SHARPIT_VULNERABILITIES_DEPENDENCY_TRACK_AUTO_CREATE` (default `false`) also creates a project given by name and
+  version.
+- `GET /sharpit/api/database-connection-pools/sizing`, the read tool `get_database_connection_pool_sizing` and
+  `sharpit db pool-sizing`, ported from BootUI, say for each SQLAlchemy pool what the recorded checkouts show about its
+  maximum size: `INSUFFICIENT_EVIDENCE`, `NO_RESIZE_NEEDED` under the observed traffic, or `SHORTEN_HOLD_TIME_FIRST`.
+  The report proposes no size, because SQLAlchemy does not report how long a checkout waited; a figure that is not known
+  is `null`. It covers one process. While low-footprint mode holds the recording, the result of the tool names the
+  paused captures in `lowFootprint`.
+- The Connection Pools page has a "Pool sizing" tab, ported from BootUI, with the status, the measured values, every
+  limitation and the steps to verify for each pool. A value that was not measured reads "not known". "Copy for AI"
+  previews the same content as Markdown without the host, port and database name. The report is requested only when the
+  tab is opened.
+- With a baseline, the SARIF log carries the digest of the baseline file and its new, present, fixed and inconclusive
+  counts, ported from BootUI, and one note, `SHARPIT-BASELINE-INCONCLUSIVE`, when entries are inconclusive.
+- Each rule in the SARIF log of `--sharpit-sarif` has a name, a short text, a level and its advisor as a tag, ported from
+  BootUI; rules of the `security` advisor also have a `security-severity`. The run has the properties
+  `routesNotExercised`, `checksNotRun`, `eventsDropped` and `requestsNotSampled`, which are `null`: a pytest session does
+  not measure them yet. Rule, notification and fingerprint ids are unchanged.
+- `sharpit config`, `mappings`, `beans`, and `loggers` accept `--offset <n>`, and `get_config`, `get_mappings`,
+  `get_beans`, and `get_loggers` accept `offset`, so results past the first page can be read. The plain-text output
+  names the next offset when more results remain.
+- `GET /sharpit/api/overview` (and `get_overview`) emits `sharpitVersion`, `pythonVersion`, and `pythonImplementation`
+  alongside the deprecated BootUI-named aliases `bootUiVersion`, `javaVersion`, and `javaVendor`.
+- `GET /sharpit/api/fastapi-security`, `GET /sharpit/api/fastapi-security/endpoints`, and `get_fastapi_security` emit
+  `authenticationMechanismFound`: `true` when a FastAPI security scheme (HTTP or WebSocket route) or a Starlette
+  authentication backend (application or mount) was found. A `false` carries a limitation: hand-written authentication
+  is not detected. `springSecurityPresent` is a separate field and still states whether a FastAPI application was found.
+- `SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE` (default `false`), ported from BootUI's `require-dismissal-note`, refuses a
+  finding dismissal without a note. Whole-rule dismissal is unchanged. The console has no note input, so with the
+  setting on it refuses to dismiss a single finding.
+- Security advisor rule SEC-AI-001 (high) reports an AI chat or MCP route that no security scheme guards. Versioned
+  paths (`/v1/chat`, `/api/v1/chat`) and the OpenAI-compatible `…/chat/completions` are recognised. The rule reads
+  route paths and the security model only; a mounted app, a custom or optional dependency, or a middleware that could
+  refuse a request leaves the route unknown, and the skip reason names the middleware. CORS, GZip, HTTPS redirect,
+  session, trusted host, proxy header and sharpit's own middleware do not. An application without such a route does
+  not evaluate the rule.
+- Security advisor rule SEC-SRC-002 (low) reports a call of `hashlib.md5` or `hashlib.sha1` in the application's
+  source, and of `hashlib.new` for MD5, MD2 or SHA-1, unless the call passes `usedforsecurity=False`. Both remain fine
+  for checksums and ETags; the finding asks to check that the digest protects no password, signature, or token. When
+  the rule finds no such call but the algorithm of a `hashlib.new` is not a literal, the report calls it unknown, names
+  the first place, and the scan is partial.
 - Rule-based advisor panels (not Dependencies) have "Copy for AI" on each rule and "Copy visible findings" beside the severity filter, ported from BootUI. Both open a preview of the Markdown, list what it leaves out, and copy it to the clipboard. The export is built in the browser from what the panel already shows; no request is made.
+- Advisor reports compare each scan with the one before it, ported from BootUI: `violationDetails.changes` counts the
+  new, resolved, unchanged and unverified findings, per datasource for the database advisor. A rule that failed, was
+  skipped or lacked evidence leaves its findings unverified and never counts them as resolved.
+- The Pentesting report and the `pentest_scan` summary carry `violationDetails`.
+- The database advisor's `suppression` block lists the dismissed findings with their state in the last scan, those
+  without a note first when there are more than 100.
+- Runtime Insights check `large-result-set`, ported from BootUI, reports a SELECT that returned 500 rows or more, or an
+  unlimited one that returned 100 or more beside a page of the same table. It judges psycopg 3, asyncpg and PyMySQL
+  results that are not streamed; a SELECT whose row count is not known is counted as not judged.
+- A failed database connect appears in the runtime journal and the request timeline with its exception class and
+  SQLState, ported from BootUI. The message, user and password are never stored; the data source name holds the host,
+  port and database. The time waited is reported as unknown, because SQLAlchemy does not report it. A connection refused
+  to asyncpg and a failed `Engine.raw_connection()` do not appear, because SQLAlchemy fires no event for them.
+- Runtime Insights check `pool-demand`, ported from BootUI, reports the connection checkouts that timed out and their
+  routes. BootUI names the data source; SQLAlchemy does not report which pool a timeout came from, so the finding lists
+  the pools known in the process, by name, with the limit, the pool timeout and the most connections sharpit saw checked
+  out at once of each, which is a lower bound. It also shows the share of hold time spent outside SQL per data source.
+  SQLAlchemy does not report how long a checkout waited, so a data source whose waits are not ruled out is reported as
+  undecided with the reason, such as a pool that was full at least once or a failed connect. For the others the check
+  states only what was recorded; a wait while connection attempts were failing is not seen. No pool size is suggested.
+  When a request held several connections at once, the finding says that such requests can wait for each other and
+  advises one connection or session per request.
+- `POST /sharpit/api/activity/journal/clear`, ported from BootUI's **Clear recording**, empties the runtime journal, the
+  Side Effects rows and the retained HTTP exchanges. It needs the body `{"confirm": true}`; the counts since startup
+  stay, and a running request that loses a recorded event to the clear is left out of Runtime Insights.
+- `SHARPIT_SQL_TRACE_RESERVED_SHARE_PERCENT` (default `25`), ported from BootUI, reserves a share of the SQL Trace buffer
+  for the most recent failed and slow statements, and `retention` reports it. sharpit reserves the same share again for
+  the most recent other statements of HTTP requests, so a background job no longer evicts those, whether its own
+  statements are fast, slow or failed (#476). A statement counts as one of a request until the request's ASGI call
+  returns, which is after the response has ended: the teardown of dependencies, such as a commit after `yield`, and
+  `BackgroundTasks` count. A task or a thread that outlives that call keeps the request id and takes none of that
+  share. Above `50` the second share gets only what the first leaves, less one slot for the newest statement: of 200
+  slots, `75` reserves 150 and 49, and `100` reserves 199 and none. `0` evicts strictly oldest first. The eviction
+  warning says that the counts and the average cover the executions left in the buffer, in which the failed, slow and
+  request ones kept longer weigh more. The statements per minute of the Live Activity feed built from the panel buffers
+  leave out the executions kept only by a reserve.
+- A transaction's `sqlStatementCount` is taken once, when the transaction completes, as in BootUI, and no longer changes
+  as the SQL Trace buffer turns over. It is `null`, shown as a dash in the Transactions panel, when a statement recorded
+  while the transaction ran had already left the buffer, or when SQL Trace was paused at any time during the
+  transaction. Statements missed while SQL capture was suspended for an idle console are not detected when the
+  transaction had none recorded before the suspension. A transaction still open counts the statements it ran so far.
+  This count and that of a released connection are also `null` when more than 1,000 statements, of any connection, were
+  recorded meanwhile: the request waits while they are counted. `warnings`, shown in the panel, names the possible
+  reasons while a listed transaction has an unknown count.
+- Request-value matching of the `security-sinks` sensor also checks the text given to `eval`, `exec` and `compile`,
+  ported from BootUI's expression sink. The Side Effects row names the parameter and never the text, and appears once a
+  second request with another value confirms it. Text compiled under a file name other than `<string>` is not observed,
+  as by `simpleeval` and `numexpr`. A parameter named like a credential (`new_password`,
+  `apiKey`) gives no row.
+- Request-value matching of the `security-sinks` sensor also checks the source given to Jinja2 (`Environment.from_string`,
+  `Template`, a sandboxed environment, `compile_expression`), ported from BootUI's template sink. A value passed as a
+  context variable gives no row. While Jinja2 is watched, the sensor holds one `sys.monitoring` tool id. Text that a
+  loader returns (`DictLoader`, `FunctionLoader`), Mako, `string.Template`, Django and Chameleon are not observed. The
+  sensor's reason counts the sources it could not check, such as `markupsafe.Markup`.
+- Request-value matching of the `security-sinks` sensor also checks the URLs given to `httpx`, `httpx2` and `aiohttp`,
+  before the call connects, so a host that does not resolve gives a row too. `requests`, `urllib3` and `http.client` are
+  still seen only once connected, and `httpx` only with the URL a call starts with, not one a redirect leads to. A call
+  the application makes to itself through `ASGITransport` gives a row. While one of the three libraries is watched, the
+  sensor holds one `sys.monitoring` tool id. The sensor's reason counts the requests it could not read. The URL text a
+  call was given is compared as well as the URL the library makes of it, so `../admin` in a path gives a row; a `URL`
+  object, a request built beforehand, `requests` and `urllib3` are compared only after `../` is resolved. Beside a tool
+  that listens to handled exceptions, such as the plugin's swallowed-exception gate, `aiohttp` is not compared.
+- The `security-sinks` sensor lists a call that turns external entity resolution on for an `xml.sax` parser or filter,
+  adapted from BootUI's XML parser check, with its call site and without a request value. Python's parsers leave external
+  entities off, so a parser with its defaults gives no row. `lxml`, another SAX reader and a handler set on a `pyexpat`
+  parser are not observed. The sensor is off by default.
+- The `security-sinks` sensor lists a call of `hashlib.new` that asks for MD5, MD2 or SHA-1, as BootUI lists a weak
+  `MessageDigest`, with its call site. `usedforsecurity=False` gives no row, and the digested data is not read. A direct
+  `hashlib.md5()` or `hashlib.sha1()`, `hashlib.file_digest()`, `hmac` and the digests of other libraries are not
+  observed; the Security advisor rule SEC-SRC-002 reads the application's source for the first two. `hashlib` is always
+  loaded, so the sensor holds one `sys.monitoring` tool id while it is on.
+- The `security-sinks` sensor lists a request for DES, Triple DES or RC4, and for AES, Blowfish or RC2 in ECB mode, as
+  BootUI lists a weak `Cipher`, with its call site. It observes `Cipher` of `cryptography` and `new` of the
+  PyCryptodome modules, under both package names; neither library is imported or required. No key, initialization
+  vector or text is read. A constructor written in C or Rust, such as `AESGCM`, and what a library asks of itself are
+  not observed.
+- `get_side_effects` and `sharpit side-effects` end with `requestValueMatching`, `unconfirmedSinkMatches`,
+  `requestValuesHeld`, `requestValueChecksSkipped` and `requestValueChecks`, ported from BootUI, so that "no request value
+  reached a sink" can be told from "not checked". A figure that is not known is `-1`, also while matching is set
+  but the sensor has not been on. The sensor's reason names four more
+  causes of a check that was not made.
+- `get_side_effects` and `sharpit side-effects` also answer `requestValueSqlChecks` (SQL statements compared with a
+  value of their own request), `requestValuesTooShort`, `requestsWithValues` and `requestValueGaps`: what was not
+  compared, by reason, such as a driver called beside SQLAlchemy, a library first imported by a request, a sensor that
+  was off, or work after the response. An empty object means that nothing was left out.
+  `requestsNotSampled` counts the requests that adaptive sampling left out and that were not checked in full, `null`
+  when that is not known.
+- During a request the files sensor also compares a path under `sys.prefix` with the request's values, for an
+  application that keeps its data in `/usr/local`. A module that Python imports is not compared, and the value of a
+  parameter named exactly like a credential adds no row for such a path.
+
+### Changed
+
+- Request-value matching of the `security-sinks` sensor gives no row for a parameter named exactly `password`, `passwd`,
+  `secret`, `token`, `apikey`, `api-key`, `api_key`, `authorization`, `proxy-authorization` or `cookie`, as in BootUI. Its
+  value is still redacted from process and file rows, which BootUI does not do. A value that is too short, too long or
+  past the 32nd of its request cannot be held, and a process, file, SQL or outbound URL row can show it: the limitations
+  state how many there were.
+- Request-value matching of the `security-sinks` sensor treats `/` and `\` as one separator in a file path, ported from
+  BootUI, so `../etc/passwd` is found in a path that Windows wrote with `\`. A parameter name may hold a colon
+  (`filter:name`) and is shown as given instead of as `param#` and four digits.
+- At its row limit the Side Effects table replaces the least recently seen unconfirmed `security-sinks` match with a new
+  one, ported from BootUI. It refused every new match, so one that a second request would have confirmed never appeared.
+- A baseline named by `--sharpit-baseline` that cannot be used (missing, unreadable, malformed) fails the run also with
+  `--sharpit-allow-unknown`, which let such a run pass, and the terminal and every report say why. A baseline is now also
+  refused when it is not strict UTF-8 JSON, is larger than 1 MiB, holds more than 10,000 entries, repeats a key, is empty,
+  or is a symbolic link, a named pipe or a directory, and `--sharpit-write-baseline` writes none beyond those limits,
+  through a symbolic link, or into a directory that is a symbolic link or a Windows junction. A baseline over 1 MiB that
+  release 0.12.0 wrote and read (about 3,600 entries of average length) no longer loads: fix findings, or split the suite
+  into runs with a baseline each.
+- A refused `--sharpit-write-baseline` changes only the exit status of a run that pytest passed, to `4` as before. It
+  replaced any other status of pytest, such as that of an internal error, also with `4`. The refusal is still printed.
+- A vulnerability scan that reaches its deadline returns after its advisory fetches have ended, so no fetch thread
+  outlives the scan. It could return while they were still running.
+- `SHARPIT_VULNERABILITIES_REQUEST_TIMEOUT` limits each OSV and EPSS request as a whole, from connecting to the last
+  byte of the answer and including its redirects, as in BootUI. It limited each wait, so a server that kept sending
+  slowly could hold a scan past its deadline without an upper bound. An answer that arrives steadily but takes longer
+  than the timeout (10 seconds by default) now fails; set a higher value for a slow connection. The host name lookup,
+  and trying several addresses of one name in turn, stay outside the limit.
+- Runtime Insights lists the routes no request reached also after the journal evicted events: an evicted request still
+  counts for its route, as in BootUI. Evicted requests that matched no route, such as a CORS preflight or a static
+  file, no longer empty the list: a limitation states their number and that a listed route may have been reached by one
+  of them. A 404 for a path that no route and no mount takes leaves no such doubt. A 404 that a middleware hides from
+  the router now empties the list while it is stored, when its path fits a declared route: the route may have given it.
+  No route is listed when the run called more than 500 routes, a method and a route together being one, and a request
+  has no recorded event left; the report then names the settings that enlarge the journal. `exercisedOwnerCounts`
+  counts the requests of the whole run instead of the retained ones.
+- Runtime Insights states why each of `heap-growth-after-gc`, `changed-code-not-executed`, `proxy-bypass`,
+  `transactional-listener-skipped`, `after-commit-writes` and `paged-without-order` does not apply, instead of
+  reporting that sharpit has not implemented it.
+- The `security-sinks` sensor can be switched on without `SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true`. It then runs
+  its security checks only and holds no request value. Previously the switch was not offered.
+- The `diagnose_runtime_issue` MCP prompt states that the `security-sinks` sensor sees the URLs given to `httpx`, `httpx2`
+  and `aiohttp`, and what it misses.
+- SQL Trace insights say that SQL run in a WebSocket handler has no route.
+- The Live Activity panel is action-capable, as in BootUI: `SHARPIT_READ_ONLY` and
+  `SHARPIT_PANELS_ACTIVITY_READ_ONLY` refuse its action, and `GET /sharpit/api/panels` reports it as read-only then.
+- The FastAPI advisor no longer evaluates its framework-neutral checks on an application that serves no FastAPI
+  route, such as a plain Starlette application: the scan reports `DISABLED`. A FastAPI application mounted inside a
+  Starlette application is still scanned.
+- `SHARPIT_VULNERABILITIES_PROVIDER` (default `osv`) and `SHARPIT_VULNERABILITIES_ENABLED` (default `true`), ported from
+  BootUI. The providers are `osv`, `nexus-iq`, `dependency-track` and `snyk`; any other value disables scanning and never
+  falls back to OSV.
+- `SHARPIT_VULNERABILITIES_EPSS_ENABLED` is unset by default and follows the vulnerability provider: enrichment stays on
+  for OSV.
+- A vulnerability provider that fails unexpectedly gives an `ERROR` report with a fixed message instead of an error
+  response, and the exception type is logged.
+- The Dependencies page names the scanner of the report, shows the server's message and the limitations of every result,
+  and says that a package has no findings only when the evidence of the scan is complete. Before a scan that uploads to
+  Dependency-Track it names the server, the
+  project (by name and version, or by UUID when one is configured), and says that the upload replaces the component list;
+  the server's present text stays on the page for as long as a scan can be started from it. A press of Scan first reads
+  the report again: when the scanner or that text has changed, the page shows the new text and scans only after another
+  press, and without an answer it does not scan. A restart in the moment between that read and the scan is not noticed.
+  After a failed scan the previous result stays with its scanner and its time. A running scan shows the elapsed time;
+  when another page or client started it, its result appears without a reload.
+- An unscanned Dependencies report states why scanning is disabled instead of inviting a scan.
+- The `database-connection-pools` panel title is renamed from "Database Connection Pools" to "Connection Pools", matching BootUI; the panel id, routes, tool name, and settings are unchanged.
+
+### Security
+
+- A URL inside a request path no longer shows its credentials when they hold a `;`, or when a proxy merged its `//`
+  into `/`. The value of a path segment such as `token=...` is hidden also when it holds a `{`; only the placeholders
+  of a route template stay.
+- A password with an `@` in it is hidden to its last `@` in log lines, messages and SQL text, and a header value that is
+  a percent-encoded URL with credentials is hidden.
+- With value capture off, the error of a column type, a bind processor or a `default=` callable that SQLAlchemy wraps in
+  a `StatementError` is shown by its class names alone, such as
+  `sqlalchemy.exc.StatementError: (builtins.ValueError)`. Its message can hold a bound value, and Exceptions with its
+  cause chain, Live Activity, Transactions, Log Tail, Traces, the runtime journal, Health and the Database Advisor
+  showed it, as did their MCP tools and CLI commands. What the error was raised from is hidden with it, and so is an
+  error the application was handling when the statement ran. SQLAlchemy's own explanation, such as a missing bind
+  parameter, is hidden too. Errors of the driver keep their text, and capture on shows every text as before. Still
+  shown: the inner error where nothing links it to its wrapper (`exc.orig` logged by itself, its message copied into
+  another error or recorded alone on a span), a text cut before the line of the `StatementError`, an unquoted value in
+  the text `str(exc)` of a class named like a DB-API one (`DataError`), and an error that `process_result_value` raises,
+  which SQLAlchemy does not wrap.
+- A key joined to a name (`worker-<key>`, `pool_<key>_0`) and a private key, from `BEGIN ... PRIVATE KEY` to the end of
+  the text, are hidden in every answer of the console, its MCP server and the command line, in a downloaded email, and in
+  the reports, terminal lines and stderr lines of the pytest plugin. They were shown where no other rule hid the text. A
+  value that is sent back to an action or a lookup, such as the name of a logger, a pool or a setting, a route or the
+  identity of a dismissed finding, stays as it is in the listing it is taken from. `SECURITY.md` names these fields
+  and the forms that are not recognized.
+- A secret in the name of a thread is hidden wherever the name is shown. SQL Trace, Live Activity, the request profile,
+  Exceptions, Log Tail and its stream, Email and Transactions showed the name as it was. Insights still tell two threads
+  apart whose names look alike once they are masked.
+- At `METADATA_ONLY` exposure, a secret inside a name is hidden as it is at `MASKED`. A data source whose database is
+  named like a key or holds `password=<value>`, for example a SQLite file, was shown as written by the connection pools,
+  health, SQL trace, MySQL, PostgreSQL and Alembic panels and by their MCP tools and CLI commands. So was such a value
+  inside a thread name, a metric name, an advisor text or the path of an Alembic file that cannot be read. Other names
+  stay readable. `METADATA_ONLY` hides such a secret also when secret masking is switched off
+  (`SHARPIT_MASK_SECRETS=false`), a setting with which `MASKED` shows it.
+- An unusable baseline is reported without a value from the file. A repeated fingerprint was shown in the reports.
+- The JSON and JUnit reports are no longer written through a link planted at their temporary file name.
+- `--sharpit-sarif` refuses an output path that is a symbolic link, or that lies directly in a directory that is a
+  symbolic link or a Windows junction, and no longer writes through a link planted at its temporary file name. The run is then `unknown`.
+- An outbound URL row of the `security-sinks` sensor hides its host when the host holds a secret, such as an AWS access
+  key ID used as a subdomain, whichever client made the call and at every exposure. Side Effects, its MCP tool and its
+  CLI command showed such a host. A JWT or a Google API key in a host that the client wrote in small letters is not
+  recognized.
+- An invalid `SHARPIT_VULNERABILITIES_OSV_BASE_URI` disables OSV scanning, and an invalid
+  `SHARPIT_VULNERABILITIES_EPSS_BASE_URI` skips EPSS enrichment. Both previously fell back to the public endpoint, so a
+  mistyped private mirror address sent the dependency inventory or CVE identifiers to a third party. A URI with user
+  info, a query or a fragment is now invalid. An unset or blank value still selects the public endpoint.
+- The user and password of an Oracle connection string are masked in text and in configuration values:
+  `jdbc:oracle:thin:user/password@host`, ported from BootUI, and `oracle://user/password@host` with or without a driver
+  name. SEC-SRC-001 reports one written in the source. A connect string without a scheme, `user/password@host:1521/service`,
+  is still shown: it has the shape of ordinary paths and addresses.
+- The values of the `X-BootUI-Assessment-Id` and `X-BootUI-Pentest-Self` headers are masked, ported from BootUI.
+- A path segment written `name=value` whose name ends in a credential word, such as `/proxy/svc_password=value`, has its
+  value masked in HTTP Exchanges, security logs, traces and the runtime journal. Names such as `author` and
+  `partition_key` are shown, and so is a segment of a route template.
+
+### Removed
+
+- The Copilot, Claude Code and GitHub panels are removed, along with their 14 REST and SSE routes, three MCP/CLI tools (`get_copilot_sessions`, `get_claude_code_sessions`, `get_github_dashboard`), three CLI commands (`sessions copilot`, `sessions claude`, `github`), 23 `SHARPIT_*` settings, the GitHub REST client and the `gh auth token` lookup (BootUI 2.8.0 #1853).
+- Migration note: applications upgrading from 0.12.0 that still pass any of the 23 retired settings, the `copilot`, `claude-code` or `github` panel ids in `panels=`, or their `SHARPIT_*` environment variables continue to start with a startup warning while those values are ignored; remove the retired options from your configuration.
+
+### Fixed
+
+- Panels that load at the same time no longer disturb each other's reading of the application's routes. A protected
+  route could appear as opaque and without a security scheme.
+- A complete streaming response is no longer recorded as an error because the server reports the disconnect that
+  follows every finished response. A client that leaves before the end still counts.
+- A request whose query string is not the bytes that ASGI names keeps its row in HTTP exchanges. Text is read as it is;
+  any other object counts as empty, and none of its methods run.
+- MySQL reads that hit the wall-clock timeout now copy the collected section list before appending skipped sections, so
+  a worker thread that finishes later cannot mutate the returned report or duplicate section entries.
+- OSV advisory lookups refuse a blank id, `.` and `..` before a request is made: the request left `/v1/vulns/`.
+- Asyncio tasks in the Threads panel are now sorted by their masked display name rather than their raw name. With more
+  than 500 tasks, the raw name still decides which 500 are listed.
+- `RequestValidationError` occurrences under a mounted router (including parameterized mounts, nested mounts and
+  applications behind a `root_path`) now keep their mount route template prefix instead of dropping it to the
+  inner route's path.
+- The Security Advisor no longer counts security schemes of routes whose enclosing application is not FastAPI: such a
+  route could take over the facts of a route read before it.
+- A route whose `methods` hold a value that is not text no longer empties the routes in the console.
+- FastAPI dependency providers declared with `Depends(..., scope="lifespan")` (including router-, app-, route-level,
+  nested and overridden providers) are now reported with scope `singleton` instead of `request` in Beans. A provider
+  that is also used per request stays `request`.
+- Low-priority frontend routes registered with FastAPI `app.frontend(...)` or `router.frontend(...)` (`_low_priority_routes`)
+  are now inspected for Mappings, FastAPI Security, security scheme URLs and Beans while remaining after normal routes;
+  routers without `_low_priority_routes` behave unchanged.
+- Security dependencies attached to `include_router(...)`, `APIRouter(...)` or `FastAPI(...)` are now inspected for
+  OAuth2/OpenID Connect scheme URLs in the Security advisor and for required authentication in the REST API exposure
+  inventory, and including the same router twice with different dependencies keeps each route's guards separate.
+- With anyio 4.17.0, a synchronous route or an awaitable health check whose worker thread hangs no longer holds the
+  pentest scan or the health answer past its time limit.
+- The SARIF log of a run whose baseline could not be read says `executionSuccessful: false` and names the reason in a
+  notification `SHARPIT-BASELINE-UNUSABLE`. It said `true` and did not mention the baseline.
+- After a complete scan whose findings are all dismissed, or triaged as not affected, false positive or accepted risk, the
+  Dependencies page says "No open vulnerabilities", no longer "No known vulnerabilities". Its score is green only when
+  the evidence of the scan is complete.
+- The Scan button of every advisor page gets the keyboard focus back when the scan ends.
+- A vulnerability scan is `PARTIAL`, with incomplete coverage, when an installed distribution has no readable name or
+  version, for every provider. The message, also before the first scan, says how many there are. Such a distribution was
+  left out without a word, or its error ended the scan; the other packages are now listed and scanned.
+- A vulnerability scan is also `PARTIAL` when a folder on `sys.path` exists and cannot be listed: Python hides the error,
+  and the packages in it were left out without a word.
+- With FastAPI 0.166 and later, the Beans page lists the application's own lifespan again instead of a FastAPI internal.
+  With FastAPI 0.167 and later, a route guarded by `include_router(..., dependencies=[Annotated[T, Depends(...)]])` is no
+  longer shown as unsecured. With Starlette 1.11.1 and later, the security explanation finds a mounted application again.
+- A route whose security scheme, or a dependency that contains it, is replaced in `app.dependency_overrides` is no longer
+  shown as `authenticated`: its rule is `unknown` and best-effort. Scopes of `Security(..., scopes=[...])` given to
+  `include_router` or a router are shown as required roles.
+- `--sharpit-write-baseline` keeps the existing file when the run ended with an internal error, was stopped inside its
+  last test, collected no test, could not import a test module, or could not write one of its reports. Such a run counted
+  as complete, so the baseline was replaced without the findings that were not seen.
+- A value that sharpit does not measure is no longer shown as a number. The request timeline read "waited 0 µs" for every
+  connection and "-1 statements" while SQL Trace was paused; it now says "wait not measured" and "number of statements
+  unknown", and the `connection` journal event carries null for both. A
+  transaction's statement count is null, not 0, while SQL Trace is off.
+- The body of a redirect from an OSV or EPSS server is no longer read. It was held in memory whatever its size, outside
+  the limits for answers.
+- On current FastAPI versions, a route from `include_router` keeps its full template, prefix included, in HTTP Exchanges,
+  Live Activity and Runtime Insights: `/api/items/{item_id}` instead of the masked path `/api/items/{value}`. Its
+  `routeSource` is `FRAMEWORK_TEMPLATE`. Outside `FULL` exposure, a validation error of such a route is recorded in
+  Exceptions with the template instead of the request path.
+- A secret-shaped part of a declared route or mount path, such as a key in `/hooks/<key>/items/{item_id}`, is masked
+  under the default exposure wherever the recorded route is shown. 0.12.0 showed it, for a route declared on the
+  application and for a mount path, in HTTP Exchanges, in the request profile and, with the runtime journal off, in Live
+  Activity, and in their MCP tools and CLI commands. Exceptions showed it after a validation error of a route declared
+  on the application. Outputs read from the journal replaced the whole route by `******`; they now mask that part only.
+- The same part is masked wherever the route table itself is shown: Mappings, FastAPI Security (endpoints, middleware
+  stacks and the explained route), the error contract, and the findings and notes of the REST API, Security, FastAPI and
+  Pentesting advisors and Runtime Insights, with their MCP tools and CLI commands. 0.12.0 showed a key as written in
+  Mappings, FastAPI Security and the error contract, and a session id in a matrix parameter (`/hooks/x;sid=<id>/items`)
+  in the advisors as well. A search in Mappings no longer matches the hidden part. The masked template is the same on
+  every screen; two routes that differ only in the hidden part keep their own rows and are not reported as duplicates.
+  In HTTP Probe, a route picked from the list has the mask in its path: type the hidden part to send the request. The
+  `basePath` of Mappings and the `contextPath` of Overview are masked the same way.
+- `openApiUrl` of Overview, its MCP tool and its CLI command is `null` when the application's `docs_url` holds a
+  secret-shaped part, and the console then shows no link: a link with a masked part leads nowhere. Previously the address
+  was shown as declared.
+- The error text of a failed Alembic action that exceeds 4 KiB starts with a whole word: the cut no longer removes the
+  start of a key and leaves the rest.
+- A log message, a log template, an exception message and an advisor limitation that are cut before they are masked no
+  longer end in the start of a key, and HTTP Exchanges reads a header name whole before it cuts it: the value of a name longer than 1,024
+  characters is masked when the end of the name says it is a secret.
+- `GET /sharpit/api/metrics/detail` finds a metric by its real name first. Two metrics whose names differ only in a hidden
+  part gave the same answer; a masked name that fits several metrics is now refused with status 400.
+- Runtime Insights no longer lists a reached route with a masked part as not exercised.
+- The pytest finding `sharpit.unbounded-read` names the whole route, with the prefix of its router and mounts, and masks
+  only its secret-shaped part. Stored baselines of routes without such a part still match.
+- A request with a non-standard method that its route does not declare is shown in HTTP Exchanges under its masked path,
+  not under the route that refused it.
+- SEC-AUTHZ-002 and the pentesting route exposure checks (PT-A05-016, PT-A05-040) no longer treat a route behind an
+  `@app.middleware("http")` function, or another middleware that could refuse a request, as unauthenticated.
+- Security sinks: a request parameter that stayed the same is no longer confirmed because another parameter of the same
+  request changed. A match is confirmed when two requests change the parameter itself and the text it reaches.
+- The `*_violations` tools refuse `offset: null` with "Argument 'offset' must be an integer", as every tool refuses
+  `limit: null`.
+- SQL Trace no longer shows 18446744073709551615 as the affected rows of a streamed PyMySQL SELECT.
+- The runtime journal keeps the tenth of its capacity that its status reports as reserved, as in BootUI: when it is full,
+  the most recent failed and slow events stay while routine ones are evicted first. Until now it evicted strictly oldest
+  first and always reported `reservedEvents` as 0, so a burst of routine statements could remove a failed request before
+  its profile was read. A profile whose other events were evicted says so. `oldestRetainedAt` and the `firstEventAt` of
+  an insights report can now be the time of a reserved event, older than the events around it. The percentiles of a
+  request's route comparison, the rates and percentiles of the Live Activity KPIs, and the checkouts and median holds of
+  `pool-demand` leave out the events kept only by the reserve. A rate measured by none but those events is null, shown as
+  a dash, and `pool-demand` says how many of its timeouts they are.
+- SQL text reads `in`, `values`, `like`, `ilike` and `array` as keywords only as whole words, as BootUI 2.8.0 does for
+  `in`, `like` and `ilike`. `check_in(1, 2)` is shown as `check_in(?, ?)` instead of `check_in(?)`, its arguments no
+  longer count as predicate literals for DB-RUNTIME-001, and on PostgreSQL a quoted name such as the column in
+  `INSERT INTO order_values ("createdAt")` is shown; SQLite and MySQL still hide it. The fingerprints of such statements
+  change, so a DB-RUNTIME-001 finding dismissed for one of them can be reported again.
+- The Pentesting scan no longer freezes the application when a handler or middleware reads the request until the client
+  disconnects. The scan's two requests are delivered once each, and the disconnect follows when the response has ended
+  or the two-second limit is reached. A handler that never answers is reported as timed out.
+  Both this scan and the HTTP Probe give up the event loop after every body chunk that announces more, so the time limit also cancels a
+  handler that streams without a pause. The HTTP Probe now sends the disconnect when the response has ended, so a
+  handler that waits for it after answering is no longer reported as timed out.
+- SQL Trace shows `connections opened before capture started are not traced` for a `sqlite3` connection opened after one
+  installation was uninstalled or shut down and before the next one in the same process. The second installation reused
+  the first one's count for 60 seconds and left the line out.
+- Texts name what a Python application has instead of Java's terms: DBAPI for JDBC, ORM flush for Hibernate flush,
+  two-phase commit for JTA/XA, a second session for `REQUIRES_NEW`, vendored library for shaded library, and the process
+  for the JVM. The rules ARCH-CODE-006, ARCH-CODE-007, SEC-CONFIG-001 and SEC-CONFIG-009 have new names and keep their
+  ids. The category of ARCH-SPRING-015 (immutable settings classes) is "Coding practices" instead of "Spring
+  stereotypes". The request timeline shows a savepoint or a separate transaction in words.
+- An application's own `sqlite3` connection or cursor class works with SQL Trace as without it. Since 0.3.0 its `execute`,
+  `executemany` and `executescript` were skipped on a connection, so one that refused a `DELETE` let it run, and a method
+  that took fewer parameters than the one of `sqlite3` raised `TypeError`. Statements that the class sends through
+  `super()` are now recorded, as they are sent. A class that runs code when it is subclassed is not traced, and SQL Trace
+  says so; it also says when an object such as a `functools.partial` kept `sqlite3.connect` from before sharpit.
+- A secret in the path of the Alembic configuration file, such as a folder named `password=<value>`, is hidden in the
+  Alembic panel, in its reasons and in the list of panels. The path was shown as written at every exposure.
+- A secret in the type of an event recorded with `record_security_event` is hidden in Security Logs, as in its principal.
+  A type longer than 256 characters is hidden whole. The type filter takes the type as the panel shows it.
+- The error of a failed Alembic action whose output is over 1 MiB names the exit code and no longer shows the end of the
+  output: a statement or a secret that began before that end was shown there unmasked.
+- SQL Trace no longer keeps the raw text of up to 1,024 statements, literals included, in memory after it is cleared. No
+  output showed them.
+- Database addresses with a password in URL paths are masked in HTTP exchanges, traces, logs and the runtime journal,
+  including single-encoded forms whose password holds `%2F`, `%3F` or `%23` when the text arrives still percent-encoded
+  (such as in logs and traces). On a server that percent-decodes the request path once, a password holding `%2F`, `%3F`
+  or `%23` reaches HTTP exchanges and the runtime journal with a literal `/`, `?` or `#` and stays visible; database
+  addresses with a password do not belong in request paths.
+- Data values in the error message of a failed Alembic upgrade or downgrade, including SQL statements and PostgreSQL
+  `DETAIL:` lines, are hidden while keeping migration log lines readable.
+- An outbound URL row of the `security-sinks` sensor names its target when the URL ends in `?` with nothing after it, as
+  `https://api.example.com/items?`. The row had no target.
+- Runtime Insights `insight(id)` evaluates only the observation kind named in the id.
+- Open transaction stubs read during a Runtime Insights snapshot are masked through the journal and deduplicated against
+  already committed transactions, so a transaction finishing during the read no longer marks the request incomplete or
+  suppresses `split-transaction-writes`.
+- After low-footprint mode or **Clear recording** emptied the runtime journal, `route-time-breakdown` no longer reports the
+  first retained request of a route as its cold one, and `route-latency-outliers` says that it may not be.
 
 ## [0.12.0] - 2026-12-14
 
@@ -131,7 +696,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - Live Activity uses the runtime journal while it records instead of the panel buffers. Under `SHARPIT_EXPOSE_VALUES=METADATA_ONLY`, journal entries are withheld and the feed falls back to buffers with a warning. Journal filters, counts and grouping operate on masked values and cover the newest 200 events, even when the ring retains more. A filtered MCP or CLI read reports when older retained entries may match; the REST API and UI do not show that sentence.
-- `GET /github` and `POST /github/refresh` accept `remote=origin|upstream`; MCP, CLI and Scorecard continue to use `origin`. A GitHub refresh follows alert pagination within a 30-second overall deadline.
+- `GET /github` and `POST /github/refresh` accept `remote=origin|upstream`; MCP and CLI continue to use `origin`. A GitHub refresh follows alert pagination within a 30-second overall deadline.
 - The pytest gate reports `unknown` when required capture is incomplete, including loss of SQL capture or an unavailable advisor input.
 - Cross-site checks require a serialized HTTP(S) origin. For API paths, a supplied `Origin` must match the request scheme, host and effective port even when `Sec-Fetch-Site` says `same-origin`; malformed or unreadable origins are refused. A previously accepted request can now receive 403.
 - Security and database advisor scans retain findings supported by readable evidence and report required unreadable or unsupported inputs as incomplete instead of treating them as clean.
@@ -726,7 +1291,8 @@ Listed in section 14 of the design spec. The main ones:
 - Behind a TLS-terminating proxy, uvicorn needs `--proxy-headers` for the Origin check to pass.
 - Masking is name- and shape-based: vendor-prefixed tokens under harmless names (`sk_live_...`, `ghp_...`) can show.
 
-[Unreleased]: https://github.com/ffroliva/sharpit/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/ffroliva/sharpit/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/ffroliva/sharpit/releases/tag/v0.13.0
 [0.12.0]: https://github.com/ffroliva/sharpit/releases/tag/v0.12.0
 [0.11.0]: https://github.com/ffroliva/sharpit/releases/tag/v0.11.0
 [0.10.0]: https://github.com/ffroliva/sharpit/releases/tag/v0.10.0

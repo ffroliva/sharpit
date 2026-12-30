@@ -1,4 +1,4 @@
-"""SQL table-name extraction for request journal touched-resource summaries."""
+"""SQL table-name and DML write-target extraction (BootUI ``SqlTables.java``)."""
 
 from __future__ import annotations
 
@@ -11,8 +11,21 @@ _IDENTIFIER = (
     r"(?:\s*\.\s*(?:[\w$]+|\"[^\"]+\"|`[^`]+`|\[[^\]]+\]))*"
 )
 _TABLE_RE = re.compile(rf"\b(?:from|join|into|update)\s+({_IDENTIFIER})", re.IGNORECASE)
+_WRITE_TARGET_RE = re.compile(
+    rf"^\s*(insert\s+into|update|delete\s+from|merge\s+into)\s+({_IDENTIFIER})",
+    re.IGNORECASE,
+)
+_UPDATE_SET_RE = re.compile(rf"^\s+(?:(?:as\s+)?{_IDENTIFIER}\s+)?set\b", re.IGNORECASE)
+_FROM_RE = re.compile(r"\bfrom\b", re.IGNORECASE)
+_USING_RE = re.compile(r"\busing\b", re.IGNORECASE)
+_TARGET_MODIFIERS = frozenset({"ignore", "low_priority", "high_priority", "delayed", "quick", "top", "all", "first"})
 _NOT_TABLES = frozenset({"select", "lateral", "unnest", "values", "only", "dual"})
 _UNQUOTE_RE = re.compile(r'["`\[\]\s]')
+_TABLE_KEYWORDS = frozenset({"from", "join", "into", "update"})
+
+
+def _table_name(identifier: str) -> str:
+    return _UNQUOTE_RE.sub("", identifier).lower()
 
 
 def _skip_quoted(sql: str, index: int, closing: str) -> int:
@@ -49,13 +62,16 @@ def _dollar_quote_end(sql: str, index: int) -> int:
     return -1
 
 
-def _skip_comment(sql: str, index: int) -> int | None:
+def _skip_comment(sql: str, index: int) -> tuple[int, bool] | None:
     if sql.startswith("--", index):
         nl = sql.find("\n", index + 2)
-        return len(sql) if nl < 0 else nl
+        return (len(sql) if nl < 0 else nl), False
     if sql.startswith("/*", index):
         end = sql.find("*/", index + 2)
-        return len(sql) if end < 0 else end + 2
+        stop = len(sql) if end < 0 else end + 2
+        nested = sql.find("/*", index + 2, stop)
+        uncertain = nested >= 0 or sql.startswith(("/*!", "/*M!", "/*m!"), index)
+        return stop, uncertain
     return None
 
 
@@ -65,9 +81,6 @@ def _read_word(sql: str, index: int) -> tuple[str, int]:
     while end < length and (ord(sql[end]) >= 128 or sql[end].isalnum() or sql[end] in "_$"):
         end += 1
     return sql[index:end], end
-
-
-_TABLE_KEYWORDS = frozenset({"from", "join", "into", "update"})
 
 
 def _is_word_start(ch: str) -> bool:
@@ -93,7 +106,24 @@ def _emit_double_quoted(
     return end, False, keep
 
 
-def _emit_token(sql: str, index: int, out: list[str], expected: bool, continues: bool) -> tuple[int, bool, bool]:
+def _expects_table_after(word: str, *, target_lists: bool, expected: bool) -> bool:
+    lower = word.lower()
+    if lower in _TABLE_KEYWORDS:
+        return True
+    if not target_lists:
+        return False
+    return lower in {"delete", "using"} or (expected and (lower in _TARGET_MODIFIERS or lower == "only"))
+
+
+def _emit_token(
+    sql: str,
+    index: int,
+    out: list[str],
+    expected: bool,
+    continues: bool,
+    *,
+    target_lists: bool,
+) -> tuple[int, bool, bool]:
     ch = sql[index]
     if (literal_end := _quoted_or_dollar_end(sql, index, ch)) is not None:
         out.append("?")
@@ -107,28 +137,33 @@ def _emit_token(sql: str, index: int, out: list[str], expected: bool, continues:
     if _is_word_start(ch):
         word, end = _read_word(sql, index)
         out.append(word)
-        is_kw = word.lower() in _TABLE_KEYWORDS
+        is_kw = _expects_table_after(word, target_lists=target_lists, expected=expected)
         return end, is_kw, expected and not is_kw
     out.append(ch)
+    if target_lists and ch == "," and continues:
+        return index + 1, True, False
     if not ch.isspace() and ch != ".":
         expected = continues = False
     return index + 1, expected, continues
 
 
-def _strip_literals_and_comments(sql: str) -> str:
+def _sanitize(sql: str, *, target_lists: bool) -> tuple[str, bool]:
     out: list[str] = []
+    uncertain = "…" in sql
     index = 0
     length = len(sql)
     expected = False
     continues = False
     while index < length:
-        if (skip := _skip_comment(sql, index)) is not None:
-            index = skip
+        if (comment := _skip_comment(sql, index)) is not None:
+            index, comment_uncertain = comment
+            uncertain = uncertain or comment_uncertain
             if out and out[-1] != " ":
                 out.append(" ")
             continue
-        index, expected, continues = _emit_token(sql, index, out, expected, continues)
-    return "".join(out)
+        index, expected, continues = _emit_token(sql, index, out, expected, continues, target_lists=target_lists)
+    text = "".join(out)
+    return text, uncertain or ("#" in text)
 
 
 def sql_tables(sql: str | None) -> list[str]:
@@ -137,11 +172,49 @@ def sql_tables(sql: str | None) -> list[str]:
         return []
     tables: list[str] = []
     seen: set[str] = set()
-    for match in _TABLE_RE.finditer(_strip_literals_and_comments(sql)):
+    text, _ = _sanitize(sql, target_lists=False)
+    for match in _TABLE_RE.finditer(text):
         if len(tables) >= MAX_TABLES:
             break
-        table = _UNQUOTE_RE.sub("", match.group(1)).lower()
+        table = _table_name(match.group(1))
         if table and table not in _NOT_TABLES and table not in seen:
             seen.add(table)
             tables.append(table)
     return tables
+
+
+def _is_alias_resolved_target(raw_target: str, rest: str) -> bool:
+    from_match = _FROM_RE.search(rest)
+    if from_match is None:
+        return False
+    if raw_target.startswith('"'):
+        return True
+    alias_re = re.compile(rf'[\w$"`\]\)]\s+(?:as\s+)?{re.escape(raw_target)}(?=\s|[,;)]|$)', re.IGNORECASE)
+    return alias_re.search(rest[from_match.end() :]) is not None
+
+
+def write_target(sql: str | None) -> str | None:
+    """Single target named at an INSERT INTO, UPDATE, DELETE FROM, or MERGE INTO head, else ``None``."""
+    if not sql or not sql.strip():
+        return None
+    text, uncertain = _sanitize(sql, target_lists=True)
+    if uncertain:
+        return None
+    match = _WRITE_TARGET_RE.match(text)
+    if match is None:
+        return None
+    raw_target = match.group(2)
+    target = _table_name(raw_target)
+    if target in _NOT_TABLES or target in _TARGET_MODIFIERS:
+        return None
+    head = match.group(1).lower()
+    is_update = head == "update"
+    is_delete = head.startswith("delete")
+    rest = text[match.end() :]
+    if is_delete and (rest.lstrip().startswith((",", ".*")) or _USING_RE.search(rest) is not None):
+        return None
+    if is_update and _UPDATE_SET_RE.match(rest) is None:
+        return None
+    if (is_update or is_delete) and "." not in target and _is_alias_resolved_target(raw_target, rest):
+        return None
+    return target

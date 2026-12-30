@@ -3,13 +3,12 @@
 2xx requests whose own request rolled back its root transaction, recorded an exception, wrote an ``ERROR`` log or
 received a 5xx or failed downstream call, strongest evidence first. The evidence events join their request by
 ``requestId`` and carry BootUI's payload field names (``rolledBack``, ``nested``, ``method``; ``exceptionClass``;
-``level``, ``logger``; ``status``, ``failed``, ``authority``, ``method``); no sharpit producer writes those sources
-yet, so today the check answers not applicable.
+``level``, ``logger``; ``status``, ``failed``, ``host``, ``method``).
 
 Deviations (proposed): no recovered group, no task-failure evidence and no downstream path, because the
-``fault-tolerance``, ``agent.executors`` sources and a path-masking exposure on the rest-client path have no producer;
-the finding says so in its limitations. A recorded http source whose ids the exposure withheld is not applicable, as in
-``ai-usage-by-route``, not "no eligible work".
+``fault-tolerance``, ``agent.executors`` sources have no producer and the path of a ``rest-client`` event is only its
+shape; the finding says so in its limitations. A recorded http source whose ids the exposure withheld is not applicable,
+as in ``ai-usage-by-route``, not "no eligible work".
 """
 
 from __future__ import annotations
@@ -17,11 +16,11 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
-from sharpit.engine.collectors.insights.requests import Request, project_requests
+from sharpit.engine.collectors.insights.requests import Request, among, project_failures, route_total
 from sharpit.engine.collectors.insights.snapshot import Snapshot
 from sharpit.engine.collectors.insights.sql_readability import read_statement
 from sharpit.engine.collectors.insights.text import counted
-from sharpit.engine.collectors.insights.transaction_windows import TransactionWindows
+from sharpit.engine.collectors.insights.transaction_windows import TransactionWindows, Window
 
 KIND = "errors-behind-2xx"
 TITLE = "Errors behind 2xx responses"
@@ -85,7 +84,7 @@ def _downstream(event: _Event) -> str | None:
         return None
     parts = [
         str(status) if status is not None else "failed",
-        *(_text(event.get(k), "") for k in ("method", "authority")),
+        *(_text(event.get(k), "") for k in ("method", "host")),
     ]
     return " ".join(p for p in parts if p)
 
@@ -105,13 +104,8 @@ def _executed_writes(request: Request) -> list[_Event]:
     ]
 
 
-def _has_placed_write(event: _Event, windows: TransactionWindows, writes: list[_Event]) -> bool:
-    if not windows.complete or not writes:
-        return False
-    tx_window = windows.of(event)
-    if tx_window is None:
-        return False
-    return any(windows.can_place(write) and windows.committing(write) is tx_window for write in writes)
+def _windows_that_wrote(windows: TransactionWindows, writes: list[_Event]) -> set[Window | None]:
+    return {windows.committing(write) for write in writes if windows.can_place(write)}
 
 
 def _error_log(event: _Event) -> str | None:
@@ -125,14 +119,14 @@ _BY_SOURCE: dict[str, tuple[str, Callable[[_Event], str | None]]] = {
 }
 
 
-def _behind(request: Request) -> dict[str, list[str]]:
+def _behind(request: Request, windows: TransactionWindows | None) -> dict[str, list[str]]:
     found: dict[str, list[str]] = {}
     tx_events = request.children.get(TRANSACTION, ())
-    if tx_events:
-        windows = TransactionWindows(tx_events, request.children.get("sql", ()))
-        writes = _executed_writes(request)
+    if windows is not None:
+        wrote = _windows_that_wrote(windows, _executed_writes(request))
         for event in tx_events:
-            if (item := _rolled_back_root(event)) is not None and _has_placed_write(event, windows, writes):
+            item, window = _rolled_back_root(event), windows.of(event)
+            if item is not None and window is not None and window in wrote:
                 found.setdefault(ROLLED_BACK, []).append(item)
     for source in (EXCEPTION_SOURCE, LOG, REST_CLIENT):
         for event in request.children.get(source, ()):
@@ -148,7 +142,9 @@ def _describe(found: dict[str, list[str]]) -> str:
     )
 
 
-def _finding(route: str, behind: list[tuple[Request, dict[str, list[str]]]], eligible: int) -> Finding:
+def _finding(
+    route: str, behind: list[tuple[Request, dict[str, list[str]]]], kept: int, eligible: int | None
+) -> Finding:
     counts = {kind: sum(kind in found for _, found in behind) for kind in EVIDENCE}
     parts = [f"{counted(n, 'request')} {EVIDENCE[kind][0]}" for kind, n in counts.items() if n]
     ordered = sorted(behind, key=lambda pair: list(EVIDENCE).index(next(iter(pair[1]))))
@@ -157,7 +153,7 @@ def _finding(route: str, behind: list[tuple[Request, dict[str, list[str]]]], eli
         checks.append("If the transaction rolled back, the response may describe data that was never saved.")
     return Finding(
         key=f"{route}:unrecovered", subject=route, sufficient=True,
-        sentence=f"`{route}` answered 2xx in {len(behind)} of {counted(eligible, 'successful request')}: "
+        sentence=f"`{route}` answered 2xx in {among(len(behind), kept, eligible, 'successful request')}: "
         f"{', '.join(parts)}.",
         eligible=eligible, affected=len(behind), what_to_check=checks,
         exemplar_request_ids=[r.request_id for r, _ in ordered[:3]], columns=COLUMNS,
@@ -167,12 +163,17 @@ def _finding(route: str, behind: list[tuple[Request, dict[str, list[str]]]], eli
 
 def evaluate(snapshot: Snapshot) -> Evaluation:
     by_route: dict[str, list[Request]] = {}
-    for request in project_requests(snapshot, *EVIDENCE_SOURCES, "sql"):
+    kept: dict[str, list[Request]] = {}
+    for request in project_failures(snapshot, *EVIDENCE_SOURCES, "sql"):
+        kept.setdefault(request.route, []).append(request)
         if request.status is not None and 200 <= request.status < 300:
             by_route.setdefault(request.route, []).append(request)
     findings: list[Finding] = []
     for route, successes in by_route.items():
-        behind = [(r, found) for r in successes if (found := _behind(r))]
+        windows = snapshot.transaction_windows
+        behind = [(r, found) for r in successes if (found := _behind(r, windows.get(r.request_id)))]
         if behind:
-            findings.append(_finding(route, behind, len(successes)))
+            # the total of a route does not say how many answered 2xx, unless every request was kept
+            complete = route_total(snapshot, route, kept[route]) == len(kept[route])
+            findings.append(_finding(route, behind, len(successes), len(successes) if complete else None))
     return Evaluation(sum(map(len, by_route.values())), findings)

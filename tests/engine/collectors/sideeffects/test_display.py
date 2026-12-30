@@ -347,6 +347,7 @@ def test_no_row_key_holds_a_hash(exposure: Exposure) -> None:
     )
     dto = row_dto(store_row, masker)
     assert "rawHash" not in dto
+    assert "parameterHash" not in dto
     assert "redactedHash" not in dto
     for key in dto:
         assert "hash" not in key.lower()

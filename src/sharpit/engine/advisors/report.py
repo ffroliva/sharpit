@@ -8,11 +8,13 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import Any
 
 from sharpit.engine.advisors.rules import SAMPLE_LIMIT, SEVERITIES, Severity, severity_rank
+from sharpit.engine.masking import Exposure, Masker
 
 UNKNOWN_EVIDENCE = "Assessment evidence is unavailable."
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")  # Java \p{Cntrl}
 _MAX_LIMITATION = 240
 _MAX_LIMITATIONS = 20
+_MASKER = Masker(Exposure.MASKED, True)
 
 
 def severity_counts(results: Iterable[tuple[str, int]], severities: Sequence[str]) -> list[dict[str, Any]]:
@@ -101,13 +103,26 @@ def _mark(
     }
 
 
+def _cut(value: str) -> str:
+    """The first 240 characters. The text is masked later, and the start of a cut key looks like no key: a word the cut
+    would divide is masked whole first, and one that may be an unknown key goes; a longer one is no key."""
+    start = value.rfind(" ", 0, _MAX_LIMITATION) + 1
+    word = value[start:].partition(" ")[0]
+    shown = _MASKER.mask_text(word) or ""
+    if shown == word and _MAX_LIMITATION - start < len(word) <= _MAX_LIMITATION:
+        shown = ""
+    return f"{value[:start]}{shown}"[:_MAX_LIMITATION].strip()
+
+
 def sanitize_limitations(items: Iterable[str | None] | None) -> list[str]:
-    """Control characters to spaces, stripped, blanks dropped, each ≤ 240 chars, distinct, at most 20."""
+    """Controls to spaces, stripped, blanks dropped, each ≤ 240 chars (cut at a word), distinct, at most 20."""
     out: list[str] = []
     for item in items or ():
         if item is None:
             continue
-        value = _CONTROL.sub(" ", item).strip()[:_MAX_LIMITATION]
+        value = _CONTROL.sub(" ", item).strip()
+        if len(value) > _MAX_LIMITATION:
+            value = _cut(value)
         if value and value not in out:
             out.append(value)
             if len(out) == _MAX_LIMITATIONS:

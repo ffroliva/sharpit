@@ -91,6 +91,7 @@ test = [
     "prometheus-client>=0.20",  # observed libraries, tests only, like opentelemetry-sdk
     "apscheduler>=3.10.2,<4",  # 3.10.0-3.10.1 import pkg_resources (no setuptools on --resolution lowest-direct)
     "aiosmtplib>=4.0",  # the real package for the late-import test (3.x lacks what the trap protocol answers); tests only
+    "oracledb>=2.5",  # the live Oracle tests, thin mode: both dialects, call_timeout, full_code; tests only
 ]
 
 [dependency-groups]
@@ -167,6 +168,7 @@ junit_logging = "no"
 markers = [
     "bootui: tracker row key this test is evidence for",
     "needs_sqlalchemy: needs SQLAlchemy, aiosqlite or greenlet installed (the no-sqlalchemy CI job deselects it)",
+    "uncovered: coverage changes what the test checks; skipped under coverage, run without it by the coverage job",
     "live: runs against a real database server (tests/live, collected only with --live)",
 ]
 

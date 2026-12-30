@@ -681,3 +681,19 @@ def test_exposure_says_documentation_is_unavailable_for_an_app_with_no_endpoints
 
     assert inventory["endpoints"] == []
     assert inventory["message"] == "Documentation is unavailable."
+
+
+@pytest.mark.parametrize("where", ["include_router", "router", "app"])
+def test_exposure_marks_routes_with_inherited_security_dependency_restricted(tmp_state_dir: Path, where: str):
+    required = HTTPBearer(auto_error=True)
+    router = APIRouter(dependencies=[Depends(required)] if where == "router" else [])
+    router.get("/items")(lambda: [])
+    app = FastAPI(dependencies=[Depends(required)] if where == "app" else [])
+    app.include_router(router, dependencies=[Depends(required)] if where == "include_router" else [])
+    client, _ = _client(tmp_state_dir, app)
+
+    inventory = client.post(f"{API}/scan").json()["exposure"]
+    [endpoint] = inventory["endpoints"]
+
+    assert endpoint["path"] == "/items"
+    assert endpoint["authentication"] == "RESTRICTED"

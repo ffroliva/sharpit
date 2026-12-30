@@ -42,6 +42,7 @@ CONFIRMATION_REQUIRED = "Action requires confirm=true because it mutates the app
 NO_TARGET = "No Alembic configuration matched the requested database."
 NOT_INSTALLED = "Alembic is not installed in this Python environment"
 _UPGRADE_LINE = re.compile(r"\bRunning upgrade\b")
+_ALEMBIC_LOG = re.compile(r"^(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+\[alembic\.[\w.]+\]\s")
 _LOGGER_NAME = "alembic.runtime.migration"
 NOT_SET = "No Alembic configuration: SHARPIT_ALEMBIC_CONFIG is not set"
 NO_ENGINE = "No database engine is registered yet: pass engines=[...] to install(), or let the app run a query first"
@@ -72,7 +73,7 @@ class Revision:
 
 @dataclass
 class AlembicFiles:
-    config_path: str
+    config_path: str  # as shown: masked
     reason: str | None = None  # why there is no history: config missing, unreadable or unresolved
     version_table: str = DEFAULT_VERSION_TABLE
     version_table_schema: str | None = None
@@ -103,38 +104,41 @@ class AlembicState:
 
 def _error(masker: Masker, path: Path, exc: BaseException) -> str:
     # a configparser error can quote the line it failed on, sqlalchemy.url included
-    return masker.mask_text(f"Cannot read {path}: {type(exc).__name__}: {exc}") or f"Cannot read {path}"
+    text = masker.mask_text(f"Cannot read {path}: {type(exc).__name__}: {exc}")
+    return text or f"Cannot read {masker.mask_name(str(path))}"
 
 
 def _config(ini_path: Path, masker: Masker) -> tuple[AlembicFiles, dict[str, Any], Path]:
     """The config file found (ini, else ``[tool.alembic]`` in the pyproject.toml next to it) and its options."""
+    shown = masker.mask_name(str(ini_path))
     if ini_path.is_file():
         here = ini_path.resolve().parent
         parser = configparser.ConfigParser(defaults={"here": str(here)})
         try:
             parser.read_string(ini_path.read_text("utf-8"), source=str(ini_path))
             if not parser.has_section("alembic"):
-                return AlembicFiles(str(ini_path), f"{ini_path} has no [alembic] section"), {}, here
+                return AlembicFiles(shown, f"{shown} has no [alembic] section"), {}, here
             options = {k: parser.get("alembic", k) for k in _OPTIONS if parser.has_option("alembic", k)}
         except (configparser.Error, OSError, UnicodeDecodeError) as exc:
-            return AlembicFiles(str(ini_path), _error(masker, ini_path, exc)), {}, here
-        return AlembicFiles(str(ini_path)), options, here
+            return AlembicFiles(shown, _error(masker, ini_path, exc)), {}, here
+        return AlembicFiles(shown), options, here
     pyproject = ini_path.parent / "pyproject.toml"
-    missing = f"No Alembic configuration: {ini_path} not found and no [tool.alembic] in {pyproject}"
+    shown_pyproject = masker.mask_name(str(pyproject))
+    missing = f"No Alembic configuration: {shown} not found and no [tool.alembic] in {shown_pyproject}"
     if not pyproject.is_file():
-        return AlembicFiles(str(ini_path), missing), {}, ini_path.parent
+        return AlembicFiles(shown, missing), {}, ini_path.parent
     here = pyproject.resolve().parent
     try:
         data = tomllib.loads(pyproject.read_text("utf-8"))
     except (tomllib.TOMLDecodeError, OSError, UnicodeDecodeError) as exc:
-        return AlembicFiles(str(pyproject), _error(masker, pyproject, exc)), {}, here
+        return AlembicFiles(shown_pyproject, _error(masker, pyproject, exc)), {}, here
     tool = data.get("tool")
     table = cast("dict[str, Any]", tool).get("alembic") if isinstance(tool, dict) else None
     if not isinstance(table, dict):
-        return AlembicFiles(str(ini_path), missing), {}, here
+        return AlembicFiles(shown, missing), {}, here
     options = {k: v for k, v in cast("dict[str, Any]", table).items() if k in _OPTIONS}
     options = {k: v.replace("%(here)s", str(here)) if isinstance(v, str) else v for k, v in options.items()}
-    return AlembicFiles(str(pyproject)), options, here
+    return AlembicFiles(shown_pyproject), options, here
 
 
 def _location(value: str) -> Path | str:
@@ -496,6 +500,8 @@ class ProcessResult(Protocol):
     def output(self) -> str: ...
     @property
     def failure(self) -> str | None: ...
+    @property
+    def cut(self) -> bool: ...
 
 
 Runner = Callable[[list[str], str], ProcessResult]
@@ -519,7 +525,7 @@ def _migrate_reason(ctx: SharpitContext, targets: list[str]) -> str | None:
     if not _installed():
         return NOT_INSTALLED
     if _ini_file(ctx) is None:
-        return f"Alembic migrate needs the config file {ctx.settings.alembic_config}"
+        return f"Alembic migrate needs the config file {ctx.masker.mask_name(str(ctx.settings.alembic_config))}"
     if not targets:
         return NO_ENGINE
     return None if len(targets) == 1 else NO_TARGET
@@ -538,10 +544,46 @@ def _answer(status: int, result: str, message: str, name: str | None, executed: 
     }
 
 
+def _dialect(ctx: SharpitContext) -> Dialect:
+    capture = getattr(ctx, "capture", None)
+    registry = capture.engine_registry if capture is not None else None
+    family = registry.family() if registry is not None else None
+    return Dialect.UNSUPPORTED if family is None else family
+
+
+def _is_log_line(line: str) -> bool:
+    if not line.strip():
+        return True
+    return _ALEMBIC_LOG.match(line) is not None and "'" not in line and '"' not in line and "[SQL: " not in line
+
+
+def _mask_output(ctx: SharpitContext, text: str) -> str:
+    dialect = _dialect(ctx)
+    lines = text.splitlines()
+    split = 0
+    while split < len(lines) and _is_log_line(lines[split]):
+        split += 1
+    parts: list[str] = []
+    for chunk in ("\n".join(lines[:split]), "\n".join(lines[split:])):
+        if not chunk.strip():
+            continue
+        masked = error_text(ctx.masker, chunk, dialect)
+        if masked is None:
+            return ""
+        parts.append(masked)
+    return "\n".join(parts)
+
+
 def _capped(ctx: SharpitContext, text: str | None) -> str:
-    """Masked first (a secret is never cut in half), then the last ``MAX_ERROR_BYTES`` bytes."""
-    masked = ctx.masker.mask_text(text) or ""
-    return masked.encode("utf-8")[-MAX_ERROR_BYTES:].decode("utf-8", "ignore").strip()
+    """Masked first (a secret or SQL value is never cut in half), then the last ``MAX_ERROR_BYTES`` bytes from a
+    whole word on: a key the masker does not know must not lose the start that tells what it is."""
+    if not text:
+        return ""
+    masked = _mask_output(ctx, text).encode("utf-8")
+    kept = masked[-MAX_ERROR_BYTES:].decode("utf-8", "ignore")
+    if len(masked) > MAX_ERROR_BYTES:
+        kept = "".join(kept.split(None, 1)[1:])
+    return kept.strip()
 
 
 def _executed(output: str) -> int | None:
@@ -553,6 +595,8 @@ def _executed(output: str) -> int | None:
 def _failure(ctx: SharpitContext, result: ProcessResult) -> str:
     if result.failure == "timeout":
         return "Alembic did not finish in time and was stopped."
+    if result.cut:  # the masker needs the start of a statement or a key to know the lines after it
+        return f"Alembic failed with exit code {result.returncode}. Its output is over 1 MiB and is not shown."
     text = _capped(ctx, result.output)
     if text:
         return text

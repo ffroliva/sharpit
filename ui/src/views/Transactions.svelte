@@ -18,7 +18,7 @@
     parentId: number | null;
     thread: string | null;
     traceId: string | null;
-    sqlStatementCount: number;
+    sqlStatementCount: number | null;
     connectionCount: number;
     readOnly: boolean | null;
     slow: boolean;
@@ -115,7 +115,7 @@
                   {#if entry.errorMessage}<span class="sm danger line">{entry.errorMessage}</span>{/if}
                 </td>
                 <td class="num">{entry.durationMillis} ms</td>
-                <td class="num">{entry.sqlStatementCount}</td>
+                <td class="num">{entry.sqlStatementCount ?? '—'}</td>
                 <td>{entry.readOnly === null ? '—' : entry.readOnly ? 'Yes' : 'No'}</td>
               </tr>
             {/each}

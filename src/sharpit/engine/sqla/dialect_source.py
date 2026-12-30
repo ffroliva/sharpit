@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any, cast
+from typing import Any
 
 from sharpit.engine.sqltext import Dialect, DialectContext, dialect_of_name, read_chain, resolve
 
@@ -27,7 +27,10 @@ def _candidate(candidate: object | None) -> Dialect | None:
     """``None`` proves nothing. A dialect that is there and cannot be named hides."""
     if candidate is None or type(candidate) is Dialect:
         return candidate
-    name = _attribute(candidate, "name")
+    try:  # ``_attribute`` inline, once per statement: absent or unreadable, the name is not known
+        name = object.__getattribute__(candidate, "name")
+    except BaseException:  # NOSONAR - a host object's property can raise anything: unreadable
+        return Dialect.UNSUPPORTED
     return dialect_of_name(name) if type(name) is str else Dialect.UNSUPPORTED
 
 
@@ -36,16 +39,34 @@ def engine_dialect(holder: object) -> Dialect | None:
 
     It is a plain attribute there, and it can be replaced.
     """
-    return _candidate(_attribute(holder, "dialect"))
+    if holder is _UNREADABLE:
+        return Dialect.UNSUPPORTED
+    try:  # ``_attribute`` inline: once per statement
+        dialect = object.__getattribute__(holder, "dialect")
+    except AttributeError:
+        return None
+    except BaseException:  # NOSONAR - a host object's property can raise anything: unreadable
+        return Dialect.UNSUPPORTED
+    return _candidate(dialect)
 
 
 def connection_dialect(connection: object, engine: object) -> Dialect | None:
-    """Verify both live dialect attributes, resolving a shared dialect only once."""
-    connection_dialect = _attribute(connection, "dialect")
-    engine_dialect = _attribute(engine, "dialect")
-    if connection_dialect is engine_dialect:
-        return _candidate(connection_dialect)
-    return _agreed(_candidate(connection_dialect), _candidate(engine_dialect))
+    """Verify both live dialect attributes, resolving a shared dialect only once. ``_attribute`` inline."""
+    try:
+        of_connection = object.__getattribute__(connection, "dialect")
+    except AttributeError:
+        of_connection = None
+    except BaseException:  # NOSONAR - a host object's property can raise anything: unreadable
+        of_connection = _UNREADABLE
+    try:
+        of_engine = object.__getattribute__(engine, "dialect")
+    except AttributeError:
+        of_engine = None
+    except BaseException:  # NOSONAR - a host object's property can raise anything: unreadable
+        of_engine = _UNREADABLE
+    if of_connection is of_engine:
+        return _candidate(of_connection)
+    return _agreed(_candidate(of_connection), _candidate(of_engine))
 
 
 def _agreed(proof: Dialect | None, other: Dialect | None) -> Dialect | None:
@@ -100,13 +121,15 @@ def event_dialect(event: object, application: Callable[[], Dialect | None]) -> D
 
         _sql_event_type = SqlEvent
 
-    if type(event) is _sql_event_type:
-        sql_event = cast(Any, event)
-        if sql_event.error is None:
-            proof = _candidate(sql_event.dialect)
-            engine = sql_event.engine
-            proof = proof if engine is None else _agreed(proof, engine_dialect(engine))
-            return proof if proof is not None else resolve(event, (), DialectContext(application))
+    sql_event: Any = event
+    if type(event) is _sql_event_type and sql_event.error is None:
+        proof = sql_event.dialect
+        if type(proof) is not Dialect:
+            proof = _candidate(proof)
+        engine = sql_event.engine
+        if engine is not None and (other := engine_dialect(engine)) is not proof:
+            proof = _agreed(proof, other)
+        return proof if proof is not None else resolve(event, (), DialectContext(application))
     if _attribute(event, "error") is not None:
         return resolve(event, _ERROR_SOURCES, DialectContext(application))
     proof = _event_proof(event)

@@ -24,6 +24,7 @@ def _journal() -> RuntimeJournal:
             "at": 1,
             "requestId": "a" * 16,
             "rawHash": CANARY,
+            "parameterHash": CANARY,
             "redactedHash": CANARY + 1,
         }
     )

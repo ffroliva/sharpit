@@ -41,31 +41,6 @@ def test_gateway_trust_default_off():
     assert load_settings({}, {}).trust_container_gateway == "OFF"
 
 
-def test_github_setting_defaults_and_parsers():
-    defaults = SharpitSettings()
-    assert getattr(defaults, "github_api_enabled", None) is True
-    assert getattr(defaults, "github_request_timeout", None) == 5.0
-    assert getattr(defaults, "github_max_pull_requests", None) == 10
-    assert getattr(defaults, "github_max_issues", None) == 25
-    assert getattr(defaults, "github_max_security_alerts", None) == 50
-    assert getattr(defaults, "github_max_workflow_runs", None) == 20
-    assert getattr(defaults, "github_quota_safety_threshold", None) == 10
-    assert getattr(defaults, "github_max_api_calls", None) == 17
-    assert getattr(defaults, "github_allowed_api_hosts", None) == ("api.github.com",)
-
-    loaded = load_settings(
-        {},
-        {
-            "SHARPIT_GITHUB_API_ENABLED": "false",
-            "SHARPIT_GITHUB_REQUEST_TIMEOUT": "2500ms",
-            "SHARPIT_GITHUB_ALLOWED_API_HOSTS": "API.GITHUB.COM, GHE.EXAMPLE.COM",
-        },
-    )
-    assert getattr(loaded, "github_api_enabled", None) is False
-    assert getattr(loaded, "github_request_timeout", None) == 2.5
-    assert getattr(loaded, "github_allowed_api_hosts", None) == ("api.github.com", "ghe.example.com")
-
-
 @pytest.mark.parametrize(("raw", "expected"), [("2s", 2.0), ("500ms", 0.5), ("2.5", 2.5)])
 def test_vulnerability_scan_timeout_parses_duration_env(raw: str, expected: float):
     loaded = load_settings({}, {"SHARPIT_VULNERABILITIES_SCAN_TIMEOUT": raw})
@@ -173,6 +148,7 @@ FAIL_SAFE: list[tuple[str, str, str, Any]] = [
     ("allow_non_localhost", "SHARPIT_ALLOW_NON_LOCALHOST", "2", False),
     ("trust_container_gateway", "SHARPIT_TRUST_CONTAINER_GATEWAY", "all", "OFF"),
     ("show_banner", "SHARPIT_SHOW_BANNER", "later", True),
+    ("vulnerabilities_enabled", "SHARPIT_VULNERABILITIES_ENABLED", "?", False),
     ("vulnerabilities_osv_enabled", "SHARPIT_VULNERABILITIES_OSV_ENABLED", "?", False),
     ("vulnerabilities_epss_enabled", "SHARPIT_VULNERABILITIES_EPSS_ENABLED", "?", False),
     ("vulnerabilities_max_packages", "SHARPIT_VULNERABILITIES_MAX_PACKAGES", "many", 500),
@@ -217,17 +193,6 @@ def test_expose_metadata_only_no_warning():
     s = load_settings({}, {"SHARPIT_EXPOSE_VALUES": "metadata_only"})
     assert s.expose_values is Exposure.METADATA_ONLY
     assert s.warnings == ()
-
-
-def test_session_dirs_isolated_in_tests():
-    import os
-    import tempfile
-    from pathlib import Path
-
-    for name in ("SHARPIT_COPILOT_SESSION_STATE_DIR", "SHARPIT_CLAUDE_CODE_SESSION_STATE_DIR"):
-        path = Path(os.environ.get(name, ""))
-        assert path.is_relative_to(tempfile.gettempdir())
-        assert not path.exists() or not list(path.iterdir())
 
 
 def test_path_must_start_with_slash():
@@ -301,6 +266,8 @@ PROPERTIES = {
     "bootui.free-on-idle.timeout": ("free_on_idle_timeout", "45s"),
     "bootui.state-dir": ("state_dir", ".x"),
     "bootui.config-scan": ("config_scan", "false"),
+    "bootui.vulnerabilities.enabled": ("vulnerabilities_enabled", "false"),
+    "bootui.vulnerabilities.provider": ("vulnerabilities_provider", "nexus-iq"),
     "bootui.vulnerabilities.osv-enabled": ("vulnerabilities_osv_enabled", "false"),
     "bootui.vulnerabilities.request-timeout": ("vulnerabilities_request_timeout", "3s"),
     "bootui.vulnerabilities.scan-timeout": ("vulnerabilities_scan_timeout", "2s"),
@@ -308,6 +275,29 @@ PROPERTIES = {
     "bootui.vulnerabilities.max-advisories": ("vulnerabilities_max_advisories", "8"),
     "bootui.vulnerabilities.vex-file": ("vulnerabilities_vex_file", "custom-vex.cdx.json"),
     "bootui.vulnerabilities.osv-base-uri": ("vulnerabilities_osv_base_uri", "http://osv.test"),
+    "bootui.vulnerabilities.dependency-track.base-uri": ("vulnerabilities_dependency_track_base_uri", "http://dt.test"),
+    "bootui.vulnerabilities.dependency-track.api-key": ("vulnerabilities_dependency_track_api_key", "parity-item"),
+    "bootui.vulnerabilities.dependency-track.project-uuid": ("vulnerabilities_dependency_track_project_uuid", "u"),
+    "bootui.vulnerabilities.dependency-track.project-name": ("vulnerabilities_dependency_track_project_name", "orders"),
+    "bootui.vulnerabilities.dependency-track.project-version": (
+        "vulnerabilities_dependency_track_project_version",
+        "1.0",
+    ),
+    "bootui.vulnerabilities.dependency-track.include-suppressed": (
+        "vulnerabilities_dependency_track_include_suppressed",
+        "true",
+    ),
+    "bootui.vulnerabilities.dependency-track.upload-bom": ("vulnerabilities_dependency_track_upload_bom", "true"),
+    "bootui.vulnerabilities.dependency-track.auto-create": ("vulnerabilities_dependency_track_auto_create", "true"),
+    "bootui.vulnerabilities.nexus-iq.base-uri": ("vulnerabilities_nexus_iq_base_uri", "http://iq.test"),
+    "bootui.vulnerabilities.nexus-iq.username": ("vulnerabilities_nexus_iq_username", "reader"),
+    "bootui.vulnerabilities.nexus-iq.token": ("vulnerabilities_nexus_iq_token", "parity-item"),
+    "bootui.vulnerabilities.nexus-iq.application-id": ("vulnerabilities_nexus_iq_application_id", "billing"),
+    "bootui.vulnerabilities.nexus-iq.stage-id": ("vulnerabilities_nexus_iq_stage_id", "build"),
+    "bootui.vulnerabilities.snyk.base-uri": ("vulnerabilities_snyk_base_uri", "https://api.eu.snyk.io/rest"),
+    "bootui.vulnerabilities.snyk.token": ("vulnerabilities_snyk_token", "parity-item"),
+    "bootui.vulnerabilities.snyk.org-id": ("vulnerabilities_snyk_org_id", "f16c31b5-6129-4571-add8-d589da9be524"),
+    "bootui.vulnerabilities.snyk.api-version": ("vulnerabilities_snyk_api_version", "2024-10-15~beta"),
     "bootui.vulnerabilities.epss-enabled": ("vulnerabilities_epss_enabled", "false"),
     "bootui.vulnerabilities.epss-base-uri": ("vulnerabilities_epss_base_uri", "http://epss.test"),
     "bootui.mcp.enabled": ("mcp_enabled", "ON"),
@@ -332,6 +322,7 @@ PROPERTIES = {
     "bootui.sql-trace.capture-parameters": ("sql_trace_capture_parameters", "true"),
     "bootui.sql-trace.capture-call-site": ("sql_trace_capture_call_site", "false"),
     "bootui.sql-trace.max-entries": ("sql_trace_max_entries", "21"),
+    "bootui.sql-trace.reserved-share-percent": ("sql_trace_reserved_share_percent", "40"),
     "bootui.sql-trace.slow-query-threshold-millis": ("sql_trace_slow_query_threshold_millis", "22"),
     "bootui.sql-trace.max-sql-length": ("sql_trace_max_sql_length", "23"),
     "bootui.sql-trace.max-parameter-length": ("sql_trace_max_parameter_length", "24"),
@@ -346,6 +337,7 @@ PROPERTIES = {
     "bootui.health.timeout": ("health_timeout", "32s"),
     "bootui.threads.max-stack-frames": ("threads_max_stack_frames", "33"),
     "bootui.advisors.max-retained-violations": ("advisors_max_retained_violations", "34"),
+    "bootui.advisors.require-dismissal-note": ("advisors_require_dismissal_note", "true"),
     "bootui.stream.max-seconds": ("stream_max_seconds", "35s"),
     "bootui.ai.token-series-minutes": ("ai_token_series_minutes", "24"),
     "bootui.ai.max-recent-chats": ("ai_max_recent_chats", "12"),
@@ -355,6 +347,13 @@ PROPERTIES = {
     "bootui.runtime-journal.max-bytes": ("runtime_journal_max_bytes", "39KB"),
     "bootui.runtime-journal.queue-capacity": ("runtime_journal_queue_capacity", "40"),
     "bootui.runtime-journal.sources": ("runtime_journal_sources", "SQL,http"),
+    "bootui.runtime-journal.sampling.enabled": ("runtime_journal_sampling_enabled", "true"),
+    "bootui.runtime-journal.sampling.threshold-per-second": ("runtime_journal_sampling_threshold_per_second", "41"),
+    "bootui.runtime-journal.sampling.target-per-second": ("runtime_journal_sampling_target_per_second", "42"),
+    "bootui.runtime-journal.sampling.per-route-floor-per-second": (
+        "runtime_journal_sampling_per_route_floor_per_second",
+        "43",
+    ),
     "bootui.agent.sensors": ("agent_sensors", "Processes,files"),  # W6 S3
     "bootui.rest-api.naming.extra-action-words": ("rest_api_naming_extra_action_words", "Escalate,approve"),
     "bootui.rest-api.naming.ignored-words": ("rest_api_naming_ignored_words", "refund"),
@@ -384,6 +383,14 @@ PROPERTIES = {
     "bootui.mysql.max-lock-waits": ("mysql_max_lock_waits", "47"),
     "bootui.mysql.max-replication-channels": ("mysql_max_replication_channels", "47"),
     "bootui.mysql.max-settings": ("mysql_max_settings", "47"),
+    "bootui.oracle.max-sessions": ("oracle_max_sessions", "48"),
+    "bootui.oracle.max-statements": ("oracle_max_statements", "48"),
+    "bootui.oracle.max-waits": ("oracle_max_waits", "48"),
+    "bootui.oracle.max-indexes": ("oracle_max_indexes", "48"),
+    "bootui.oracle.max-tables": ("oracle_max_tables", "48"),
+    "bootui.oracle.max-tablespaces": ("oracle_max_tablespaces", "48"),
+    "bootui.oracle.max-locks": ("oracle_max_locks", "48"),
+    "bootui.oracle.max-settings": ("oracle_max_settings", "48"),
     "bootui.database-advisor.max-tables": ("database_advisor_max_tables", "47"),
     "bootui.database-advisor.max-columns": ("database_advisor_max_columns", "47"),
     "bootui.database-advisor.max-indexes-per-table": ("database_advisor_max_indexes_per_table", "47"),
@@ -392,32 +399,7 @@ PROPERTIES = {
     "bootui.architecture.max-file-bytes": ("architecture_max_file_bytes", "47"),
     "bootui.startup.enabled": ("startup_enabled", "false"),
     "bootui.startup.capacity": ("startup_capacity", "17"),
-    "bootui.github.api-enabled": ("github_api_enabled", "false"),
-    "bootui.github.request-timeout": ("github_request_timeout", "33s"),
-    "bootui.github.max-pull-requests": ("github_max_pull_requests", "11"),
-    "bootui.github.max-issues": ("github_max_issues", "26"),
-    "bootui.github.max-security-alerts": ("github_max_security_alerts", "51"),
-    "bootui.github.max-workflow-runs": ("github_max_workflow_runs", "21"),
-    "bootui.github.quota-safety-threshold": ("github_quota_safety_threshold", "11"),
-    "bootui.github.max-api-calls": ("github_max_api_calls", "18"),
-    "bootui.github.allowed-api-hosts": ("github_allowed_api_hosts", "GHE.EXAMPLE.COM,API.GITHUB.COM"),
     "bootui.app-package": ("app_package", "myapp"),
-    # 0.6.0 agent-sessions (Copilot)
-    "bootui.copilot.enabled": ("copilot_enabled", "OFF"),
-    "bootui.copilot.session-state-dir": ("copilot_session_state_dir", "/custom/copilot"),
-    "bootui.copilot.max-events-per-session": ("copilot_max_events_per_session", "500"),
-    "bootui.copilot.max-sessions": ("copilot_max_sessions", "50"),
-    "bootui.copilot.max-parsed-sessions": ("copilot_max_parsed_sessions", "50"),
-    "bootui.copilot.stream-debounce": ("copilot_stream_debounce", "0.5s"),
-    "bootui.copilot.allow-raw-reveal": ("copilot_allow_raw_reveal", "true"),
-    # 0.6.0 agent-sessions (Claude Code)
-    "bootui.claude-code.enabled": ("claude_code_enabled", "OFF"),
-    "bootui.claude-code.session-state-dir": ("claude_code_session_state_dir", "/custom/claude"),
-    "bootui.claude-code.max-events-per-session": ("claude_code_max_events_per_session", "500"),
-    "bootui.claude-code.max-sessions": ("claude_code_max_sessions", "50"),
-    "bootui.claude-code.max-parsed-sessions": ("claude_code_max_parsed_sessions", "50"),
-    "bootui.claude-code.stream-debounce": ("claude_code_stream_debounce", "0.5s"),
-    "bootui.claude-code.allow-raw-reveal": ("claude_code_allow_raw_reveal", "true"),
     # 0.6.0 W8 A0: the action gates (P:118,357,1009); alembic clean-enabled is sharpit-only (Q9, P-M2)
     "bootui.overrides-file": ("overrides_file", "/custom/overrides.env"),
     "bootui.alembic.clean-enabled": ("alembic_clean_enabled", "true"),
@@ -440,6 +422,7 @@ NEW_DEFAULTS_0_2_0: dict[str, Any] = {
     "sql_trace_capture_parameters": False,
     "sql_trace_capture_call_site": True,
     "sql_trace_max_entries": 200,
+    "sql_trace_reserved_share_percent": 25,
     "sql_trace_slow_query_threshold_millis": 100,
     "sql_trace_max_sql_length": 2000,
     "sql_trace_max_parameter_length": 200,
@@ -517,6 +500,7 @@ NEW_FAIL_SAFE: list[tuple[str, str, str, Any]] = [
     ("sql_trace_capture_parameters", "SHARPIT_SQL_TRACE_CAPTURE_PARAMETERS", "maybe", False),
     ("sql_trace_capture_call_site", "SHARPIT_SQL_TRACE_CAPTURE_CALL_SITE", "maybe", True),
     ("sql_trace_max_entries", "SHARPIT_SQL_TRACE_MAX_ENTRIES", "many", 200),
+    ("sql_trace_reserved_share_percent", "SHARPIT_SQL_TRACE_RESERVED_SHARE_PERCENT", "lots", 25),
     ("sql_trace_slow_query_threshold_millis", "SHARPIT_SQL_TRACE_SLOW_QUERY_THRESHOLD_MILLIS", "-5", 100),
     ("sql_trace_max_sql_length", "SHARPIT_SQL_TRACE_MAX_SQL_LENGTH", "long", 2000),
     ("sql_trace_max_parameter_length", "SHARPIT_SQL_TRACE_MAX_PARAMETER_LENGTH", "0", 200),
@@ -530,6 +514,7 @@ NEW_FAIL_SAFE: list[tuple[str, str, str, Any]] = [
     ("health_timeout", "SHARPIT_HEALTH_TIMEOUT", "0s", 5.0),
     ("threads_max_stack_frames", "SHARPIT_THREADS_MAX_STACK_FRAMES", "x", 64),
     ("advisors_max_retained_violations", "SHARPIT_ADVISORS_MAX_RETAINED_VIOLATIONS", "x", 10000),
+    ("advisors_require_dismissal_note", "SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE", "maybe", True),
     ("stream_max_seconds", "SHARPIT_STREAM_MAX_SECONDS", "forever", 3.0),
     ("runtime_journal_enabled", "SHARPIT_RUNTIME_JOURNAL_ENABLED", "maybe", False),
     ("runtime_journal_max_events", "SHARPIT_RUNTIME_JOURNAL_MAX_EVENTS", "0", 50_000),
@@ -762,12 +747,22 @@ def test_invalid_settings_warning_order_matches_pre_split_registry():
         "SHOW_BANNER",
         "FREE_ON_IDLE_ENABLED",
         "FREE_ON_IDLE_TIMEOUT",
+        "VULNERABILITIES_ENABLED",
         "VULNERABILITIES_OSV_ENABLED",
         "VULNERABILITIES_REQUEST_TIMEOUT",
         "VULNERABILITIES_SCAN_TIMEOUT",
         "VULNERABILITIES_MAX_PACKAGES",
         "VULNERABILITIES_MAX_ADVISORIES",
         "VULNERABILITIES_OSV_BASE_URI",
+        "VULNERABILITIES_DEPENDENCY_TRACK_BASE_URI",
+        "VULNERABILITIES_DEPENDENCY_TRACK_API_KEY",
+        "VULNERABILITIES_DEPENDENCY_TRACK_UPLOAD_BOM",
+        "VULNERABILITIES_DEPENDENCY_TRACK_AUTO_CREATE",
+        "VULNERABILITIES_DEPENDENCY_TRACK_INCLUDE_SUPPRESSED",
+        "VULNERABILITIES_NEXUS_IQ_BASE_URI",
+        "VULNERABILITIES_NEXUS_IQ_TOKEN",
+        "VULNERABILITIES_SNYK_BASE_URI",
+        "VULNERABILITIES_SNYK_TOKEN",
         "VULNERABILITIES_EPSS_ENABLED",
         "VULNERABILITIES_EPSS_BASE_URI",
         "MCP_ENABLED",
@@ -791,6 +786,7 @@ def test_invalid_settings_warning_order_matches_pre_split_registry():
         "SQL_TRACE_CAPTURE_PARAMETERS",
         "SQL_TRACE_CAPTURE_CALL_SITE",
         "SQL_TRACE_MAX_ENTRIES",
+        "SQL_TRACE_RESERVED_SHARE_PERCENT",
         "SQL_TRACE_SLOW_QUERY_THRESHOLD_MILLIS",
         "SQL_TRACE_MAX_SQL_LENGTH",
         "SQL_TRACE_MAX_PARAMETER_LENGTH",
@@ -805,6 +801,7 @@ def test_invalid_settings_warning_order_matches_pre_split_registry():
         "HEALTH_TIMEOUT",
         "THREADS_MAX_STACK_FRAMES",
         "ADVISORS_MAX_RETAINED_VIOLATIONS",
+        "ADVISORS_REQUIRE_DISMISSAL_NOTE",
         "STREAM_MAX_SECONDS",
         "AI_TOKEN_SERIES_MINUTES",
         "AI_MAX_RECENT_CHATS",
@@ -814,6 +811,10 @@ def test_invalid_settings_warning_order_matches_pre_split_registry():
         "RUNTIME_JOURNAL_MAX_BYTES",
         "RUNTIME_JOURNAL_QUEUE_CAPACITY",
         "RUNTIME_JOURNAL_SOURCES",
+        "RUNTIME_JOURNAL_SAMPLING_ENABLED",
+        "RUNTIME_JOURNAL_SAMPLING_THRESHOLD_PER_SECOND",
+        "RUNTIME_JOURNAL_SAMPLING_TARGET_PER_SECOND",
+        "RUNTIME_JOURNAL_SAMPLING_PER_ROUTE_FLOOR_PER_SECOND",
         "AGENT_SENSORS",
         "AGENT_SECURITY_SINKS_REQUEST_VALUES",
         "RUNTIME_INSIGHTS_AI_TOKEN_THRESHOLD",
@@ -838,6 +839,14 @@ def test_invalid_settings_warning_order_matches_pre_split_registry():
         "MYSQL_MAX_LOCK_WAITS",
         "MYSQL_MAX_REPLICATION_CHANNELS",
         "MYSQL_MAX_SETTINGS",
+        "ORACLE_MAX_SESSIONS",
+        "ORACLE_MAX_STATEMENTS",
+        "ORACLE_MAX_WAITS",
+        "ORACLE_MAX_INDEXES",
+        "ORACLE_MAX_TABLES",
+        "ORACLE_MAX_TABLESPACES",
+        "ORACLE_MAX_LOCKS",
+        "ORACLE_MAX_SETTINGS",
         "DATABASE_ADVISOR_MAX_TABLES",
         "DATABASE_ADVISOR_MAX_COLUMNS",
         "DATABASE_ADVISOR_MAX_INDEXES_PER_TABLE",
@@ -846,27 +855,7 @@ def test_invalid_settings_warning_order_matches_pre_split_registry():
         "ARCHITECTURE_MAX_FILE_BYTES",
         "STARTUP_ENABLED",
         "STARTUP_CAPACITY",
-        "GITHUB_API_ENABLED",
-        "GITHUB_REQUEST_TIMEOUT",
-        "GITHUB_MAX_PULL_REQUESTS",
-        "GITHUB_MAX_ISSUES",
-        "GITHUB_MAX_SECURITY_ALERTS",
-        "GITHUB_MAX_WORKFLOW_RUNS",
-        "GITHUB_QUOTA_SAFETY_THRESHOLD",
-        "GITHUB_MAX_API_CALLS",
         "APP_PACKAGE",
-        "COPILOT_ENABLED",
-        "COPILOT_MAX_EVENTS_PER_SESSION",
-        "COPILOT_MAX_SESSIONS",
-        "COPILOT_MAX_PARSED_SESSIONS",
-        "COPILOT_STREAM_DEBOUNCE",
-        "COPILOT_ALLOW_RAW_REVEAL",
-        "CLAUDE_CODE_ENABLED",
-        "CLAUDE_CODE_MAX_EVENTS_PER_SESSION",
-        "CLAUDE_CODE_MAX_SESSIONS",
-        "CLAUDE_CODE_MAX_PARSED_SESSIONS",
-        "CLAUDE_CODE_STREAM_DEBOUNCE",
-        "CLAUDE_CODE_ALLOW_RAW_REVEAL",
         "ALEMBIC_CLEAN_ENABLED",
         "DEV_SERVICES_RESTART_ENABLED",
         "CACHE_CLEAR_ENABLED",
@@ -998,6 +987,64 @@ def test_runtime_insights_settings_invalid_values_fail_safe(field: str, env: str
     assert f"Ignoring invalid {env} value '{raw}'" in s.warnings
 
 
+# bootui.runtime-journal.sampling.* (RequestSamplingSettings.java:17-31)
+SAMPLING_DEFAULTS = {
+    "runtime_journal_sampling_enabled": False,  # BootUI: true
+    "runtime_journal_sampling_threshold_per_second": 100,
+    "runtime_journal_sampling_target_per_second": 50,
+    "runtime_journal_sampling_per_route_floor_per_second": 5,
+}
+
+
+@pytest.mark.parametrize("raw", [None, "", "  "], ids=["unset", "empty", "blank"])
+@pytest.mark.parametrize(("field", "expected"), SAMPLING_DEFAULTS.items())
+def test_an_unset_or_empty_sampling_setting_has_its_default(field: str, expected: Any, raw: str | None):
+    s = load_settings({}, {} if raw is None else {f"SHARPIT_{field.upper()}": raw})
+    assert getattr(s, field, None) == expected
+    assert s.warnings == ()
+
+
+@pytest.mark.parametrize(
+    ("field", "raw"),
+    [
+        ("runtime_journal_sampling_threshold_per_second", "0"),
+        ("runtime_journal_sampling_target_per_second", "0"),
+        *(
+            (field, raw)
+            for field in SAMPLING_DEFAULTS
+            if field.endswith("_per_second")
+            for raw in ("-1", "many", "1.5")
+        ),
+    ],
+)
+def test_a_sampling_rate_that_is_not_valid_takes_its_default_and_warns(field: str, raw: str):
+    env = f"SHARPIT_{field.upper()}"
+    s = load_settings({}, {env: raw})
+    assert getattr(s, field, None) == SAMPLING_DEFAULTS[field]
+    assert f"Ignoring invalid {env} value '{raw}'" in s.warnings
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "env"),
+    [
+        ({}, {"SHARPIT_RUNTIME_JOURNAL_SAMPLING_PER_ROUTE_FLOOR_PER_SECOND": "0"}),
+        ({"runtime_journal_sampling_per_route_floor_per_second": 0}, {}),
+    ],
+    ids=["env-zero", "kwarg-zero"],
+)
+def test_sampling_per_route_floor_zero_means_no_floor(kwargs: dict[str, Any], env: dict[str, str]):
+    s = load_settings(kwargs, env)
+    assert s.runtime_journal_sampling_per_route_floor_per_second == 0
+    assert s.warnings == ()
+
+
+def test_an_invalid_sampling_switch_leaves_every_request_recorded():
+    env = "SHARPIT_RUNTIME_JOURNAL_SAMPLING_ENABLED"
+    s = load_settings({}, {env: "maybe"})
+    assert getattr(s, "runtime_journal_sampling_enabled", None) is False
+    assert f"Ignoring invalid {env} value 'maybe'" in s.warnings
+
+
 # W7 E: BootUI P:3286-3320 (email.*); a non-positive or unparsable value takes the field's default and warns
 def test_w7_email_settings_defaults():
     s = load_settings({}, {})
@@ -1073,3 +1120,15 @@ def test_a_vex_file_location_that_cannot_be_read_does_not_stop_the_host(monkeypa
     loaded = load_settings({"vulnerabilities_vex_file": "locked/vex.json"}, {})
 
     assert loaded.vulnerabilities_vex_file == str(Path("locked/vex.json").absolute())
+
+
+def test_advisors_require_dismissal_note_is_off_by_default_and_fails_safe_when_invalid():
+    env = "SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE"
+    assert getattr(load_settings({}, {}), "advisors_require_dismissal_note", None) is False
+    assert getattr(load_settings({}, {env: "true"}), "advisors_require_dismissal_note", None) is True
+    assert getattr(
+        load_settings({"advisors_require_dismissal_note": True}, {}), "advisors_require_dismissal_note", None
+    )
+    invalid = load_settings({"advisors_require_dismissal_note": False}, {env: "maybe"})
+    assert getattr(invalid, "advisors_require_dismissal_note", None) is True
+    assert f"Ignoring invalid {env} value 'maybe'" in invalid.warnings

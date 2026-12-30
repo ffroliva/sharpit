@@ -1,4 +1,4 @@
-"""Source rules over the app's own package (``engine/appsource.py``): password hashing and literal secrets."""
+"""Source rules over the app's own package (``engine/appsource.py``): password hashing, secrets, digests."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from sharpit.engine.collectors.security import (
     source_modules,
     source_violation,
 )
+from sharpit.engine.collectors.security.weak_digest import weak_digests
 from sharpit.engine.masking import is_secret_value, is_sensitive_key
 
 _PASSLIB = "https://passlib.readthedocs.io/en/stable/narr/context-tutorial.html"
@@ -454,6 +455,22 @@ RULES: tuple[SecurityRule, ...] = (
             "https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html",
         ),
         _literal_secrets,
+        needs_source=True,
+    ),
+    SecurityRule(
+        rule(
+            "SEC-SRC-002",
+            "MD5 and SHA-1 should not protect passwords, signatures or tokens",
+            "Configuration",
+            "LOW",
+            "The app source calls hashlib.md5 or hashlib.sha1, or hashlib.new with MD5, MD2 or SHA-1, without"
+            " usedforsecurity=False. What the digest is for is not known: MD5 and SHA-1 remain fine for checksums and"
+            " ETags.",
+            "Check that the digest protects no password, signature, or token. Pass usedforsecurity=False to a checksum"
+            " or an ETag; use hashlib.sha256 for the rest, and argon2 or bcrypt for passwords.",
+            "https://docs.python.org/3/library/hashlib.html#hashlib.new",
+        ),
+        weak_digests,
         needs_source=True,
     ),
 )

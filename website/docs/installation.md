@@ -34,6 +34,7 @@ FastAPI and pydantic-settings have an extra; every other library is one your app
 | `database-advisor` | SQLAlchemy 2.0+ | none: your app brings it | reads the schema through a read-only connection |
 | `postgresql` | SQLAlchemy 2.0+ and a PostgreSQL driver | none: your app brings them | tested with psycopg 3 |
 | `mysql` | SQLAlchemy 2.0+ and a MySQL or MariaDB driver | none: your app brings them | tested with PyMySQL; `asyncmy` and `mysqlclient` are untested |
+| `oracle` | SQLAlchemy 2.0+ and python-oracledb | none: your app brings them | Oracle Database 19c or later; tested with Oracle Database Free 23.26, sync and async engines, in the thin mode of the driver |
 | `traces` | OpenTelemetry SDK (`opentelemetry-sdk`) | none: your app brings it | needs the app's own SDK `TracerProvider`; sharpit installs none |
 | `metrics` | `prometheus-client` | none: your app brings it | collects the already-imported registry on request: a read runs every host collector once, as Micrometer function gauges do in BootUI; a collector that raises is listed as unavailable; masks label values (by label name) and HELP text |
 | none (running sharpit's own tests) | the test dependencies of the repository | `sharpit[test]` | contributors only; no panel needs it |

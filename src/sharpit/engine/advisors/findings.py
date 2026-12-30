@@ -26,6 +26,7 @@ class Finding:
     observed: int | None = None
     baseline_state: str | None = None
     reason: str | None = None
+    scope: str | None = None  # the part of the scan it belongs to (a datasource), for the scan comparison only
 
     @property
     def fingerprint(self) -> str:

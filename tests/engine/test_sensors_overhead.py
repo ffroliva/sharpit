@@ -11,11 +11,9 @@ from __future__ import annotations
 
 import json
 import subprocess
-import sys
-import textwrap
 from typing import Any
 
-from tests.overhead import check_budget, paired
+from tests.overhead import check_budget, isolated_python, paired
 
 EVENTS = 2_000  # audit events per round
 ROUNDS = 15
@@ -169,9 +167,7 @@ print(json.dumps({
 
 
 def _measure() -> dict[str, Any]:
-    done = subprocess.run(
-        [sys.executable, "-I", "-c", textwrap.dedent(CHILD)], capture_output=True, text=True, timeout=300, check=False
-    )
+    done = subprocess.run(isolated_python(CHILD), capture_output=True, text=True, timeout=300, check=False)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1])
 

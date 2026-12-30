@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 import logging
 import re
 from collections.abc import Callable, Iterator
@@ -41,6 +42,7 @@ from sharpit.engine.sqltext import Dialect
 from sharpit.engine.tools import TOOLS, rest_api_service
 from sharpit.fastapi.adapter import GuardMiddleware, SharpitHandle
 from state_files import state_files
+from surface import MCP_ACTIONS
 
 LOCAL = ("127.0.0.1", 50000)
 GROUP_ID = "0123456789abcdef"  # conftest._PATH_PARAMS["id"]
@@ -79,6 +81,7 @@ ROWS = [
     ("health", "GET", "/sharpit/api/health", 200, True),
     ("pools", "GET", "/sharpit/api/database-connection-pools/pools", 200, True),
     ("pool-snapshot", "GET", "/sharpit/api/database-connection-pools/pools/nope/snapshot", 404, True),  # unknown name
+    ("pool-sizing", "GET", "/sharpit/api/database-connection-pools/sizing", 200, True),
     ("threads", "GET", "/sharpit/api/threads", 200, True),
     ("live-memory-footprint", "GET", "/sharpit/api/live-memory/footprint", 200, True),
     ("log-tail", "GET", "/sharpit/api/log-tail/recent", 200, True),
@@ -252,6 +255,7 @@ PANEL_TOOLS = [
     ("get_alembic_migrations", "alembic", {}),
     ("get_health", "health", {}),
     ("get_database_connection_pools", "database-connection-pools", {}),
+    ("get_database_connection_pool_sizing", "database-connection-pools", {}),
     ("get_threads", "threads", {}),
     ("get_rest_api_report", "rest-api", {}),
     ("get_rest_api_rule_violations", "rest-api", {"id": "RAPI-MAP-001", "scanId": "x"}),
@@ -330,6 +334,7 @@ WRITES = [
     ),
     ("vulnerabilities", "DELETE", "/sharpit/api/vulnerabilities/triage", {"key": "CVE-2026-0001::pypi:requests"}),
     ("mcp-server", "POST", "/sharpit/api/mcp-server/toggle", {"enabled": True}),
+    ("activity", "POST", "/sharpit/api/activity/journal/clear", {"confirm": True}),
     ("exceptions", "DELETE", "/sharpit/api/exceptions", None),
     ("exceptions", "POST", f"/sharpit/api/exceptions/{GROUP_ID}/status", {"status": "RESOLVED"}),
     ("sql-trace", "POST", "/sharpit/api/sql-trace/clear", None),
@@ -483,7 +488,7 @@ def test_cli_action_tools_gated(
         assert probe() == before
         listed = client.post("/sharpit/api/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).json()
         names = [t["name"] for t in listed["result"]["tools"]]
-        assert (tool == "pentest_scan") is (tool in names)
+        assert (tool in MCP_ACTIONS) is (tool in names)
     finally:
         handle.uninstall_capture()
 
@@ -641,11 +646,14 @@ def test_spoofed_xff_into_a_trusted_proxy_range_needs_the_token(proxy: str, spoo
 # --- duplicate headers (raw ASGI: httpx would merge them) -----------------------------------------------------------
 
 
-def _raw_status(app: Any, headers: list[tuple[bytes, bytes]], path: str) -> int:
+async def _raw(
+    app: Any, headers: list[tuple[bytes, bytes]], path: str, method: str = "GET", peer: tuple[str, int] = LOCAL
+) -> list[dict[str, Any]]:
+    """The messages the app sends for one request, the start of the response first."""
     scope = {
-        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http",
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method, "scheme": "http",
         "path": path, "raw_path": path.encode(), "root_path": "", "query_string": b"", "headers": headers,
-        "client": LOCAL, "server": ("localhost", 80),
+        "client": peer, "server": ("localhost", 80),
     }  # fmt: skip
     sent: list[dict[str, Any]] = []
 
@@ -655,8 +663,12 @@ def _raw_status(app: Any, headers: list[tuple[bytes, bytes]], path: str) -> int:
     async def send(message: dict[str, Any]) -> None:
         sent.append(message)
 
-    asyncio.run(app(scope, receive, send))
-    return sent[0]["status"]
+    await app(scope, receive, send)
+    return sent
+
+
+def _raw_status(app: Any, headers: list[tuple[bytes, bytes]], path: str) -> int:
+    return asyncio.run(_raw(app, headers, path))[0]["status"]
 
 
 DUPLICATES = [
@@ -693,19 +705,23 @@ def test_inactive_is_404_everywhere(options: dict[str, str], profiles: str | Non
     install(app, **options)
     expected = _client(app).get("/not-sharpit").json()
 
-    # 756 requests: one event loop for all of them (TestClient starts a thread per request, 13x slower on Windows)
+    # 1,932 requests, sent to the app itself: a client builds a request and a response object for each
     async def sweep() -> None:
         for peer in (LOCAL, REMOTE):
-            transport = httpx.ASGITransport(app=app, client=peer)
-            async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
-                for path in INACTIVE_PATHS:
-                    for method in ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"):
-                        for headers in ({}, {"Authorization": f"Bearer {TOKEN}"}, {"X-Forwarded-For": "127.0.0.1"}):
-                            resp = await client.request(method, path, headers=headers)
-                            assert resp.status_code == 404, (peer, method, path, headers)
-                            assert "content-security-policy" not in resp.headers
-                            if method != "HEAD":
-                                assert resp.json() == expected == {"detail": "Not Found"}
+            for path in INACTIVE_PATHS:
+                for method in ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"):
+                    for extra in (
+                        [],
+                        [(b"authorization", f"Bearer {TOKEN}".encode())],
+                        [(b"x-forwarded-for", b"127.0.0.1")],
+                    ):
+                        headers = [(b"host", b"localhost"), *extra]
+                        start, *rest = await _raw(app, headers, path, method, peer)
+                        assert start["status"] == 404, (peer, method, path, headers)
+                        assert b"content-security-policy" not in dict(start["headers"])
+                        if method != "HEAD":
+                            body = b"".join(message.get("body", b"") for message in rest)
+                            assert json.loads(body) == expected == {"detail": "Not Found"}
 
     asyncio.run(sweep())
 
@@ -772,7 +788,7 @@ def _get_problem(path: str, resp: httpx.Response) -> str | None:
 def test_every_get_no_side_effects(no_side_effects: SideEffectGuard, path: str, variant: str):
     state_dir = str(no_side_effects.state_dir)
     app, ran = _sweep_app(variant, state_dir, mcp_enabled="ON", stream_max_seconds=0.05)
-    no_side_effects.rebaseline()  # SQLAlchemy sets its logger level when its test engine is constructed.
+    no_side_effects.rebaseline(files=False)  # SQLAlchemy sets its logger level when its test engine is constructed
     no_side_effects.unblock_network()  # TestClient's Windows Proactor loop connects a self-pipe socketpair once
     with _client(app) as client:
         client.get("/owners")  # one host request first: the capture wiring that attaches on it is swept too
@@ -781,6 +797,7 @@ def test_every_get_no_side_effects(no_side_effects: SideEffectGuard, path: str, 
             no_side_effects.watch_sources(EXAMPLES)  # spec §4.4: a sharpit GET never opens the app's source
         for query in ("", "?q=sharpit&offset=0&limit=5"):
             assert _get_problem(path, client.get(path + query)) is None
+        no_side_effects.reads_done()
     assert no_side_effects.violations == []
     assert ran() == []
 
@@ -805,7 +822,7 @@ def _tool_arguments(tool: str, handle: SharpitHandle) -> dict[str, Any]:
 @pytest.mark.parametrize("tool", MCP_TOOLS)
 def test_every_mcp_tool_no_side_effects(no_side_effects: SideEffectGuard, tool: str, variant: str):
     app, ran = _sweep_app(variant, str(no_side_effects.state_dir), mcp_enabled="ON")
-    no_side_effects.rebaseline()  # SQLAlchemy sets its logger level when its test engine is constructed.
+    no_side_effects.rebaseline(files=False)  # SQLAlchemy sets its logger level when its test engine is constructed
     no_side_effects.unblock_network()
     with _client(app) as client:
         client.get("/owners")
@@ -815,6 +832,7 @@ def test_every_mcp_tool_no_side_effects(no_side_effects: SideEffectGuard, tool: 
         arguments = _tool_arguments(tool, app.state.sharpit)
         call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
         answer = client.post("/sharpit/api/mcp", json=call).json()
+        no_side_effects.reads_done()
     if tool == "get_side_effects":
         assert answer["error"]["code"] == -32602, answer
         assert answer["error"]["message"].startswith("Tool not available in this application:")

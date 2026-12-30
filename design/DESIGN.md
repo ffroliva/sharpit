@@ -178,7 +178,8 @@ New pieces only; everything else reuses the tokens and patterns above.
 - Hover is a `--sel` fill on rows and rail items only.
 - Loading shows the skeleton rows of the table in `--rail`. There are no centre spinners.
 - Empty states say what to type or do next, for example: "No loggers match `sqlalch`. Clear the filter."
-- Busy (409) shows the server's message inline next to the action, in `--warn`.
+- Busy (409) shows the server's message inline next to the action, in `--warn`. When the running action is the page's own scan,
+  started elsewhere, the Dependencies page shows it as running and then shows its result.
 - Motion: 150ms `cubic-bezier(0.25, 1, 0.5, 1)` on the palette open and on row hover fills, nothing else. Under
   `prefers-reduced-motion: reduce`, durations are 0.
 

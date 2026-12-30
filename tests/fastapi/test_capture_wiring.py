@@ -12,6 +12,7 @@ import threading
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from typing import Any
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -981,8 +982,10 @@ def test_every_capture_hook_is_registered():
         assert names == {
             "capture-middleware",
             "exception-handlers",
+            "gc-pauses",
             "log-handler",
             "mail",
+            "outbound-http",
             "runtime-journal",
             "security-log",
             "sqla-listeners",
@@ -1222,6 +1225,7 @@ def _mail_records(capture: Any) -> bool:
 def _recording(handle: SharpitHandle, client: TestClient) -> dict[str, bool]:
     """Hook name -> whether that hook still records, each probed by what it captures (lanes: armed)."""
     from sharpit.engine import tools
+    from sharpit.engine.capture.outbound import observing
     from sharpit.engine.capture.securitylogs import SecurityEventBuffer
 
     ctx = handle.context
@@ -1251,8 +1255,10 @@ def _recording(handle: SharpitHandle, client: TestClient) -> dict[str, bool]:
         "sqlite-listeners": traced("raw_probe") > raw,
         "traces": "traces" in armed,
         "transactions": "transactions" in armed,
+        "gc-pauses": capture.gc_pauses is not None and capture.gc_pauses.measuring(),
         "runtime-journal": capture.journal is not None and capture.journal.offer({"source": "http", "probe": True}),
         "mail": _mail_records(capture),
+        "outbound-http": capture.outbound is not None and observing(ctx) and not capture.outbound.paused,
     }
 
 
@@ -1359,7 +1365,7 @@ def test_a_suspended_transactions_hook_records_nothing_while_another_context_kee
     _hook(handle, "transactions").suspend()
     with engine.connect() as connection, connection.begin():
         pass
-    recorded = recorder.report([])["totalCaptured"]
+    recorded = recorder.report()["totalCaptured"]
     handle.uninstall_capture()
     other.uninstall_capture()
     engine.dispose()
@@ -1374,3 +1380,64 @@ def test_install_gives_the_journal_the_contexts_run_id() -> None:
         assert journal.run_id == handle.context.run_id
     finally:
         handle.uninstall_capture()
+
+
+@pytest.mark.parametrize("raised", [asyncio.CancelledError, GeneratorExit, KeyboardInterrupt, SystemExit])
+def test_the_request_end_guard_lets_everything_but_an_exception_through(raised: type[BaseException]) -> None:
+    wiring = Mock()
+    with pytest.raises(raised), capture_mod._request_end_guard(wiring):
+        raise raised
+    assert wiring.hook_failed.call_count == 0
+
+
+def test_the_request_end_guard_reports_an_exception_and_goes_on() -> None:
+    wiring, error = Mock(), ValueError("x")
+    with capture_mod._request_end_guard(wiring):
+        raise error
+    wiring.hook_failed.assert_called_once_with("request end", error)
+
+
+def test_a_disconnect_after_the_whole_answer_is_no_error():
+    """A server reports the disconnect of every finished response, and a streaming response listens for it."""
+    handle = _handle()
+
+    async def app(_scope: Scope, receive: Receive, send: Send) -> None:
+        await send(_start(200))
+        await send({"type": "http.response.body", "body": b"whole"})
+        await receive()
+
+    asyncio.run(_run(handle.context, app, [{"type": "http.disconnect"}]))
+    assert _buffer(handle).get(_rows(handle)[0]["id"])["error"] is False  # pyright: ignore[reportOptionalSubscript]
+
+
+class _QueryOfTheHost:
+    def decode(self, *_: object) -> str:
+        pytest.fail("a method of the host's query was called")
+
+    def __str__(self) -> str:
+        pytest.fail("the host's query was converted")
+
+
+class _BytesOfTheHost(bytes):
+    def decode(self, *_: object) -> str:
+        pytest.fail("a method of the host's query was called")
+
+
+@pytest.mark.parametrize(
+    ("raw", "shown"),
+    [
+        pytest.param("page=2", "page=2", id="text"),
+        pytest.param(_BytesOfTheHost(b"page=2"), "page=2", id="bytes-subclass"),
+        pytest.param(_QueryOfTheHost(), None, id="object"),
+        pytest.param(None, None, id="none"),
+    ],
+)
+def test_a_query_that_is_not_bytes_keeps_its_row_and_runs_nothing(raw: object, shown: str | None):
+    handle = _handle()
+
+    async def app(_scope: Scope, _receive: Receive, send: Send) -> None:
+        await send(_start(200))
+        await send({"type": "http.response.body", "body": b""})
+
+    asyncio.run(_run(handle.context, app, scope=_scope(query_string=raw)))
+    assert [row["query"] for row in _rows(handle)] == [shown]

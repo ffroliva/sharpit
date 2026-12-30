@@ -239,9 +239,9 @@ def _trace_status(masker: Masker, text: str, dialect: Dialect) -> str | None:
 
 def _transaction_error(masker: Masker, text: str, dialect: Dialect) -> str | None:
     recorder = TransactionRecorder(masker, application=_proof(dialect))
-    entry = recorder.begin(1, parent=None, method="a:b", thread="MainThread", trace_id=None, connection_id="db-1")
+    entry = recorder.begin(parent=None, method="a:b", thread="MainThread", trace_id=None, connection_id="db-1")
     recorder.end(entry, "UNKNOWN", RuntimeError(text))
-    return recorder.report([])["entries"][0]["errorMessage"]
+    return recorder.report()["entries"][0]["errorMessage"]
 
 
 def test_exception_transaction_and_log_surfaces_call_the_application_family() -> None:
@@ -254,7 +254,7 @@ def test_exception_transaction_and_log_surfaces_call_the_application_family() ->
     store = ExceptionStore(5, 5, 5, Masker(Exposure.MASKED, True), application=application)
     store.record(RuntimeError("failure"), "logging", None, None)
     recorder = TransactionRecorder(Masker(Exposure.MASKED, True), application=application)
-    entry = recorder.begin(1, parent=None, method="a:b", thread="MainThread", trace_id=None, connection_id="db-1")
+    entry = recorder.begin(parent=None, method="a:b", thread="MainThread", trace_id=None, connection_id="db-1")
     recorder.end(entry, "UNKNOWN", RuntimeError("failure"))
     handler = SharpitLogHandler(Masker(Exposure.MASKED, True), None, application=application)
     handler.line(logging.LogRecord("sqlalchemy.engine.Engine", logging.INFO, __file__, 1, "select 1", None, None))

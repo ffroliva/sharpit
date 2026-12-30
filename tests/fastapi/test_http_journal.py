@@ -31,7 +31,9 @@ PAYLOAD = {
     "operation",
     "status",
     "startNanos",
-}  # startNanos: timing.startNanos, flat
+    "responseEndedAt",
+    "callEndedAt",
+}  # startNanos/responseEndedAt/callEndedAt: perf_counter_ns boundaries, flat
 
 
 def _world(**options: Any) -> tuple[TestClient, RuntimeJournal, Any]:
@@ -62,7 +64,8 @@ def test_http_journal_event_offered_once_per_request_with_bootui_fields() -> Non
     client, journal, _ = _world()
     assert client.get("/api/items/42").status_code == 200
     record = _one(journal)
-    assert set(record) == ENVELOPE | PAYLOAD | {"route"}
+    with_a_pause = {"gcPauseNanos", "gcOldestGeneration"}  # only when a collection of 1 ms or more ran meanwhile
+    assert set(record) - with_a_pause == ENVELOPE | PAYLOAD | {"route", "gcPauses"}
     assert record["method"] == "GET"
     assert record["status"] == 200
     assert record["operation"] is None
@@ -117,6 +120,43 @@ def test_http_journal_event_carries_the_monotonic_start_on_the_sql_clock() -> No
     assert start is not None
     assert isinstance(start, int)
     assert before <= start <= after
+
+
+def test_http_journal_event_records_response_ended_at_before_background_work_and_call_ended_at_after() -> None:
+    app = FastAPI()
+    marks: list[int] = []
+
+    def after_body() -> None:
+        time.sleep(0.005)
+        marks.append(time.perf_counter_ns())
+
+    @app.get("/api/after")
+    async def after() -> Any:  # pyright: ignore[reportUnusedFunction]
+        from starlette.responses import JSONResponse
+
+        return JSONResponse({"ok": True}, background=BackgroundTask(after_body))
+
+    handle = install(app, enabled="ON", show_banner=False, config_scan=False)
+    journal = handle.context.capture.journal
+    assert journal is not None
+    try:
+        assert TestClient(app).get("/api/after").status_code == 200
+        record = _one(journal)
+        start = record.get("startNanos")
+        response_ended = record.get("responseEndedAt")
+        call_ended = record.get("callEndedAt")
+        duration = record.get("durationNanos")
+        assert isinstance(start, int)
+        assert isinstance(response_ended, int)
+        assert isinstance(call_ended, int)
+        assert isinstance(duration, int)
+        assert len(marks) == 1
+        assert start <= response_ended
+        assert response_ended <= marks[0]
+        assert marks[0] <= call_ended
+        assert duration == response_ended - start
+    finally:
+        handle.uninstall_capture()
 
 
 def test_http_journal_event_path_is_cut_like_the_exchange_row() -> None:

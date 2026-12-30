@@ -1,0 +1,79 @@
+{
+  "request": "GET /api/v1/component/project/00000000-0000-4000-8000-000000000007?pageNumber=1&pageSize=500",
+  "status": 200,
+  "total": "3",
+  "body": [
+    {
+      "authors": [],
+      "name": "Foo__Bar",
+      "version": "1.0",
+      "classifier": "LIBRARY",
+      "purl": "pkg:pypi/foo--bar@1.0",
+      "purlCoordinates": "pkg:pypi/foo--bar@1.0",
+      "project": {
+        "name": "spellings",
+        "version": "1.0.0",
+        "classifier": "APPLICATION",
+        "collectionLogic": "NONE",
+        "uuid": "00000000-0000-4000-8000-000000000007",
+        "properties": [],
+        "tags": [],
+        "lastBomImport": 1700000000000,
+        "lastBomImportFormat": "CycloneDX 1.6",
+        "active": true,
+        "isLatest": false
+      },
+      "uuid": "00000000-0000-4000-8000-000000000008",
+      "expandDependencyGraph": false,
+      "isInternal": false
+    },
+    {
+      "authors": [],
+      "name": "torch",
+      "version": "2.1.0+cu121",
+      "classifier": "LIBRARY",
+      "purl": "pkg:pypi/torch@2.1.0%2Bcu121",
+      "purlCoordinates": "pkg:pypi/torch@2.1.0%2Bcu121",
+      "project": {
+        "name": "spellings",
+        "version": "1.0.0",
+        "classifier": "APPLICATION",
+        "collectionLogic": "NONE",
+        "uuid": "00000000-0000-4000-8000-000000000007",
+        "properties": [],
+        "tags": [],
+        "lastBomImport": 1700000000000,
+        "lastBomImportFormat": "CycloneDX 1.6",
+        "active": true,
+        "isLatest": false
+      },
+      "uuid": "00000000-0000-4000-8000-000000000009",
+      "expandDependencyGraph": false,
+      "isInternal": false
+    },
+    {
+      "authors": [],
+      "name": "zope.interface",
+      "version": "7.2",
+      "classifier": "LIBRARY",
+      "purl": "pkg:pypi/zope.interface@7.2",
+      "purlCoordinates": "pkg:pypi/zope.interface@7.2",
+      "project": {
+        "name": "spellings",
+        "version": "1.0.0",
+        "classifier": "APPLICATION",
+        "collectionLogic": "NONE",
+        "uuid": "00000000-0000-4000-8000-000000000007",
+        "properties": [],
+        "tags": [],
+        "lastBomImport": 1700000000000,
+        "lastBomImportFormat": "CycloneDX 1.6",
+        "active": true,
+        "isLatest": false
+      },
+      "uuid": "00000000-0000-4000-8000-000000000010",
+      "expandDependencyGraph": false,
+      "isInternal": false
+    }
+  ]
+}

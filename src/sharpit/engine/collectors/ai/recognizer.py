@@ -4,7 +4,7 @@ import time
 from collections.abc import Mapping
 from typing import Any, cast
 
-from sharpit.engine.capture.correlation import REQUEST
+from sharpit.engine.capture.correlation import REQUEST, children_wanted
 
 _GEN_AI_OPERATION = "gen_ai.operation.name"
 _DB_OPERATION = "db.operation.name"
@@ -118,6 +118,14 @@ def journal_finish_reason(attributes: Mapping[str, Any]) -> str | None:
     return first.lower() if first.lower() in _FINISH_REASONS else first or None
 
 
+def span_operation(span: Any) -> str | None:
+    """``operation`` of a span in flight: a GenAI instrumentation names it when the span starts."""
+    attributes, name = getattr(span, "attributes", None), getattr(span, "name", "")
+    if not isinstance(attributes, Mapping):
+        return None
+    return operation(cast(Mapping[str, Any], attributes), name if isinstance(name, str) else "")
+
+
 def ai_journal_event(span: Any, context_id: str | None = None) -> dict[str, str | int | bool | None]:
     raw = getattr(span, "attributes", None)
     name = getattr(span, "name", "")
@@ -140,13 +148,17 @@ def ai_journal_event(span: Any, context_id: str | None = None) -> dict[str, str 
     span_id, trace_id = getattr(context, "span_id", None), getattr(context, "trace_id", None)
     started, ended = getattr(span, "start_time", None), getattr(span, "end_time", None)
     request = REQUEST.get()  # the span ends in the caller's context: a request in flight owns it
+    if request is not None and context_id not in (None, request.context_id):
+        request = None  # another install's
     status = getattr(getattr(getattr(span, "status", None), "status_code", None), "name", None)
+    if not children_wanted(request, status == "ERROR"):
+        return {}
     return {
         "source": "ai",
         "operation": operation_name,
         # journal-only envelope fields (BootUI keeps them on RuntimeEvent, not AiPayload): the insights join reads them
         "traceId": f"{trace_id:032x}" if isinstance(trace_id, int) else None,  # the http producer's format
-        "requestId": request.id if request is not None and context_id in (None, request.context_id) else None,
+        "requestId": request.id if request is not None else None,
         "durationNanos": ended - started if isinstance(started, int) and isinstance(ended, int) else None,
         "provider": provider(attributes),
         "model": response_model(attributes) or request_model(attributes),

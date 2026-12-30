@@ -16,9 +16,11 @@ from sharpit.engine.advisors.dismissals import (
     FILE_NAME,
     MAX_FINDINGS,
     NO_PANEL_MESSAGE,
+    NOTE_REQUIRED_MESSAGE,
     DismissalStore,
     DismissedFinding,
     Findings,
+    is_blank_note,
     owning_panel,
 )
 from sharpit.engine.advisors.report import apply_dismissals, severity_counts
@@ -465,6 +467,8 @@ def test_findings_dto_emits_every_key():
             {"ruleId": OTHER_RULE, "identity": OTHER, "note": "why"},
         ],
         "ignored": 2,
+        "withoutNote": 1,
+        "noteRequired": False,
     }
 
 
@@ -539,3 +543,49 @@ def test_an_identity_ending_in_a_note_token_is_refused_not_split(tmp_path: Path)
     assert refused.status == 400
     assert refused.message == "Dismissed finding identity is not a valid finding identity."
     assert store.dismiss_finding(RULE, "n=SW50", None).dismissed == [DismissedFinding(RULE, "n=SW50")]  # one word
+
+
+# ported: DismissedFindingsStoreTests.requireDismissalNoteRefusesBlankNotesWhileKeepingExistingUnnotedEntriesValidAndCounted  # noqa: E501
+def test_a_required_note_refuses_blank_notes_keeps_existing_entries_and_counts_them(tmp_path: Path):
+    required = [False]
+    store = DismissalStore(tmp_path, lambda: required[0])
+    before = store.dismiss_finding(RULE, IDENTITY)  # recorded while the note is optional
+    assert (before.without_note, before.note_required) == (1, False)
+
+    required[0] = True
+    listed = store.list_findings()
+    assert (listed.without_note, listed.note_required) == (1, True)
+    assert listed.dismissed == [DismissedFinding(RULE, IDENTITY)]
+    for blank in (None, "", "   ", "\u00a0\u202f"):
+        refused = _refused(lambda blank=blank: store.dismiss_finding(OTHER_RULE, OTHER, blank))
+        assert refused.status == 400
+        assert refused.message == NOTE_REQUIRED_MESSAGE
+    assert store.list_findings().dismissed == [DismissedFinding(RULE, IDENTITY)]
+
+    noted = store.dismiss_finding(OTHER_RULE, OTHER, "TenantFilter enforces tenant_id on every query")
+    assert (len(noted.dismissed), noted.without_note) == (2, 1)
+    assert _refused(lambda: store.dismiss_finding(OTHER_RULE, OTHER, "   ")).status == 400
+    restored = store.restore_finding(RULE, IDENTITY)  # an existing unnoted entry is restored without a note
+    assert (len(restored.dismissed), restored.without_note) == (1, 0)
+
+
+def test_the_note_requirement_is_refused_after_validation_and_before_the_note_is_encoded(tmp_path: Path):
+    store = DismissalStore(tmp_path, lambda: True)
+    assert _refused(lambda: store.dismiss_finding("not a rule", IDENTITY, None)).message != NOTE_REQUIRED_MESSAGE
+    assert _refused(lambda: store.dismiss_finding(RULE, IDENTITY, "x" * 201)).message != NOTE_REQUIRED_MESSAGE
+
+
+@pytest.mark.parametrize("blank", [None, "", " ", "\t\n", "\u00a0", "\u2028", "\u202f", "\u3000", "\x1f"])
+def test_these_notes_are_blank(blank: str | None):
+    assert is_blank_note(blank)
+
+
+@pytest.mark.parametrize("text", ["x", " x ", "\x85", "\u200b", "0"])
+def test_these_notes_carry_text(text: str):
+    assert not is_blank_note(text)
+
+
+def test_a_note_the_store_accepts_is_read_back_by_a_new_store(tmp_path: Path):
+    DismissalStore(tmp_path).dismiss_finding(RULE, IDENTITY, "\x85")
+    reloaded = DismissalStore(tmp_path).list_findings()
+    assert reloaded.dismissed == [DismissedFinding(RULE, IDENTITY, "\x85")]

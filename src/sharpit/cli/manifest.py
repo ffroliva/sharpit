@@ -24,7 +24,7 @@ class ManifestTool:
 
     @property
     def takes_offset(self) -> bool:
-        return self._takes_scan_id
+        return self.schema == "QUERY_LIMIT_OFFSET" or self._takes_scan_id
 
     @property
     def _takes_scan_id(self) -> bool:
@@ -36,11 +36,11 @@ class ManifestTool:
 
     @property
     def takes_query(self) -> bool:
-        return self.schema in {"QUERY", "QUERY_LIMIT"}
+        return self.schema in {"QUERY", "QUERY_LIMIT", "QUERY_LIMIT_OFFSET"}
 
     @property
     def takes_limit(self) -> bool:
-        return self.schema in {"LIMIT", "QUERY_LIMIT"} or self.takes_scan_id
+        return self.schema in {"LIMIT", "QUERY_LIMIT", "QUERY_LIMIT_OFFSET"} or self.takes_scan_id
 
     @property
     def ignores_limit(self) -> bool:

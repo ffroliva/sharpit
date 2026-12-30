@@ -76,7 +76,8 @@
         "nPlusOneThreshold": {"type": "integer"},
         "failOnSeverity": {"enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]},
         "allowUnknown": {"type": "boolean"},
-        "maxUnattributedPercent": {"type": "number"}
+        "maxUnattributedPercent": {"type": "number"},
+        "secretOutput": {"type": "boolean", "description": "Whether a made-up secret is declared, so that the gate ran."}
       }
     },
     "sources": {"type": "array", "items": {"$ref": "#/$defs/source"}},
@@ -116,7 +117,24 @@
       "properties": {"count": {"type": "integer"}, "rules": {"type": "array", "items": {"type": "string"}}}
     },
     "advisors": {"type": "array", "items": {"$ref": "#/$defs/advisor"}},
-    "findings": {"type": "array", "items": {"$ref": "#/$defs/finding"}}
+    "findings": {"type": "array", "items": {"$ref": "#/$defs/finding"}},
+    "runtimeGate": {
+      "type": "array",
+      "description": "Present only when the run asked for the runtime gate: one entry for each kind.",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["kind", "status", "reason", "affected", "callSites", "details"],
+        "properties": {
+          "kind": {"const": "request-input-in-sink"},
+          "status": {"enum": ["PASS", "VIOLATION", "NOT_ASSESSED"]},
+          "reason": {"type": "string", "description": "Why the kind was not assessed, else -."},
+          "affected": {"type": "integer", "minimum": 0},
+          "callSites": {"type": "array", "maxItems": 5, "items": {"type": "string"}},
+          "details": {"type": "array", "items": {"type": "string"}, "description": "What to do, or what a pass covers and its limits; never a value of a request."}
+        }
+      }
+    }
   },
   "$defs": {
     "source": {

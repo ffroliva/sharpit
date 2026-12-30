@@ -9,7 +9,7 @@ from starlette.responses import Response
 from starlette.routing import BaseRoute, Route
 
 from sharpit.engine import tools
-from sharpit.engine.capture.routes import summarize_http_routes
+from sharpit.engine.outgoing import HANDLES
 from sharpit.engine.paging import parse_int_param
 from sharpit.fastapi.http import json_response
 
@@ -25,12 +25,12 @@ def build_routes(ctx: Any, _host_app: Any = None) -> list[BaseRoute]:
         report = tools.http_exchanges_report(
             ctx, params.get("q"), params.get("method"), params.get("statusClass"), offset, limit, params.get("route")
         )
-        return json_response(report)
+        return json_response(report, keep=HANDLES["get_http_exchanges"])
 
     def http_routes(request: Request) -> Response:
         params = request.query_params
         limit = parse_int_param(params.get("limit"), "limit")
-        return json_response(summarize_http_routes(ctx.capture.exchanges, limit=limit, route=params.get("route")))
+        return json_response(tools.http_routes_report(ctx, limit, params.get("route")), keep=HANDLES["get_http_routes"])
 
     return [
         Route(f"{api}/http-exchanges", http_exchanges, methods=["GET"]),

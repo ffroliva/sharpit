@@ -5,9 +5,11 @@ The gate is only worth its verdict if a regression it exists to find is counted:
 
 from __future__ import annotations
 
+import collections
 import hashlib
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -85,6 +87,53 @@ def test_every_a2_row_carries_a_real_statement_of_a_known_dialect() -> None:
     rows = gate.with_statements(gate.corpus(7, 6), 7)
     assert {row["sd"] for row in rows} == set(gate.STATEMENT_DIALECTS)
     assert all(row["ss"] and all(marker in row["st"] for marker in row["ss"]) for row in rows)
+
+
+def test_the_oracle_surface_is_judged_on_its_own_markers_where_the_baseline_had_no_such_surface() -> None:
+    new = {"oracle": f"select {MARKER} {SECRET}"}
+    assert +gate.a2_hits([SECRET], {"oracle": None}, new, [], [MARKER]) == {"oracle": 1}
+
+
+def test_free_text_secrets_are_not_judged_on_the_oracle_surface() -> None:
+    assert not +gate.a2_hits([SECRET], {"oracle": None}, {"oracle": SECRET}, [], [MARKER])
+
+
+ORACLE_MODULE = "sharpit.engine.collectors.oracle.querytext"
+
+
+def test_a_candidate_whose_oracle_module_cannot_be_imported_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every row would be None, and A2 would pass without having read one statement."""
+    monkeypatch.setitem(sys.modules, ORACLE_MODULE, None)
+    with pytest.raises(ImportError):
+        gate.oracle_text("candidate")
+
+
+def test_a_baseline_may_have_no_oracle_module(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, ORACLE_MODULE, None)
+    assert gate.oracle_text("baseline") is None
+
+
+@pytest.mark.parametrize(("text", "code"), [(None, 1), ("select a from t", 0)], ids=["no text", "a text"])
+def test_the_gate_fails_when_the_candidate_showed_no_oracle_text(text: str | None, code: int) -> None:
+    row = {"s": [], "t": "", "st": "", "ot": "select a from t", "ss": (), "os": ()}
+    surfaces = dict.fromkeys(gate.A2_SURFACES)
+    assert gate.a2_report([row], [surfaces], [{**surfaces, "oracle": text}]) == code
+
+
+def test_every_a2_row_carries_an_oracle_statement_with_its_markers() -> None:
+    rows = gate.with_statements(gate.corpus(7, 40), 7)
+    assert all(row.get("os") and all(marker in row["ot"] for marker in row["os"]) for row in rows)
+
+
+def test_a_hit_is_reported_with_the_text_its_surface_was_fed() -> None:
+    row = gate.with_statements(gate.corpus(7, 1), 7)[0]
+    assert gate.judged_on(row, "oracle") == (row["ot"], row["os"])
+
+
+def test_the_a2_statements_name_identifiers_that_end_in_a_keyword() -> None:
+    rows = gate.with_statements(gate.corpus(7, 100), 7)
+    named = [row["sd"] for row in rows if re.search(r"(?:x_|user_|a€)(?:in|values|like|ilike|array)\b", row["st"])]
+    assert collections.Counter(named) == dict.fromkeys(gate.STATEMENT_DIALECTS, 5)
 
 
 def test_a_secret_is_judged_on_its_own_surface() -> None:

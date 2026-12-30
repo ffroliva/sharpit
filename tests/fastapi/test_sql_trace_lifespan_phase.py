@@ -150,6 +150,6 @@ def test_a_request_statement_during_startup_is_not_labelled() -> None:
     recorder.record("select 1", duration_ns=1, thread="t", connection_id=None, dialect=Dialect.SQLITE, request_id="r1")
     recorder.record("select 2", duration_ns=1, thread="t", connection_id=None, dialect=Dialect.SQLITE)
 
-    request, outside = (entry_dto(row) for row in recorder.rows())
+    request, outside = (entry_dto(row, report_masker()) for row in recorder.rows())
     assert request["requestPhase"] is None
     assert outside["requestPhase"] == "STARTUP"

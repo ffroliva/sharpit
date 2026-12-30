@@ -29,7 +29,7 @@ evidence rather than raw internals.
 ## MCP server or CLI?
 
 Both surfaces share the same tool catalog, the same panel policy, and the same masked DTOs.
-The CLI provides every MCP read tool plus all 22 action tools (scans, clears, toggles). MCP serves one of them, `pentest_scan`; listing it there is not approval to run it.
+The CLI provides every MCP read tool plus all 27 action tools (scans, clears, toggles). MCP serves five of them, `pentest_scan` and the four of Profile resources; listing them there is not approval to run them.
 
 Use the [MCP server](#connect-an-agent-to-the-sharpit-mcp-server) when your agent or IDE speaks MCP natively. The agent
 discovers tools, schemas, and descriptions automatically and calls them as native tool calls, with no shell commands
@@ -135,7 +135,7 @@ The agents read evidence from a running application, so the application itself m
 | The application running locally with sharpit active | Required | `fastapi dev`, `uvicorn --reload`, a development profile such as `APP_ENV=dev`, or `SHARPIT_ENABLED=ON` |
 | The sharpit plugin in Claude Code | Recommended | Installs the agents, the skill, and the MCP connection |
 | sharpit's MCP endpoint enabled (`SHARPIT_MCP_ENABLED=ON` or the MCP Server panel) | Recommended | Gives the agents native read tool calls |
-| The [`sharpit` command-line client](cli.md) | Recommended when MCP is off | The same tools from a shell, with stable exit codes; approved actions such as scans run here or over HTTP, and `pentest_scan` also over MCP |
+| The [`sharpit` command-line client](cli.md) | Recommended when MCP is off | The same tools from a shell, with stable exit codes; approved actions such as scans run here or over HTTP, and `pentest_scan` and the Profile resources actions also over MCP |
 
 The plugin alone is not enough: without sharpit in the application and a running application the agents have no
 evidence and say so. The console runs in FastAPI and Starlette applications; a Flask application has the pytest gate
@@ -201,10 +201,11 @@ To diagnose a specific request:
 
 Runtime Insights evaluates background heuristics across recent traffic:
 
-1. Call `get_runtime_insights` (`sharpit insights list --json`) to inspect high-confidence observations, evaluated
+1. Call `get_runtime_insights` (`sharpit insights list --json`) to inspect review-candidate observations, evaluated
    insight kinds, and coverage statistics.
-2. Use `--query all` (`sharpit insights list --query all --json`) to view all evaluated findings, including repeated
-   SELECTs that are omitted from the default view.
+2. Use `--query all` (`sharpit insights list --query all --json`) to view all evaluated findings, including routine
+   rows omitted from the default view (such as time breakdowns, 4xx exception summaries, non-growing AI totals, and
+   garbage collection and heap rows).
 3. Call `get_runtime_insight` (`sharpit insights show <id> --json`) with a specific observation ID to retrieve detailed
    evidence, affected route patterns, and suggested diagnostic tools.
 
@@ -216,7 +217,7 @@ After editing source code and reloading the development application (`fastapi de
    probes. sharpit ships no Python bytecode profiler or code-path sensors in this version (`get_agent_status` reports
    `NOT_ATTACHED`).
 2. Verify execution at the route level: replay the target request and inspect `get_request_profile` (`sharpit request-profile <id> --json`).
-3. sharpit has no previous-run comparison. Re-read the request profile, SQL Trace, and runtime insights for the specific query after the change.
+3. sharpit has no previous-run comparison beyond Profile resources. Re-read the request profile, SQL Trace, and runtime insights for the specific query after the change.
 4. Run an authorized re-scan (`sharpit db scan` (CLI only, after the user's approval), `sharpit fastapi scan` (CLI only, after the user's approval), or `sharpit architecture scan` (CLI only, after the user's approval)) and verify that targeted
    violation IDs were resolved in the updated report.
 
@@ -246,7 +247,7 @@ Advisor scans provide rule-level summaries and sample violations. To inspect all
    - `get_architecture_rule_violations` (`sharpit architecture violations <id> --scan-id <scan-id> --json`)
    - `get_rest_api_rule_violations` (`sharpit rest-api violations <id> --scan-id <scan-id> --json`)
    - `get_security_rule_violations` (`sharpit security violations <id> --scan-id <scan-id> --json`)
-3. Pass `id` (the rule identifier, e.g. `DB-SCHEMA-002`), `scanId`, and optional `offset` and `limit`; only `*_violations` tools accept `offset`.
+3. Pass `id` (the rule identifier, e.g. `DB-SCHEMA-002`), `scanId`, and optional `offset` and `limit`.
 4. Inspect the retained page fields `ruleId`, `scanId`, `violations`, `total`, `retained`, and `truncated`; this response does not contain source locations.
 
 ### Checking what a fix changed
@@ -262,9 +263,10 @@ After applying a code modification:
 
 All collection tools return bounded, paginated results to protect memory and agent context windows:
 
-- Only `*_violations` tools accept `offset`; other bounded reads use `limit`. Default limits include 8 for insights and 25 for metrics.
+- `get_config`, `get_mappings`, `get_loggers`, `get_beans` and the `*_violations` tools accept `offset`; other bounded
+  reads use `limit`. Default limits include 8 for insights and 25 for metrics.
 - Check `page.hasMore` in the response envelope. If `true`, advance `offset` by `page.returned` to retrieve the next
-  slice.
+  slice, or narrow `query` or raise `limit` on a tool without `offset`.
 - Never assume an initial page contains the full dataset.
 
 ### Unknown ids and unavailable capabilities

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable
+from collections.abc import Set as AbstractSet
 from functools import partial
 from importlib import import_module
 from typing import Any, Literal, cast
@@ -19,6 +20,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from sharpit.engine import guard, tools
 from sharpit.engine import probe as probe_engine
 from sharpit.engine.advisors.retention import MAX_PAGE_LIMIT, AdvisorViolationError, parse_integer
+from sharpit.engine.advisors.scan import mask
 from sharpit.engine.capture import activity
 from sharpit.engine.capture.exceptions import ExceptionStore, unknown_group
 from sharpit.engine.capture.sqltrace import SqlTraceRecorder
@@ -27,6 +29,7 @@ from sharpit.engine.collectors import alembic, alembic_cli, pools
 from sharpit.engine.collectors.beans import beans_report
 from sharpit.engine.collectors.config import config_report
 from sharpit.engine.collectors.health import health_service
+from sharpit.engine.collectors.insights.service import insights_service
 from sharpit.engine.collectors.loggers import loggers_report, set_level
 from sharpit.engine.collectors.mappings import mappings_flat
 from sharpit.engine.collectors.overview import overview_dto
@@ -36,6 +39,7 @@ from sharpit.engine.collectors.vulns.service import VulnerabilityService
 from sharpit.engine.collectors.vulns.vex import VexError, VulnerabilityTriage, validate_key
 from sharpit.engine.context import SharpitContext, application_family
 from sharpit.engine.mcp import McpServer, payload_too_large
+from sharpit.engine.outgoing import HANDLES, NOTHING
 from sharpit.engine.paging import BadRequest, parse_int_param
 from sharpit.engine.panels import PANELS, panels_report
 from sharpit.engine.panels04 import MODULE_PANEL_IDS
@@ -46,6 +50,7 @@ _adapter = cast(Any, import_module("sharpit.fastapi.adapter"))
 _PAYLOAD_TOO_LARGE = "Request payload exceeds limit"
 _ALEMBIC_BODY_CAP = 4096  # {beanName, confirm}
 _VEX_TRIAGE_BODY_CAP = 4096  # small fixed cap: key, state, optional justification
+_MCP_KEEP = frozenset({"id", "result"})  # the caller's own id, and a result whose texts the server has read
 _INVALID_TRIAGE_BODY = "Vulnerability triage requires a JSON object with string fields."
 
 
@@ -92,8 +97,8 @@ def available_reasons(ctx: SharpitContext) -> dict[str, str | None]:
     return _adapter.available_reasons(ctx)
 
 
-def log_events(buffer: Any, resume: Any) -> Any:
-    return _adapter.log_events(buffer, resume)
+def log_events(buffer: Any, resume: Any, masker: Any) -> Any:
+    return _adapter.log_events(buffer, resume, masker)
 
 
 def security_headers(kind: Literal["api", "shell", "asset"]) -> list[tuple[str, str]]:
@@ -104,8 +109,8 @@ def error(status: int, message: str, **extra: Any) -> Response:
     return _adapter.error(status, message, **extra)
 
 
-def json_response(data: Any, status: int = 200) -> Response:
-    return _adapter.json_response(data, status)
+def json_response(data: Any, status: int = 200, keep: AbstractSet[str] = NOTHING) -> Response:
+    return _adapter.json_response(data, status, keep)
 
 
 def _probe_request_body(raw: bytes) -> dict[str, Any] | Response:
@@ -168,13 +173,20 @@ def _read_routes(ctx: SharpitContext) -> list[BaseRoute]:
         params = request.query_params
         offset, limit = _page(request)
         overrides_only = params.get("overridesOnly", "").strip().lower() == "true"
-        return json_response(config_report(ctx, params.get("q"), params.get("source"), overrides_only, offset, limit))
+        return json_response(
+            config_report(ctx, params.get("q"), params.get("source"), overrides_only, offset, limit),
+            keep=HANDLES["get_config"],
+        )
 
     def loggers(request: Request) -> Response:
-        return json_response(loggers_report(request.query_params.get("q"), *_page(request)))
+        return json_response(
+            loggers_report(request.query_params.get("q"), *_page(request)), keep=HANDLES["get_loggers"]
+        )
 
     def mappings(request: Request) -> Response:
-        return json_response(mappings_flat(ctx, request.query_params.get("q"), *_page(request)))
+        return json_response(
+            mappings_flat(ctx, request.query_params.get("q"), *_page(request)), keep=HANDLES["get_mappings"]
+        )
 
     def beans(request: Request) -> Response:
         params = request.query_params
@@ -217,7 +229,7 @@ def _activity_routes(ctx: SharpitContext) -> list[BaseRoute]:
         return sse_response(ctx, change_events(changes))
 
     def log_tail_recent(_request: Request) -> Response:
-        return json_response(tools.log_tail_lines(ctx))
+        return json_response(tools.log_tail_lines(ctx), keep=HANDLES["get_log_tail"])
 
     async def log_tail_stream(request: Request) -> Response:  # NOSONAR - SSE stream runs on the event loop
         buffer = ctx.capture.log_tail
@@ -225,7 +237,7 @@ def _activity_routes(ctx: SharpitContext) -> list[BaseRoute]:
             raise HTTPException(404)
         # Last-Event-ID first: an automatic reconnect sends it while the URL still carries a manual ?after=
         last = request.headers.get("last-event-id") or request.query_params.get("after")
-        return sse_response(ctx, log_events(buffer, buffer.resume_point(last)))
+        return sse_response(ctx, log_events(buffer, buffer.resume_point(last), ctx.masker))
 
     return [
         Route(f"{api}/activity", activity_feed, methods=["GET"]),
@@ -293,7 +305,7 @@ def _logger_routes(ctx: SharpitContext) -> list[BaseRoute]:
         level = cast(dict[str, Any], body).get("level") if isinstance(body, dict) else 0
         if not isinstance(level, str | None):
             return error(400, "Request body must be a JSON object with a string or null 'level'")
-        return json_response(set_level(request.path_params["name"], level))
+        return json_response(set_level(request.path_params["name"], level), keep=HANDLES["get_loggers"])
 
     return [
         Route(f"{api}/loggers/{{name:path}}", logger_level, methods=["POST"]),
@@ -310,7 +322,8 @@ def _http_exchange_routes(ctx: SharpitContext) -> list[BaseRoute]:
         return json_response(
             tools.http_exchanges_report(
                 ctx, params.get("q"), params.get("method"), params.get("statusClass"), offset, limit
-            )
+            ),
+            keep=HANDLES["get_http_exchanges"],
         )
 
     return [
@@ -464,11 +477,11 @@ def _database_routes(ctx: SharpitContext) -> list[BaseRoute]:
     api = settings.api_path[len(settings.path) :]
 
     def alembic_migrations(_request: Request) -> Response:
-        return json_response(alembic.alembic_report(ctx))
+        return json_response(alembic.alembic_report(ctx), keep=HANDLES["get_alembic_migrations"])
 
     async def alembic_refresh(_request: Request) -> Response:
         try:
-            return json_response(await alembic.refresh_alembic(ctx))
+            return json_response(await alembic.refresh_alembic(ctx), keep=HANDLES["get_alembic_migrations"])
         except ActionBusy as exc:
             return json_response(exc.body(), 409)
 
@@ -499,7 +512,10 @@ def _pool_routes(ctx: SharpitContext) -> list[BaseRoute]:
     api = settings.api_path[len(settings.path) :]
 
     def connection_pools(_request: Request) -> Response:
-        return json_response(pools.pools_report(ctx))
+        return json_response(pools.pools_report(ctx), keep=HANDLES["get_database_connection_pools"])
+
+    def connection_pool_sizing(_request: Request) -> Response:
+        return json_response(insights_service(ctx).pool_sizing())
 
     def connection_pool_snapshot(request: Request) -> Response:
         snapshot = pools.pool_snapshot(ctx, request.path_params["name"])
@@ -509,6 +525,7 @@ def _pool_routes(ctx: SharpitContext) -> list[BaseRoute]:
 
     return [
         Route(f"{api}/database-connection-pools/pools", connection_pools, methods=["GET"]),
+        Route(f"{api}/database-connection-pools/sizing", connection_pool_sizing, methods=["GET"]),
         Route(
             f"{api}/database-connection-pools/pools/{{name:path}}/snapshot", connection_pool_snapshot, methods=["GET"]
         ),
@@ -537,11 +554,11 @@ def _vulnerability_routes(ctx: SharpitContext) -> list[BaseRoute]:
         return tools.vulnerability_service(ctx)
 
     def vulnerabilities(_request: Request) -> Response:
-        return json_response(vulnerability_service().report())
+        return json_response(vulnerability_service().report(), keep=HANDLES["get_vulnerabilities_report"])
 
     def vulnerabilities_scan(_request: Request) -> Response:
         try:
-            return json_response(vulnerability_service().scan())
+            return json_response(vulnerability_service().scan(), keep=HANDLES["vulnerabilities_scan"])
         except ActionBusy as exc:
             return json_response(exc.body(), 409)
 
@@ -616,7 +633,9 @@ def _rest_api_routes(ctx: SharpitContext) -> list[BaseRoute]:
         introspector = cast(Any, ctx.introspector)
         index = tools.rest_api_source_index(ctx)
         model = getattr(introspector, "api_model")()  # noqa: B009 - the adapter model is duck-typed
-        return json_response(error_contract_report(model, index, params.get("q"), offset, limit))
+        report = error_contract_report(model, index, params.get("q"), offset, limit)
+        report["limitations"] = [mask(ctx.masker, item) for item in report["limitations"]]
+        return json_response(report)
 
     return [
         Route(f"{api}/rest-api", rest_api, methods=["GET"]),
@@ -631,13 +650,16 @@ def _dismissed_routes(ctx: SharpitContext) -> list[BaseRoute]:
     api = settings.api_path[len(settings.path) :]
 
     def dismissed_rules(_request: Request) -> Response:
-        return json_response({"dismissed": tools.dismissal_store(ctx).list()})
+        return json_response({"dismissed": tools.dismissal_store(ctx).list()}, keep=HANDLES["dismissed_rules"])
 
     def dismissed_rule(request: Request) -> Response:
         store = tools.dismissal_store(ctx)
         rule: str = request.path_params["rule_id"]
-        ids = store.add(rule) if request.method == "POST" else store.remove(rule)
-        return json_response({"dismissed": ids})
+        try:
+            ids = store.add(rule) if request.method == "POST" else store.remove(rule)
+        except AdvisorViolationError as exc:  # BootUI AdvisorViolationExceptionHandler
+            return error(exc.status, exc.message)
+        return json_response({"dismissed": ids}, keep=HANDLES["dismissed_rules"])
 
     return [
         Route(f"{api}/dismissed-rules", dismissed_rules, methods=["GET"]),
@@ -670,7 +692,7 @@ def _mcp_routes(ctx: SharpitContext) -> list[BaseRoute]:
         response = (
             Response(status_code=202, headers=dict(security_headers("api")))
             if body is None
-            else json_response(body, status)
+            else json_response(body, status, _MCP_KEEP)
         )
         response.headers.update(dict(extra))
         return response
@@ -716,7 +738,7 @@ def _cli_routes(ctx: SharpitContext) -> list[BaseRoute]:
         args: object = _json_or_none(raw) if raw.strip() else {}  # invalid JSON -> "Tool arguments must be an object"
         call = tools.CallContext(ctx, request.scope, tools.BoundHostLoopProvider(asyncio.get_running_loop()))
         status, body = await run_in_threadpool(tools.cli_invoke, call, request.path_params["tool"], args)
-        return json_response(body, status)
+        return json_response(body, status, HANDLES.get(request.path_params["tool"], NOTHING))
 
     return [
         Route(f"{api}/cli", cli, methods=["GET"]),

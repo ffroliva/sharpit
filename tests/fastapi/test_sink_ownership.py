@@ -396,13 +396,20 @@ def _file_response(c: Case) -> str:
     target = c.tmp_path / "report.txt"
     target.write_text("report")
     real_open_file = anyio.open_file
+    real_os_open = os.open
+
+    def os_open(path: Any, *args: Any, **kwargs: Any) -> int:
+        if path == target:
+            c.probe()  # Starlette >= 1.11.1 opens the file itself, already in a worker thread
+        return real_os_open(path, *args, **kwargs)
 
     async def open_file(file: Any, *args: Any, **kwargs: Any) -> Any:
-        if os.fspath(file) == os.fspath(target):
+        if file == target:  # older Starlette passes the path here, newer the descriptor from ``os.open``
             await anyio.to_thread.run_sync(c.probe)  # where Starlette's own open runs: a worker thread
         return await real_open_file(file, *args, **kwargs)
 
     c.monkeypatch.setattr(anyio, "open_file", open_file)
+    c.monkeypatch.setattr(os, "open", os_open)
 
     @c.app.get("/case")
     async def endpoint() -> Response:

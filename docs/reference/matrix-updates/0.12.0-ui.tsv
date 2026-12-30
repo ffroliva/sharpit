@@ -8,6 +8,6 @@ code-paths:runtime-tree	missing	The code-path routes return an unavailable floor
 scheduled:empty-text	adapted	The empty state reads "No scheduling detected."; BootUI names the classpath, which a Python application does not have.
 metrics:meter-catalogue	partial	Sharpit reports only an already registered prometheus_client registry, without built-in process, garbage collection or thread meters.
 runtime-insights:change-impact	missing	Sharpit has no change or run comparison data for impact analysis.
-runtime-insights:resource-profile	partial	Resource profile status and action routes return an unavailable floor response because sharpit has no resource sampler; the view omits this action.
+runtime-insights:resource-profile	adapted	The Resource profile tab starts and stops a session, pins and clears its baseline and shows the comparison; sharpit samples the stacks of threads that are not waiting where BootUI records with JDK Flight Recorder.
 pentesting:probe-scope	adapted	Sharpit's bounded local scan runs at most one synthetic in-process GET and one OPTIONS request, excludes sharpit paths, and exposes no BootUI framework metadata claims.
 ui:overview-dependencies-link	adapted	The Overview exposes the Dependencies link only when the vulnerabilities panel is available and enabled. It has no scanner tiles, severity counts, score or scan button, so BootUI's scanner scorecards and run-all action have no Overview counterpart.

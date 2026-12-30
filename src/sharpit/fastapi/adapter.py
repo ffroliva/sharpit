@@ -20,13 +20,14 @@ from sharpit.engine import guard, sqla, tools
 from sharpit.engine.capture import activity, route_path
 from sharpit.engine.capture.logtail import log_events
 from sharpit.engine.collectors import alembic
+from sharpit.engine.collectors.oracle import service as oracle
 from sharpit.engine.context import SharpitContext
 from sharpit.engine.headers import security_headers
 from sharpit.engine.paging import parse_int_param
 from sharpit.engine.sensors.floor import PANEL_REASONS
 from sharpit.fastapi.capture import LOG_TAIL_DETACHED_REASON, wiring_of
 from sharpit.fastapi.handle import SharpitHandle
-from sharpit.fastapi.http import error, json_response
+from sharpit.fastapi.http import MASKER_KEY, error, json_response
 
 __all__ = [
     "GuardMiddleware",
@@ -112,6 +113,7 @@ class GuardMiddleware:
             if scope["type"] == "websocket":  # sharpit has no websocket endpoints: refuse before any guard question
                 await send({"type": "websocket.close", "code": 1000, "reason": ""})
             return
+        scope[MASKER_KEY] = self.ctx.masker
         denial = self._decide(scope)
         if denial is not None:
             response = json_response(denial.body, denial.status)
@@ -171,14 +173,7 @@ def available_reasons(ctx: SharpitContext) -> dict[str, str | None]:
     reasons["activity"] = activity.unavailable_reason(ctx)
     reasons["alembic"] = alembic.unavailable_reason(ctx)
     reasons["database-connection-pools"] = sqla.unavailable_reason()
-
-    from sharpit.engine.collectors.agentsessions import Layout, session_store
-
-    copilot = session_store(ctx, Layout.COPILOT)
-    reasons["copilot"] = None if copilot.is_available() else copilot.unavailable_reason()
-
-    claude = session_store(ctx, Layout.CLAUDE_CODE)
-    reasons["claude-code"] = None if claude.is_available() else claude.unavailable_reason()
+    reasons["oracle"] = oracle.unavailable_reason(ctx)
     reasons.update(PANEL_REASONS)  # the agent-sensor panels: code inventory and code paths have no sensor here
     if ctx.capture.sensors is not None:  # QuarkusPanelAvailability: Side Effects is available once its service is armed
         reasons["side-effects"] = None

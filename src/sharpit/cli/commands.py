@@ -56,13 +56,14 @@ class _JsonNumber(str):
     pass
 
 
-def _emit(out: TextIO, raw_body: str, payload: object, options: _Emission) -> None:
+def _emit(out: TextIO, raw_body: str, payload: object, options: _Emission, footer: str = "") -> None:
     if options.json_output or not options.terminal:
         text = redact_json(raw_body or (json.dumps(payload) if payload is not None else ""), options.token)
         if options.terminal:
             text = _escape_json_controls(text)
     else:
         text = render(redact_payload(payload, options.token), color=options.color)
+        text += redact_payload(footer, options.token)
     if text:
         (write_utf8 if options.json_output or not options.terminal else write)(
             out, text if text.endswith("\n") else f"{text}\n"
@@ -544,6 +545,23 @@ def _emit_result(
     return outcome.exit_code
 
 
+def _fields(value: Any) -> dict[str, Any]:
+    """A JSON object's fields; none for any other value."""
+    return cast("dict[str, Any]", value) if isinstance(value, dict) else {}
+
+
+def _next_page_footer(tool: ManifestTool, payload: Any) -> str:
+    """Where the next page starts; only for the list commands whose rows keep their position between calls."""
+    page = _fields(_fields(payload).get("page"))
+    if tool.schema != "QUERY_LIMIT_OFFSET" or page.get("hasMore") is not True:
+        return ""
+    counts = [page.get(key) for key in ("offset", "returned", "matched")]
+    if not all(type(count) is int and 0 <= count < 2**31 for count in counts):  # the response is not trusted
+        return ""
+    offset, returned, matched = cast("list[int]", counts)
+    return f"\n{returned} of {matched} shown; use --offset {offset + returned}"
+
+
 def _emit_success_result(
     result: ToolResult,
     client_options: ClientOptions,
@@ -559,7 +577,8 @@ def _emit_success_result(
     payload = result.payload
     if not json_output and terminal and body:
         payload = json.loads(body, parse_int=_JsonNumber, parse_float=_JsonNumber)
-    _emit(out, body, payload, _Emission(client_options.token, json_output, terminal, color))
+    footer = _next_page_footer(tool, result.payload)
+    _emit(out, body, payload, _Emission(client_options.token, json_output, terminal, color), footer)
     if criterion is None:
         return ExitCodes.SUCCESS
     verdict = evaluate(result.payload, criterion, tool.name)
@@ -763,6 +782,24 @@ def _catalog_tool_row(item: object, manifest: Manifest) -> dict[str, object]:
     }
 
 
+def _action_notes(catalog: dict[str, object]) -> str:
+    """What the server adds to the bundled description of an action, such as the server that a scan changes: the table
+    has no room for it, and ``--help`` makes no request. A description of another version is printed whole: too much
+    text is better than an upload that nobody announced."""
+    raw_tools = catalog.get("tools", [])
+    notes: list[str] = []
+    for item in cast(list[object], raw_tools) if isinstance(raw_tools, list) else []:
+        tool = _fields(item)
+        name, description = tool.get("name"), tool.get("description")
+        if tool.get("action") is not True or not isinstance(name, str) or not isinstance(description, str):
+            continue
+        known = Manifest.bundled().by_name(name)
+        added = description.removeprefix(known.description if known is not None else "").strip()
+        if added:
+            notes.append(safe_controls(f"\n{known.command if known is not None else name}: {added}"))
+    return "".join(notes)
+
+
 def _catalog_status(tool: dict[str, object]) -> str:
     action = tool.get("action") is True
     if tool.get("panelEnabled") is False:
@@ -812,10 +849,12 @@ def _run_tools(
     if not isinstance(payload, dict):
         raise ClientError("The target did not return a valid sharpit catalog.")
     catalog = cast(dict[str, object], payload)
+    footer = ""
     if options.json_output(terminal):
         displayed: object = cast(dict[str, object], payload)
     else:
         displayed = _catalog_listing(catalog)
+        footer = _action_notes(catalog)
     _emit(
         out,
         response.raw_body,
@@ -823,6 +862,7 @@ def _run_tools(
         _Emission(
             client.options.token, options.json_output(terminal), terminal, options.color_output(terminal, environment)
         ),
+        footer,
     )
     return ExitCodes.SUCCESS
 

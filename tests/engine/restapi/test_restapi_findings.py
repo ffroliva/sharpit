@@ -13,13 +13,22 @@ from typing import Any
 
 import pytest
 
+from sharpit.engine.advisors.changes import Coverage
 from sharpit.engine.advisors.dismissals import DismissalStore
 from sharpit.engine.advisors.findings import severity_counts_of
+from sharpit.engine.appsource import build_index
+from sharpit.engine.collectors.restapi import rules_errors
 from sharpit.engine.collectors.restapi.rules import RULES, evaluate, violations
 from sharpit.engine.collectors.restapi.service import RestApiService, assess
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.singleflight import SingleFlight
-from sharpit.engine.spi import ApiModel, ApiQueryParameterBound, ApiRouteInfo
+from sharpit.engine.spi import (
+    ApiModel,
+    ApiQueryParameterBound,
+    ApiRouteInfo,
+    ErrorHandlerInfo,
+    opaque_mount_limitation,
+)
 
 APP_HANDLER = ("app.errors:on_error",)
 LIMITATION = "Mounted application at /legacy has no inspectable routes."
@@ -430,3 +439,110 @@ def test_introspection_failure_beside_an_opaque_mount_names_the_failure():
 def test_rule_error_reason_names_the_rule_error_not_the_first_limitation():
     run = assess(_model([route(response_model=_Lazy)], limitations=[LIMITATION]), _masker())
     assert (run.status, run.reason) == ("UNKNOWN", "rule evaluation: required REST API evidence was unavailable.")
+
+
+# --- the comparison of two scans ---------------------------------------------------------------------------------
+
+
+def _rescan(tmp_path: Path, before: ApiModel, after: ApiModel) -> dict[str, Any]:
+    current = [before]
+    service = RestApiService(
+        lambda: current[0], DismissalStore(tmp_path), _masker(), SingleFlight(), max_retained=10000
+    )
+    service.scan()
+    current[0] = after
+    return service.scan()["violationDetails"]["changes"]
+
+
+def test_an_opaque_mount_does_not_stop_the_comparison_of_the_routes_that_were_read(tmp_path: Path):
+    opaque = opaque_mount_limitation("/static")
+    changes = _rescan(tmp_path, _model(PETS, limitations=(opaque,)), _model(PETS[:3], limitations=(opaque,)))
+    assert "RAPI-MAP-003" in [r["ruleId"] for r in changes["resolved"]]
+    assert opaque in changes["notes"]
+
+
+def test_an_unread_router_resolves_nothing(tmp_path: Path):
+    changes = _rescan(tmp_path, _model(PETS), _model(PETS[:3], limitations=("Route /x could not be inspected.",)))
+    assert changes["resolvedCount"] == 0
+    assert changes["unverifiedCount"] > 0
+
+
+def test_an_error_handler_whose_source_was_not_read_is_unknown(tmp_path: Path):
+    info = ErrorHandlerInfo("Exception", None, "gone.module.on_error", "APP", None)
+    before = ApiModel(PETS, APP_HANDLER, (), (info,))
+    service = RestApiService(lambda: before, DismissalStore(tmp_path), _masker(), SingleFlight(), max_retained=10000)
+    done = service._run(None)  # pyright: ignore[reportPrivateUsage]
+    concluded = {rule for rule, _scope in (done.coverage or Coverage()).concluded}
+    assert "RAPI-MAP-003" in concluded
+    assert concluded.isdisjoint(rules_errors.CHECKS)
+
+
+def _handler_rescan(tmp_path: Path, *bodies: str, others: str = "") -> dict[str, Any]:
+    """The changes after an ``Exception`` handler whose source is rewritten between scans in one process."""
+    package = tmp_path / "shop"
+    package.mkdir()
+    handlers = [ErrorHandlerInfo("Exception", None, "shop.on_error", "APP", None)]
+    if others:
+        handlers.append(ErrorHandlerInfo("ValueError", None, "shop.on_value", "APP", None))
+    model = ApiModel(PETS, APP_HANDLER, (), tuple(handlers))
+    service = RestApiService(
+        lambda: model,
+        DismissalStore(tmp_path / "state"),
+        _masker(),
+        SingleFlight(),
+        max_retained=10000,
+        index=lambda: build_index(package),
+    )
+    report: dict[str, Any] = {}
+    for body in bodies:
+        source = f"def on_error(request, exc):\n    return {body}\n{others}"
+        (package / "__init__.py").write_text(source, encoding="utf-8")
+        report = service.scan()
+    return report["violationDetails"]["changes"]
+
+
+def _change_of(changes: dict[str, Any], rule: str) -> tuple[int, int]:
+    row = next((r for r in changes["rules"] if r["ruleId"] == rule), {"resolvedCount": 0, "unverifiedCount": 0})
+    return row["resolvedCount"], row["unverifiedCount"]
+
+
+@pytest.mark.parametrize(
+    ("rule", "before", "after"),
+    [
+        (
+            "RAPI-ERR-005",
+            'JSONResponse({"error": "x"}, status_code=400)',
+            'JSONResponse({"error": "x"}, status_code=ERROR_STATUS)',
+        ),
+        ("RAPI-ERR-005", 'JSONResponse({"error": "x"}, status_code=400)', 'JSONResponse({"error": "x"})'),
+        ("RAPI-ERR-004", 'JSONResponse({"error": "x"})', "JSONResponse(PAYLOAD)"),
+        ("RAPI-ERR-004", 'JSONResponse({"error": "x"})', 'JSONResponse({"error": "x"}, status_code=ERROR_STATUS)'),
+        (
+            "RAPI-ERR-007",
+            'JSONResponse({"error": "x"}, status_code=429)',
+            'JSONResponse({"error": "x"}, status_code=429, headers=HEADERS)',
+        ),
+        ("RAPI-ERR-008", 'PlainTextResponse("x", status_code=500)', "JSONResponse(PAYLOAD, status_code=500)"),
+    ],
+    ids=["status-built-at-runtime", "status-not-declared", "body", "status", "retry-after", "text-body"],
+)
+def test_an_error_handler_that_became_unreadable_resolves_nothing(tmp_path: Path, rule: str, before: str, after: str):
+    assert _change_of(_handler_rescan(tmp_path, before, after), rule) == (0, 1)
+
+
+@pytest.mark.parametrize(
+    ("rule", "before", "after"),
+    [
+        ("RAPI-ERR-004", 'JSONResponse({"error": "x"})', 'JSONResponse({"error": "x"}, status_code=500)'),
+        (
+            "RAPI-ERR-005",
+            'JSONResponse({"error": "x"}, status_code=400)',
+            'JSONResponse({"error": "x"}, status_code=500)',
+        ),
+    ],
+)
+def test_a_fixed_error_handler_is_resolved_beside_a_handler_without_a_status(
+    tmp_path: Path, rule: str, before: str, after: str
+):
+    other = 'def on_value(request, exc):\n    return JSONResponse({"error": "y"})\n'
+    assert _change_of(_handler_rescan(tmp_path, before, after, others=other), rule) == (1, 0)

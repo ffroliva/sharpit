@@ -19,7 +19,7 @@ from sharpit.engine.capture.correlation import REQUEST, RequestInfo, internal  #
 from sharpit.engine.collectors.insights.service import insights_service  # noqa: E402
 from sharpit.engine.collectors.insights.snapshot import PRODUCED_SOURCES  # noqa: E402
 from sharpit.engine.collectors.pools import pools_report  # noqa: E402
-from sharpit.engine.sqla import connections  # noqa: E402
+from sharpit.engine.sqla import connections, leases  # noqa: E402
 from sharpit.fastapi.capture import HOOK_SQLA_LISTENERS  # noqa: E402
 
 pytestmark = pytest.mark.needs_sqlalchemy
@@ -32,7 +32,7 @@ NOT_ARMED = (
 PASSWORD_CANARY = "zq-password-canary-77"
 FIELDS = {
     "source", "epochMillis", "durationNanos", "traceId", "thread", "requestId", "failedOrSlow", "dataSource",
-    "waitNanos", "statements", "checkoutNanos",
+    "waitNanos", "statements", "checkoutNanos", "poolNumber",
 }  # fmt: skip
 
 
@@ -102,10 +102,11 @@ def test_connection_journal_event_offered_once_per_release_with_bootui_fields():
     record = _only(handle)
     assert set(record) == FIELDS
     assert record["source"] == "connection"
+    assert record["poolNumber"] == leases.marks_of(handle.engine.pool).number
     assert record["requestId"] == "0123456789abcdef"
     assert record["thread"] == "MainThread"
     assert record["statements"] == 2
-    assert record["waitNanos"] == 0
+    assert record["waitNanos"] is None  # no event marks when the request for the connection began
     assert record["failedOrSlow"] is False
     assert isinstance(record["durationNanos"], int)
     assert record["durationNanos"] >= 0
@@ -199,7 +200,7 @@ def test_connection_journal_a_stale_checkout_is_not_offered_at_a_later_release()
         record = conn.connection._connection_record  # noqa: SLF001
     baseline = len(_records(handle))
     record.info[connections.CHECKOUT_KEY] = connections.Checkout(
-        [handle.context], handle.engine.pool, None
+        [handle.context], leases.marks_of(handle.engine.pool), None, id(record.dbapi_connection)
     )  # left behind
     with internal():
         connections.checkout(None, record, None)  # sharpit's own reuse of the record follows nothing
@@ -235,7 +236,7 @@ def test_connection_journal_is_offered_while_the_panel_is_paused():
     _use(handle.engine)
     assert len(_records(handle)) == 1
     # deviation: BootUI keeps counting; the count comes only from SQL Trace rows, and a paused panel records none
-    assert _only(handle)["statements"] == -1
+    assert _only(handle)["statements"] is None
     assert handle.context.capture.sql_trace.report([])["totalCaptured"] == 0
 
 
@@ -386,9 +387,9 @@ def test_connection_journal_offers_the_loss_start_the_ring_would_compute(monkeyp
     offered: list[tuple[dict[str, object], int]] = []
     original = journal.offer_flat
 
-    def spy(event: Any, size: int | None = None, started: int = -1) -> bool:
+    def spy(event: Any, size: int | None = None, started: int = -1, **reserve: Any) -> bool:
         offered.append((event, started))
-        return original(event, size, started)
+        return original(event, size, started, **reserve)
 
     monkeypatch.setattr(journal, "offer_flat", spy)
     token = _request(handle, "0123456789abcdef")
@@ -479,13 +480,13 @@ def test_connection_journal_counts_statements_once_the_journal_is_full():
 
 # review finding (0.9.0): a count taken after the statements since checkout left the ring counted only what was left
 def test_connection_journal_count_is_unknown_when_the_rows_left_the_trace_ring():
-    handle = _install(sources=("connection",))  # no sql journal events: the -1 is the ring's own answer
+    handle = _install(sources=("connection",))  # no sql journal events: the null is the ring's own answer
     with handle.engine.connect() as conn:
         conn.execute(sa.text("select 1"))
         conn.execute(sa.text("select 2"))
         handle.context.capture.sql_trace.clear()  # the first two statements leave the ring
         conn.execute(sa.text("select 3"))
-    assert _only(handle)["statements"] == -1
+    assert _only(handle)["statements"] is None
 
 
 # review finding (0.9.0): a raw sqlite3 statement on the same thread was counted as the held connection's

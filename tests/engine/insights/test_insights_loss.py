@@ -333,6 +333,17 @@ def test_a_report_with_no_request_left_out_asks_no_event_whether_it_was(monkeypa
     assert asked == []
 
 
+def test_work_after_response_does_not_count_the_kept_events_of_a_left_out_request_as_unmatched() -> None:
+    journal = RuntimeJournal(max_events=5)
+    journal.offer({**sql("select 1", 1_001), "requestId": "r1"})  # evicted: r1 is left out, its second one is kept
+    request(journal, 1, 1_000, sql("select 1", 1_005))
+    request(journal, 2, 2_000, sql("select 1", 2_005))
+    journal.offer({**sql("select 1", 3_005), "requestId": "r9"})  # its request has no event
+    reason = str(check(journal, "work-after-response")["reason"])
+    assert ONE_LEFT_OUT in reason
+    assert "1 recorded event of a request that is still running" in reason
+
+
 class HostEvent(dict[str, object]):
     """An event whose ``get`` is host code: it must never run while the journal's lock is held."""
 
@@ -380,7 +391,9 @@ def test_an_eviction_is_accounted_before_the_horizon_moves() -> None:
     journal.offer({**sql("select 1", 1_005), "requestId": "r1"})
     journal.offer({**sql("select 2", 2_005), "requestId": "r2"})  # the horizon raise fails: counted, never raised
     assert journal.status()["evictedEvents"] == 1  # r1 left the ring, so it is counted
-    assert journal._bytes == 0  # and its bytes are given back
+    (kept,) = journal._events
+    assert kept[0]["requestId"] == "r2"
+    assert journal._bytes == kept[1]  # and its bytes are given back: only r2's are charged
 
 
 def test_clearing_walks_the_cleared_events_outside_the_ring_lock() -> None:

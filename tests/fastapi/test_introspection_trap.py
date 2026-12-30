@@ -25,11 +25,8 @@ from starlette.routing import BaseRoute, Match, Mount, Route
 from conftest import get_paths
 from fastapi import APIRouter, Depends, FastAPI
 from sharpit import install
-from sharpit.engine import sqla
-from sharpit.engine.sources import sqlite
 from sharpit.engine.tools import TOOLS
 from sharpit.fastapi.introspector import FastApiIntrospector
-from sharpit.settings import SharpitSettings
 
 LOCAL = ("127.0.0.1", 50000)
 TOUCHED: list[str] = []
@@ -103,16 +100,16 @@ def _lane_surfaces(name: str) -> list[str]:
 
 
 GET_PATHS = sorted({p for p in get_paths() if "{" not in p} | set(_lane_surfaces("GET_PATHS")))
-# get_paths() installs the sample app at collection: undo its sqlite3/SQLAlchemy hooks now, or a module collected
-# later (test_sqlite_console's REAL_CONNECT) records the patched sqlite3.connect as the real one
-sqlite.detach_all()
-sqla.detach_all()
 MCP_TOOLS = sorted({t.name for t in TOOLS if not t.action} | set(_lane_surfaces("MCP_TOOLS")))
 CLI_TOOLS = sorted({"rest_api_scan"} | set(_lane_surfaces("CLI_TOOLS")))
 
 
 def test_trap_route_untouched_by_every_introspecting_surface():
+    # FastAPI >= 0.166 checks the class of every route at startup; the same app without sharpit says how often
+    plain = _trap_app()
     TOUCHED.clear()
+    with TestClient(plain):
+        fastapi_touches = list(TOUCHED)
     app = _trap_app()
     install(
         app,
@@ -121,13 +118,13 @@ def test_trap_route_untouched_by_every_introspecting_surface():
         config_scan=False,
         mcp_enabled="ON",
         cli_enabled=True,
-        # a stream ends after this (the 3 s default made eight streams 24 s); it must outlive the agent-sessions
-        # debounce, or that stream's loop body never runs in the sweep
-        stream_max_seconds=max(SharpitSettings.copilot_stream_debounce, SharpitSettings.claude_code_stream_debounce)
-        + 0.25,
+        # a stream ends after this (the 3 s default made streams take seconds each)
+        stream_max_seconds=0.05,
     )
     TOUCHED.clear()  # install() itself is not a read surface
     with TestClient(app, base_url="http://localhost", client=LOCAL) as client:
+        assert fastapi_touches == TOUCHED  # sharpit's own startup adds none
+        TOUCHED.clear()
         for path in GET_PATHS:
             client.get(path)
         client.get("/sharpit/api/fastapi-security/explain", params={"method": "GET", "path": "/trap"})

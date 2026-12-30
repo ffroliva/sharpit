@@ -38,7 +38,8 @@ seconds under the same workload, record both times, and compare the stacks. Do n
      that lock in the source and look for a thread or task inside one of those critical sections.
    - **Connection pool wait:** read `get_database_connection_pools`.
    - **Database lock wait:** follow [the database recipe](runtime-recipes.md#read-mysql-and-postgresql-operational-evidence).
-   - **Outbound call:** no request profile records outbound calls; the stack is the evidence.
+   - **Outbound call:** the stack is the evidence of a call in flight. The profile of a completed request has the calls
+     it made with httpx, requests, urllib3, `urllib.request` or aiohttp.
 3. Open the first application frames in the repository and read what they lock and call. Do not invent file names or
    line numbers for frames that are masked, omitted or truncated.
 4. Correlate with the reproduction. A request still in flight shows in `tasks[].request` with its method, path and

@@ -13,14 +13,22 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from sharpit.engine import sqla
-from sharpit.engine.capture.activity_feed import FeedFilter, RowDetails, no_request_flag, panel_gate, render_feed
+from sharpit.engine.capture.activity_feed import (
+    ACTIVITY_LEFT_OUT,
+    FeedFilter,
+    RowDetails,
+    no_request_flag,
+    panel_gate,
+    render_feed,
+)
 from sharpit.engine.capture.activity_shape import ENTRY_KEYS as ENTRY_KEYS  # re-exported for the tests
 from sharpit.engine.capture.activity_shape import KPI_KEYS as KPI_KEYS
 from sharpit.engine.capture.activity_shape import entry as _entry
 from sharpit.engine.capture.activity_shape import kpis_from
 from sharpit.engine.capture.exchanges import DTO_KEYS as EXCHANGE_KEYS
 from sharpit.engine.capture.journal import DURABLE_STATUS_DEFAULTS, RuntimeJournal
-from sharpit.engine.capture.sqltrace import entry_dto
+from sharpit.engine.capture.request_journal.profiles import NOT_SAMPLED_NOTE
+from sharpit.engine.capture.sqltrace import entry_dto, unbroken
 from sharpit.engine.paging import BadRequest
 from sharpit.engine.sqltext import Dialect
 
@@ -39,13 +47,15 @@ REPORT_KEYS = (
     "pageInfo",
     "persistenceOption",
     "origins",
+    "sampling",
 )
 PROFILE_KEYS = (
     "available", "unavailableReason", "request", "sql", "sqlGroups", "sqlCorrelationApproximate", "exceptions",
     "security", "trace", "timing", "notes", "restCalls", "cacheAccesses", "sections", "correlationTiers",
-    "approximate",
+    "approximate", "childrenSampled",
 )  # fmt: skip
 EVICTED = "Request is no longer in the buffer"
+LEFT_OUT_PROFILE = "Request was not recorded because adaptive sampling left it out"
 NO_SOURCE = "Live Activity has no source: request capture is not installed and no other source is available"
 APPROXIMATE = (
     "Some statements finished after the response was sent (for example in BackgroundTasks); they are listed here "
@@ -69,6 +79,11 @@ JOURNAL_UNAVAILABLE = (  # JournalActivityReports.JOURNAL_UNAVAILABLE
 METADATA_ONLY_BUFFERS = (  # D-metadata
     "The runtime journal withholds its events under metadata-only exposure, so Live Activity is showing the buffers."
 )
+CLEAR_CONFIRMATION_REQUIRED = (  # RuntimeJournalService.CONFIRMATION_REQUIRED
+    "Clear recording requires confirm=true because it drops every recorded event and aggregate of this run, and the "
+    "sharpit agent's evidence recorded with them."
+)
+JOURNAL_DISABLED = "The runtime journal is disabled (SHARPIT_RUNTIME_JOURNAL_ENABLED=false)."
 NO_RESOURCES = "sharpit records no resource track or CPU ledger; the memory figures stay empty until it samples them."
 DURABLE_HISTORY_UNAVAILABLE = (
     "Durable Live Activity history is not available; namespace:, application:, and instance: qualifiers apply only "
@@ -201,7 +216,7 @@ def _request_entries(
     return entries
 
 
-def _sql_entries(statements: list[dict[str, Any]], request_ids: set[str]) -> list[dict[str, Any]]:
+def _sql_entries(statements: list[dict[str, Any]], request_ids: set[str], masker: Masker) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     for s in statements:
         rid = s["traceId"]
@@ -215,7 +230,7 @@ def _sql_entries(statements: list[dict[str, Any]], request_ids: set[str]) -> lis
                 detail=None if s["success"] else s["errorMessage"],
                 durationMs=s["durationMillis"],
                 correlationId=rid,
-                thread=s["thread"],
+                thread=masker.mask_name(s["thread"]),
                 parentId=rid if rid in request_ids else None,
             )
         )
@@ -296,14 +311,27 @@ def _kpis(
     exchanges: list[dict[str, Any]],
     groups: list[dict[str, Any]],
     statements: list[dict[str, Any]],
+    left_out: bool,
 ) -> dict[str, Any]:
-    return kpis_from(
+    """As in the journal feed, the statement rate leaves out what only a reserve kept; the slowest one does not.
+    Once sampling left a request out, both rates are null, the percentiles and error rate cover the sampled requests
+    only, and the error rate is null when none is left."""
+    slowest = max(exchanges, key=lambda r: r["durationMs"], default=None)
+    sampled = [r for r in exchanges if r.get("childrenSampled") is not False]
+    kpis = kpis_from(
         _health(ctx),
-        exchanges,
-        [s["timestamp"] // 1_000_000 for s in statements],
+        sampled,
+        [s["timestamp"] // 1_000_000 for s in unbroken(statements)],
         max((s["durationMillis"] for s in statements), default=None),
         sum(g["status"] == "OPEN" for g in groups),
+        slowest,
     )
+    if left_out:
+        kpis["requestsPerMinute"] = None
+        kpis["sqlPerMinute"] = None
+        if not sampled:
+            kpis["errorRatePercent"] = None
+    return kpis
 
 
 def _health(ctx: SharpitContext) -> str | None:
@@ -370,6 +398,19 @@ def activity_report(
     return _buffer_report(ctx, type, severity, since, limit, q, notes)
 
 
+def _sampling_status(journal: RuntimeJournal | None) -> dict[str, int | bool] | None:
+    """Current adaptive sampling state for the Live Activity feed, or ``None`` when sampling is off."""
+    sampler = None if journal is None else journal.sampler
+    if sampler is None:
+        return None
+    return {
+        "aboveThreshold": sampler.currently_above_threshold,
+        "thresholdPerSecond": sampler.settings.threshold_per_second,
+        "sampledRequests": sampler.sampled,
+        "unsampledRequests": sampler.unsampled,
+    }
+
+
 def _journal_report(
     ctx: SharpitContext, journal: RuntimeJournal, query: FeedFilter, limit: int | None, window_warning: bool
 ) -> dict[str, Any] | None:
@@ -393,6 +434,7 @@ def _journal_report(
         "pageInfo": None,
         "persistenceOption": None,
         "origins": [],
+        "sampling": _sampling_status(journal),
     }
 
 
@@ -426,7 +468,7 @@ def _buffer_report(
 
     entries = [
         *_request_entries(exchanges, sql_by_request, settings),
-        *_sql_entries(statements, request_ids),
+        *_sql_entries(statements, request_ids, ctx.masker),
         *_exception_entries(groups, request_ids),
     ]
     entries.sort(key=lambda e: e["timestamp"], reverse=True)
@@ -436,26 +478,28 @@ def _buffer_report(
 
     cap = settings.activity_max_entries if not limit or limit <= 0 else min(limit, settings.activity_max_entries)
     visible = _visible(entries, cap, type, severity, since, q)
+    sampling_warning = ctx.capture.left_out(ACTIVITY_LEFT_OUT)
     return {
         "available": bool(found),
         "entries": visible,
         "typeCounts": type_counts,
-        "kpis": _kpis(ctx, exchanges, groups, statements),
+        "kpis": _kpis(ctx, exchanges, groups, statements, bool(sampling_warning)),
         "sources": list(found),
-        "warnings": [*warnings, *notes],
+        "warnings": [*warnings, *sampling_warning, *notes],
         "pageInfo": None,
         "persistenceOption": None,
         "origins": [],
+        "sampling": _sampling_status(ctx.capture.journal),
     }
 
 
-def _unavailable_profile(reason: str) -> dict[str, Any]:
+def _unavailable_profile(reason: str, *, children_sampled: bool | None = None) -> dict[str, Any]:
     """``RequestProfileDto.unavailable``."""
     profile: dict[str, Any] = dict.fromkeys(PROFILE_KEYS)
     profile.update(
         available=False, unavailableReason=reason, sql=[], sqlGroups=[], sqlCorrelationApproximate=False,
         exceptions=[], security=[], notes=[], restCalls=[], cacheAccesses=[], sections=[], correlationTiers=[],
-        approximate=False,
+        approximate=False, childrenSampled=children_sampled,
     )  # fmt: skip
     return profile
 
@@ -465,6 +509,9 @@ def request_profile(ctx: SharpitContext, request_id: str) -> dict[str, Any]:
     found, _ = _sources(ctx)
     row = found["requests"].get(request_id) if "requests" in found else None
     if row is None:
+        journal = ctx.capture.journal
+        if "requests" in found and journal is not None and journal.was_unsampled(request_id):
+            return _unavailable_profile(LEFT_OUT_PROFILE, children_sampled=False)
         return _unavailable_profile(EVICTED)
     request = {k: row[k] for k in EXCHANGE_KEYS}
     if not ctx.settings.panels["http-exchanges"].enabled:  # the headers belong to that panel (spec §7.4)
@@ -473,11 +520,15 @@ def request_profile(ctx: SharpitContext, request_id: str) -> dict[str, Any]:
     approximate = any(s["timestamp"] > row["endNs"] for s in statements)
     sql_ms = sum(s["durationMillis"] for s in statements)
     total = row["durationMs"]
+    children_sampled = row.get("childrenSampled")
+    sampled = children_sampled is not False
+    share = round(10000 * sql_ms / total) / 100 if sampled and total > 0 else None
+    notes = [*([] if sampled else [NOT_SAMPLED_NOTE]), *([APPROXIMATE] if approximate else [])]
     return {
         "available": True,
         "unavailableReason": None,
         "request": request,
-        "sql": [entry_dto(s) for s in statements],
+        "sql": [entry_dto(s, ctx.masker) for s in statements],
         "sqlGroups": _groups(statements, ctx.settings.activity_n_plus_one_threshold),
         "sqlCorrelationApproximate": approximate,
         "exceptions": found["exceptions"].request_occurrences(request_id) if "exceptions" in found else [],
@@ -487,14 +538,15 @@ def request_profile(ctx: SharpitContext, request_id: str) -> dict[str, Any]:
             "totalMs": total,
             "sqlMs": sql_ms,
             "sqlCount": len(statements),
-            "sqlPercent": round(10000 * sql_ms / total) / 100 if total > 0 else None,
+            "sqlPercent": share,
         },
-        "notes": [APPROXIMATE] if approximate else [],
+        "notes": notes,
         "restCalls": [],  # no outbound-call or cache capture in sharpit: the 2.2.0 collections stay empty
         "cacheAccesses": [],
         "sections": [],
         "correlationTiers": [],
         "approximate": approximate,
+        "childrenSampled": children_sampled,
     }
 
 
@@ -524,6 +576,33 @@ def journal_status_dto(journal: RuntimeJournal | None = None) -> dict[str, Any]:
         "agentEvidence": None,
         **DURABLE_STATUS_DEFAULTS,
     }
+
+
+def clear_recording(ctx: SharpitContext, confirmed: bool) -> tuple[int, dict[str, Any]]:
+    """``RuntimeJournalService.clear``: the HTTP status and the ``RuntimeJournalClearResult``.
+
+    BootUI's journal tells its listeners to forget what they kept; here the Side Effects rows and the retained HTTP
+    exchanges are dropped by name. Counts since startup stay, and ``discard`` moves the loss horizon, so a request
+    that lost events to the clear is never judged as complete.
+    """
+    capture = ctx.capture
+    journal = capture.journal
+    if journal is None:
+        return 404, _clear_result("unavailable", JOURNAL_DISABLED, 0)
+    if not confirmed:
+        return 400, _clear_result("blocked", CLEAR_CONFIRMATION_REQUIRED, 0)
+    cleared: int = journal.status()["retainedEvents"]
+    journal.discard()
+    if capture.side_effects is not None:
+        capture.side_effects.clear_recording()
+    if capture.exchanges is not None:
+        capture.exchanges.clear()
+    noun = "event" if cleared == 1 else "events"
+    return 200, _clear_result("cleared", f"Cleared {cleared} recorded {noun} and the aggregates of this run.", cleared)
+
+
+def _clear_result(status: str, message: str, cleared: int) -> dict[str, Any]:
+    return {"status": status, "message": message, "clearedEvents": cleared}
 
 
 def resources_dto() -> dict[str, Any]:

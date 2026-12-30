@@ -103,6 +103,11 @@ def parse_cvss(kind: str | None, value: str | None) -> tuple[float, str] | None:
     return None
 
 
+def score_vector(vector: str | None) -> tuple[float, str] | None:
+    """BootUI ``scoreCvssVector``: ``parse_cvss`` by the vector's own prefix."""
+    return parse_cvss("CVSS_V4" if (vector or "").startswith("CVSS:4.0/") else "CVSS_V3", vector)
+
+
 def severity_for(score: float | None) -> str:
     """BootUI's score buckets: >=9 CRITICAL, >=7 HIGH, >=4 MEDIUM, >0 LOW, 0 NONE; anything else UNKNOWN."""
     if score is None or not math.isfinite(score) or score < 0.0 or score > 10.0:

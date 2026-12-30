@@ -26,6 +26,7 @@ IMPLEMENTED = True
 
 MIN_OPERATIONS = 3
 MIN_GROWTH = 1.5  # a tool round-trip resends the question with a short result: not growth
+AI_PANEL = "The AI panel lists the same calls with their tokens and links here."
 NOT_APPLICABLE = "Without tracing, or an AI framework reporting its calls, AI usage is unknown."
 NO_ROUTE = (
     "Without the http source, which the runtime journal does not record, AI operations cannot be placed on a route."
@@ -195,11 +196,18 @@ def _limitations(usage: _Usage) -> list[str]:
 
 def _finding(route: str, usage: _Usage, eligible: int) -> Finding:
     sufficient = usage.operations >= MIN_OPERATIONS or usage.length_limited > 0 or usage.over_threshold > 0
+    actionable = sufficient and (
+        usage.growing > 0
+        or usage.length_limited > 0
+        or usage.over_threshold > 0
+        or usage.failed > 0
+        or usage.most_calls > 2
+    )
     return Finding(
         key=route, subject=route, sufficient=sufficient, sentence=_sentence(route, usage, eligible, sufficient),
         eligible=eligible, affected=len(usage.requests), what_to_check=_checks(usage),
         exemplar_request_ids=usage.exemplars, columns=COLUMNS, rows=usage.rows, limitations=_limitations(usage),
-        tier=usage.tier,
+        tier=usage.tier, unlisted=None if actionable else AI_PANEL,
     )  # fmt: skip
 
 

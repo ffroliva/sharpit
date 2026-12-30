@@ -37,14 +37,15 @@ When sharpit MCP tools are available:
    `get_traces`, `get_log_tail`, `get_http_exchanges`, `get_http_routes` (per-route request counts, status classes, and
    p50/p95/p99 latency over the retained window), `get_sqlalchemy_statistics`, and `get_beans`. Their buffers are
    bounded: before concluding that a request, statement, or call never happened, check for retention evictions.
-   For query-specific evidence use `get_runtime_insights` and `get_runtime_insight`. `get_profile_diff` compares configuration across active profiles, not runs. sharpit has no previous-run comparison.
-3. Name the exact `sharpit` command (for example `sharpit db scan`) and get user approval before running any scan or action. MCP serves one action, `pentest_scan`, and listing it is not approval; the others run through the CLI or the CLI endpoint.
+   For query-specific evidence use `get_runtime_insights` and `get_runtime_insight`. `get_profile_diff` compares configuration across active profiles, not runs. sharpit has no previous-run comparison beyond Profile resources.
+3. Name the exact `sharpit` command (for example `sharpit db scan`) and get user approval before running any scan or action. MCP serves five actions, `pentest_scan` and `start_resource_profile`, `stop_resource_profile`, `pin_resource_profile_baseline` and `clear_resource_profile_baseline`, and listing them is not approval; the others run through the CLI or the CLI endpoint.
 4. Use identifiers returned by summary tools to request detail rather than repeatedly fetching broad result sets.
 5. After making and testing a fix, rerun the same tool and compare results.
 
 Read tools honor panel enablement. Scan tools also honor panel and global read-only settings (`SHARPIT_READ_ONLY=true`).
 Results are masked and paginated reads are capped. Large reads (SQL traces, startup timeline, log tail, sessions, the
 vulnerabilities report, activity, exchanges, configuration, beans, metrics, threads) return a short first page without
-`limit`; when `page.hasMore` is true, narrow `query` or raise `limit` instead of assuming you saw everything. Log and
+`limit`; when `page.hasMore` is true, narrow `query`, raise `limit` or, where the tool takes it, advance `offset` by
+`page.returned` instead of assuming you saw everything. Log and
 exception messages have secret-like assignments and authorization credentials masked, and are omitted under
 `SHARPIT_EXPOSE_VALUES=METADATA_ONLY`.

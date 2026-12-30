@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 
 from sharpit.engine.capture.journal import RuntimeJournal
-from sharpit.engine.collectors.insights.registry import KINDS
 from sharpit.engine.collectors.insights.service import InsightsService
 from sharpit.settings_registry import JOURNAL_SOURCES
 
@@ -29,9 +28,3 @@ def test_anonymous_access_kinds_point_to_the_partial_static_check(kind: str) -> 
     reason = str(_checks(RuntimeJournal(sources=JOURNAL_SOURCES))[kind]["reason"])  # type: ignore[arg-type]
     assert "SEC-AUTHZ-001" in reason
     assert "SEC-AUTHZ-002" in reason
-
-
-def test_a_kind_with_a_fixed_reason_is_never_evaluated() -> None:
-    fixed = [spec for spec in KINDS if spec.not_applicable_reason]
-    assert {spec.kind for spec in fixed} == set(ANONYMOUS_KINDS)
-    assert all(not spec.implemented and spec.evaluate is None for spec in fixed)

@@ -52,10 +52,35 @@ TOPICS = {
         "SARIF run coverage",
         "What a SARIF log carries about the advisors a pytest run did not check",
     ),
+    "decision-security-checks": (
+        "docs/decisions/security-checks.md",
+        "Security checks",
+        "The process-wide watch of named functions and the checks that need no request values",
+    ),
     "decision-sql-row-limit-facts": (
         "docs/decisions/sql-row-limit-facts.md",
         "SQL row-limit facts",
         "Why the row-limit verdict is read before masking and why 0.11.0 does not compute it at capture",
+    ),
+    "decision-gc-pause-callback": (
+        "docs/decisions/gc-pause-callback.md",
+        "Garbage-collection pause callback",
+        "Why one function stays in gc.callbacks while requests are recorded and what it may not do",
+    ),
+    "decision-outbound-http-capture": (
+        "docs/decisions/outbound-http-capture.md",
+        "Outbound HTTP capture",
+        "How the calls of the application's HTTP clients are recorded and what is never kept of them",
+    ),
+    "decision-connection-pool-evidence": (
+        "docs/decisions/connection-pool-evidence.md",
+        "Connection pool evidence",
+        "Why pool waits stay unknown and why a pool timeout is given to no pool",
+    ),
+    "decision-runtime-gate": (
+        "docs/decisions/runtime-gate.md",
+        "Runtime gate",
+        "What a pass of the runtime gate claims, what blocks it and which limits are stated instead",
     ),
 }
 

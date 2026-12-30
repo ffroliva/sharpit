@@ -49,9 +49,9 @@ are dropped with the reason shown.
 | DB-MYSQL-002 | Tables/columns using the legacy utf8mb3 character set | MySQL | P | implemented | |
 | DB-MYSQL-003 | MySQL/MariaDB AUTO_INCREMENT nearing exhaustion | MySQL | P | implemented | |
 | DB-MYSQL-004 | Unenforced MySQL check constraints | MySQL | P | implemented | |
-| DB-ORACLE-001 | Unusable Oracle indexes | Oracle | dropped | dropped | Oracle has no verified read-only path in sharpit (spec §5.0) |
-| DB-ORACLE-002 | Disabled or unvalidated Oracle constraints | Oracle | dropped | dropped | Oracle has no verified read-only path in sharpit (spec §5.0) |
-| DB-ORACLE-003 | Oracle sequence or identity generator nearing exhaustion | Oracle | dropped | dropped | Oracle has no verified read-only path in sharpit (spec §5.0) |
+| DB-ORACLE-001 | Unusable Oracle indexes | Oracle | dropped | dropped | the Database Advisor does not read Oracle; the `oracle` panel does |
+| DB-ORACLE-002 | Disabled or unvalidated Oracle constraints | Oracle | dropped | dropped | the Database Advisor does not read Oracle; the `oracle` panel does |
+| DB-ORACLE-003 | Oracle sequence or identity generator nearing exhaustion | Oracle | dropped | dropped | the Database Advisor does not read Oracle; the `oracle` panel does |
 | DB-HIB-002 | Declared entity relation name not found in the observed schema | ORM mapping | P | implemented | |
 | DB-HIB-003 | Declared column nullability differs from observed metadata | ORM mapping | P | implemented | |
 | DB-HIB-004 | Declared column length exceeds observed column size | ORM mapping | P | implemented | |
@@ -63,7 +63,7 @@ are dropped with the reason shown.
 | DB-HIB-011 | Declared table index has no matching observed index | ORM mapping | P | implemented | |
 | DB-HIB-012 | Non-nullable association join column allows NULL in the observed schema | ORM mapping | P | implemented | |
 | DB-HIB-013 | Enum constant name exceeds observed character column length | ORM mapping | P | implemented | |
-| DB-HIB-014 | Declared sequence name not found in the observed schema | ORM mapping | P | implemented | PostgreSQL catalog evidence is limited to the connection's current schema; Oracle is not evaluated because sharpit reads no Oracle catalog. |
+| DB-HIB-014 | Declared sequence name not found in the observed schema | ORM mapping | P | implemented | PostgreSQL catalog evidence is limited to the connection's current schema; Oracle is not evaluated because the Database Advisor does not read Oracle. |
 | DB-SQLA-001 | Joined eager loading of a collection should stay bounded | ORM mapping | P | implemented | |
 | DB-RUNTIME-001 | SQL text variations with predicate literals | Runtime SQL | P | implemented | |
 | DB-DRIVER-001 | PostgreSQL driver does not rewrite batched inserts | Driver | dropped | dropped | pgjdbc property; SQLAlchemy 2.0 batches inserts itself (insertmanyvalues) |
@@ -100,6 +100,14 @@ are dropped with the reason shown.
   `pool_pre_ping` the check that replaces a connection the server closed (it settles DB-POOL-001 as covered).
   SQLAlchemy pools have no idle timeout and no keepalive.
 - `dataSources[].identifierCase` is always `null`: the inspector does not report the server's identifier folding.
-- Rule results carry the shared advisor core's `sampleLocations` and no `suppressedCount`; `suppression` is always the
-  empty `AdvisorSuppressionDto.none()`.
+- Rule results carry the shared advisor core's `sampleLocations` and no `suppressedCount`. `suppression` lists the
+  dismissed findings of this advisor, at most 100, with those without a note first when the list is cut; `omitted`
+  counts the rest. Each has a state: `MATCHED` (the last scan reports it), `ORPHANED` (the scan evaluated the rule on
+  that datasource and no longer reports it), `UNVERIFIED` (the scan cannot tell) or `UNKNOWN_RULE`. `withoutNote`
+  counts those without a note, and `noteRequired` mirrors `SHARPIT_ADVISORS_REQUIRE_DISMISSAL_NOTE`.
+  `incompleteRules` stays empty, because dismissals are matched against every finding, not only the retained ones.
+- `violationDetails.changes` compares a scan with the one before it, per datasource. A finding is resolved only when
+  its rule was fully evaluated on its datasource; a datasource that failed, was read in part or is gone leaves its
+  findings unverified. `complete` is false, with a note, when a datasource was not read in full, a rule failed, or a rule
+  could not read all of its evidence.
 - The scan is an HTTP CLI action (`POST {api}/cli/tools/database_advisor_scan`), not an MCP tool (spec §14).

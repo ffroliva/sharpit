@@ -12,16 +12,11 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, cast
 
-from sharpit.engine import sqla
-from sharpit.engine.collectors.postgresql.limits import LOCK_TIMEOUT, READ_BUDGET, STATEMENT_TIMEOUT, RowLimits
-from sharpit.engine.collectors.postgresql.sections import (
-    BUDGET_SKIPPED,
-    COLLECTORS,
-    DatabaseData,
-    ReadBudget,
-    collect,
-)
+from sharpit.engine import dbread, sqla
+from sharpit.engine.collectors.postgresql.limits import RowLimits
+from sharpit.engine.collectors.postgresql.sections import COLLECTORS, DatabaseData, collect
 from sharpit.engine.daemon_executor import DaemonExecutor
+from sharpit.engine.dbread import LOCK_TIMEOUT, READ_BUDGET, STATEMENT_TIMEOUT, ReadBudget
 from sharpit.engine.singleflight import ActionBusy, Flight, SingleFlight
 from sharpit.engine.sqltext import Dialect, error_text
 
@@ -43,14 +38,9 @@ NO_POSTGRES = (
     "No PostgreSQL datasource was found. This panel reads PostgreSQL's own statistics views, "
     "so it has nothing to report for other database products."
 )
-UNREAD = "The read budget ran out before this datasource was read."
 _LABELS = {"sqlite": "SQLite", "mysql": "MySQL", "mariadb": "MariaDB", "mssql": "SQL Server", "oracle": "Oracle"}
 
 _clock = time.monotonic  # test seam: the read budget's clock
-# the wall timeout outlasts the cooperative budget by one statement plus this margin, so the budget's own SKIPPED path
-# is what normally stops a slow read; the wall timeout is only the backstop
-WALL_MARGIN = 1.0
-BUDGET_RAN_OUT = "The read budget ran out while reading this datasource."
 
 Dto = dict[str, Any]
 
@@ -81,12 +71,7 @@ def postgresql_report(ctx: SharpitContext) -> Dto:
 
 def has_async_engine(ctx: SharpitContext) -> bool:
     """Whether a registered PostgreSQL engine is async (its pool belongs to the application's event loop)."""
-    registry = ctx.capture.engine_registry
-    for _name, engine in registry.engines() if registry is not None else []:
-        dialect = getattr(engine, "dialect", None)
-        if getattr(dialect, "name", None) == "postgresql" and getattr(dialect, "is_async", False):
-            return True
-    return False
+    return dbread.has_async_engine(ctx, ("postgresql",))
 
 
 def unavailable_report(reason: str) -> Dto:
@@ -122,11 +107,11 @@ async def _read(ctx: SharpitContext, state: PostgresState, flight: Flight) -> Dt
         dialect = str(getattr(getattr(engine, "dialect", None), "name", ""))
         if dialect != "postgresql":
             label = _LABELS.get(dialect, dialect or "unknown")
-            diagnostics.append(_diagnostic(name, "INFO", f"Skipped: this datasource is {label}, not PostgreSQL."))
+            diagnostics.append(dbread.diagnostic(name, "INFO", f"Skipped: this datasource is {label}, not PostgreSQL."))
             continue
         if budget.exhausted():
-            diagnostics.append(_diagnostic(name, "WARNING", UNREAD))
-            unread.append(f"{name}: {UNREAD}")
+            diagnostics.append(dbread.diagnostic(name, "WARNING", dbread.UNREAD))
+            unread.append(f"{name}: {dbread.UNREAD}")
             continue
         databases.append(await _read_engine(ctx, state, flight, name, engine, budget, diagnostics))
     now = int(time.time() * 1000)
@@ -136,22 +121,8 @@ async def _read(ctx: SharpitContext, state: PostgresState, flight: Flight) -> Dt
                            "inspected.", now, [], diagnostics, False)  # fmt: skip
         return _report("DISABLED", NO_POSTGRES, now, [], diagnostics, False)
     truncated = any(d["truncated"] for d in databases)
-    status, message = _overall_status(databases, unread, truncated)
+    status, message = dbread.overall_status(databases, unread, truncated, "PostgreSQL")
     return _report(status, message, now, databases, diagnostics, truncated, unread)
-
-
-def _overall_status(databases: list[Dto], unread: list[str], truncated: bool) -> tuple[str, str | None]:
-    statuses = [database["status"] for database in databases]
-    if all(status == "ERROR" for status in statuses):
-        return "ERROR", "No PostgreSQL datasource could be read."
-    if unread or truncated or any(status in {"ERROR", "PARTIAL"} for status in statuses):
-        message = (
-            "The read budget ran out before every datasource was read; see the diagnostics."
-            if unread
-            else "Some results are incomplete; see the section details and diagnostics."
-        )
-        return "PARTIAL", message
-    return "READ", None
 
 
 async def _read_engine(
@@ -179,7 +150,7 @@ async def _read_engine(
             STATEMENT_TIMEOUT,
             executor=executor,
             done=flight.worker(),
-            wall_timeout=budget.remaining() + STATEMENT_TIMEOUT + WALL_MARGIN,
+            wall_timeout=budget.remaining() + STATEMENT_TIMEOUT + dbread.WALL_MARGIN,
             lock_timeout=LOCK_TIMEOUT,
             read_only=True,
         )
@@ -187,13 +158,13 @@ async def _read_engine(
         return _error_database(name, exc.reason, diagnostics)
     except TimeoutError:
         if not partial.sections:
-            return _error_database(name, BUDGET_RAN_OUT, diagnostics)
+            return _error_database(name, dbread.BUDGET_RAN_OUT, diagnostics)
         # the worker may still be adding sections: report a copy, every section it had not reached as SKIPPED
         sections = list(partial.sections)
         done = {s["id"] for s in sections}
         sections += [_skipped(c.id, c.title) for c in COLLECTORS if c.id not in done]
         data, version, timed_out = replace(partial, sections=sections), None, True
-        diagnostics.append(_diagnostic(name, "WARNING", BUDGET_RAN_OUT))
+        diagnostics.append(dbread.diagnostic(name, "WARNING", dbread.BUDGET_RAN_OUT))
     except Exception as exc:  # a failed engine is reported for that engine, never raised
         return _error_database(
             name,
@@ -201,34 +172,16 @@ async def _read_engine(
             diagnostics,
         )
     data.name = name
-    for section in data.sections:
-        source = f"{name}/{section['id']}"
-        if section["status"] != "AVAILABLE":
-            level = "ERROR" if section["status"] == "FAILED" else "WARNING"
-            diagnostics.append(_diagnostic(source, level, section["reason"]))
-        elif section["reason"] is not None:
-            diagnostics.append(_diagnostic(source, "INFO", section["reason"]))
+    dbread.section_diagnostics(name, data.sections, diagnostics)
     database = _database(name, data, version, _changes(state, name, data))
     if timed_out:
-        database["message"] = BUDGET_RAN_OUT
+        database["message"] = dbread.BUDGET_RAN_OUT
     return database
 
 
 def _skipped(section_id: str, title: str) -> Dto:
-    return {"id": section_id, "title": title, "status": "SKIPPED", "reason": BUDGET_SKIPPED, "hint": None,
+    return {"id": section_id, "title": title, "status": "SKIPPED", "reason": dbread.BUDGET_SKIPPED, "hint": None,
             "rowCount": 0, "truncated": False}  # fmt: skip
-
-
-def _diagnostic(source: str, level: str, message: str | None) -> Dto:
-    return {"source": source, "level": level, "message": message}
-
-
-def _status(data: DatabaseData) -> str:
-    """PostgresInsightService.statusOf."""
-    if not any(s["status"] == "AVAILABLE" for s in data.sections):
-        return "ERROR"
-    complete = all(s["status"] == "AVAILABLE" and s["reason"] is None for s in data.sections)
-    return "READ" if complete and not data.truncated else "PARTIAL"
 
 
 def _database(name: str, data: DatabaseData, version: Any, changes: list[Dto]) -> Dto:
@@ -241,7 +194,7 @@ def _database(name: str, data: DatabaseData, version: Any, changes: list[Dto]) -
         "serverMajorVersion": int(parts[0]) if parts and parts[0].isdigit() else -1,
         "role": data.role,
         "monitoringRole": not data.statistics_restricted,
-        "status": _status(data),
+        "status": dbread.datasource_status(data.sections, data.truncated),
         "message": None,
         "vitalSigns": vitals,
         "sections": data.sections,
@@ -258,7 +211,7 @@ def _database(name: str, data: DatabaseData, version: Any, changes: list[Dto]) -
 
 
 def _error_database(name: str, reason: str, diagnostics: list[Dto]) -> Dto:
-    diagnostics.append(_diagnostic(name, "ERROR", reason))
+    diagnostics.append(dbread.diagnostic(name, "ERROR", reason))
     data = DatabaseData(name)
     return {**_database(name, data, None, []), "status": "ERROR", "message": reason, "monitoringRole": False}
 
@@ -385,16 +338,6 @@ def _limitations(databases: list[Dto], truncated: bool, read_limitations: list[s
 
 def summary(report: Dto) -> Dto:
     """McpScanSummaries.postgresql: the read's status and each database's and section's coverage, without rows."""
-    databases = [
-        {
-            "name": d["name"],
-            "status": d["status"],
-            "message": d["message"],
-            "truncated": d["truncated"],
-            "sections": [{k: s[k] for k in ("id", "status", "reason", "rowCount", "truncated")} for s in d["sections"]],
-        }
-        for d in report["databases"]
-    ]
     return {
         "reportTool": "get_postgresql_report",
         "status": report["status"],
@@ -402,7 +345,7 @@ def summary(report: Dto) -> Dto:
         "readAt": report["readAt"],
         "databasesRead": report["databasesRead"],
         "truncated": report["truncated"],
-        "databases": databases,
+        "databases": dbread.summary_items(report["databases"]),
         "diagnostics": len(report["diagnostics"]),
         "limitations": report["limitations"],
     }

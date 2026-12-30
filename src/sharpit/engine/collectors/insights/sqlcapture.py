@@ -21,6 +21,7 @@ DISABLED = "SQL capture is disabled (SHARPIT_SQL_TRACE_ENABLED=false), so no sta
 # the panel off with the flag on is not the flag's doing: BootUiAutoConfiguration.bootUiSqlTraceRecorder (v2.3.0:803)
 # builds no recorder then, and sharpit's text says which switch it was (a deviation row)
 PANEL_OFF = "SQL capture is disabled (the sql-trace panel is disabled), so no statement is recorded."
+SWITCHED_OFF = frozenset({DISABLED, PANEL_OFF})  # by a setting, whatever else is the matter
 NOT_RECORDED = sqla.NOT_RECORDED
 # RuntimeInsightsService.sqlCapture: a supplier that throws
 UNREADABLE = "Whether this application's SQL is recorded could not be read ({}), so no statement is counted."

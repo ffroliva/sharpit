@@ -852,6 +852,25 @@ def test_unbounded_read_facts_keep_request_identity_when_context_ids_are_reused_
     assert len(facts) == 2
 
 
+def test_unbounded_read_fact_holds_no_secret_of_the_declared_route() -> None:
+    info = _paging_request("request-secret-route")
+    assert info.scope is not None
+    info.scope["route"].path = "/x;sid=0a1b2c3d/teams"
+    info.template = lambda: "/api/x;sid=0a1b2c3d/teams"  # a console with FULL exposure hands it over unmasked
+    tag = ("test-secret-route", 1, "call")
+    context = _load_context(sa.select(sa.literal(1)))
+    request_token, test_token = REQUEST.set(info), TEST.set(tag)
+    try:
+        for _ in range(4):
+            sqla_orm._mapper_load(types.SimpleNamespace(), context)
+    finally:
+        TEST.reset(test_token)
+        REQUEST.reset(request_token)
+
+    (fact,) = sqla_orm._unbounded_read_facts.pop(tag, {}).values()
+    assert (fact.route, fact.template) == ("/x;sid=******/teams", "/api/x;sid=******/teams")
+
+
 def test_load_compiles_and_masks_statement_once(monkeypatch: pytest.MonkeyPatch):
     from sharpit.engine import sqltext
 

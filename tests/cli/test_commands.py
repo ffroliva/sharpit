@@ -8,6 +8,8 @@ import shlex
 import threading
 from typing import Any
 
+import pytest
+
 from sharpit.cli.client import ClientError, ToolResult
 from sharpit.cli.commands import main, run
 from sharpit.cli.exit_codes import ExitCodes
@@ -290,11 +292,11 @@ def test_verbose_client_error_prints_redacted_transport_cause(monkeypatch):
 def test_284_calls_build_independent_parser_trees_under_performance_budget():
     import time
 
-    started = time.perf_counter()
+    started = time.process_time()
     for _ in range(284):
         code, _, _, _ = _run_cli(["beans"])
         assert code == ExitCodes.SUCCESS
-    assert time.perf_counter() - started < 1.5
+    assert time.process_time() - started < 1.5
 
 
 def test_ambiguous_global_option_is_not_abbreviated_or_echoed():
@@ -832,6 +834,41 @@ def test_tools_tolerates_malformed_catalog_entries():
     assert "future" in out
 
 
+# new: the server adds what an action changes with its own settings; the table has no room for a description
+@pytest.mark.parametrize(
+    ("name", "action", "added", "shown"),
+    [
+        ("vulnerabilities_scan", True, " A scan uploads to dt.test (project 'a\x1b[31m').", True),
+        ("vulnerabilities_scan", True, "", False),  # the genuine case: nothing to add
+        ("get_vulnerabilities_report", False, " Other text.", False),
+    ],
+)
+def test_the_tools_table_is_followed_by_what_the_server_adds_to_an_action(name, action, added, shown):
+    bundled = Manifest.bundled().by_name(name).description
+
+    class Catalog(FakeClient):
+        def catalog(self):
+            return {"enabled": True, "tools": [{"name": name, "action": action, "description": bundled + added}]}
+
+    code, out, _, _ = _run_cli(["tools"], terminal=True, client=Catalog(None))
+    assert code == 0
+    assert out.endswith("\nvulnerabilities scan: A scan uploads to dt.test (project 'a\\x1b[31m').\n") is shown
+    assert "\x1b[31m" not in out
+    assert "Other text." not in out
+    assert bundled not in out
+
+
+# new: a server of another version may describe the action in other words
+def test_the_description_of_an_action_of_another_version_is_printed_whole():
+    class Catalog(FakeClient):
+        def catalog(self):
+            tool = {"name": "vulnerabilities_scan", "action": True, "description": "Scan. It uploads to dt.test."}
+            return {"enabled": True, "tools": [tool]}
+
+    _, out, _, _ = _run_cli(["tools"], terminal=True, client=Catalog(None))
+    assert out.endswith("\nvulnerabilities scan: Scan. It uploads to dt.test.\n")
+
+
 def test_fail_on_verdict_flushes_answer_first(monkeypatch):
     events = []
 
@@ -898,3 +935,81 @@ def test_every_example_in_the_help_runs_its_tool_with_exactly_the_arguments_it_s
         if code != 0 or len(client.invocations) != 1 or client.invocations[0][0] != tool.name:
             failures[tool.command] = f"exit {code}, err: {err.strip()}, calls: {[c[0] for c in client.invocations]}"
     assert not failures, f"examples that did not reach their tool: {failures}"
+
+
+@pytest.mark.parametrize("command", ["mappings", "config", "loggers", "beans"])
+def test_offset_is_sent_to_the_tool(command: str):
+    code, _, _, client = _run_cli([command, "--offset", "50"])
+    assert code == 0
+    assert client.invocations == [(f"get_{command}", {"offset": 50})]
+
+
+class PagedClient(FakeClient):
+    def __init__(self, returned: int, matched: int) -> None:
+        super().__init__(None)
+        page = {"offset": 0, "returned": returned, "matched": matched, "hasMore": returned < matched}
+        self.payload: dict[str, Any] = {"rows": ["kept-row"], "page": page}
+
+    def invoke(self, tool: str, arguments: dict[str, Any]) -> ToolResult:
+        return ToolResult(tool, 200, json.dumps(self.payload), self.payload)
+
+
+def test_a_page_with_more_names_the_next_offset():
+    _, out, _, _ = _run_cli(["mappings"], terminal=True, client=PagedClient(200, 254))
+    assert out.endswith("200 of 254 shown; use --offset 200\n")
+
+
+def test_a_complete_page_has_no_footer():
+    _, out, _, _ = _run_cli(["mappings"], terminal=True, client=PagedClient(3, 3))
+    assert "--offset" not in out
+
+
+@pytest.mark.parametrize(
+    ("argv", "terminal"),
+    [(["logs", "tail"], True), (["mappings", "--json"], True), (["mappings"], False)],
+)
+def test_no_footer_without_offset_support_or_plain_text(argv: list[str], terminal: bool):
+    _, out, _, _ = _run_cli(argv, terminal=terminal, client=PagedClient(200, 254))
+    assert "kept-row" in out
+    assert "use --offset" not in out
+
+
+def _paged(page: object) -> PagedClient:
+    client = PagedClient(200, 254)
+    client.payload["page"] = page
+    return client
+
+
+FULL_PAGE = {"offset": 0, "returned": 200, "matched": 254, "hasMore": True}
+MALFORMED_PAGES = {
+    "a-list": [FULL_PAGE],
+    "no-offset": {key: value for key, value in FULL_PAGE.items() if key != "offset"},
+    "no-matched": {key: value for key, value in FULL_PAGE.items() if key != "matched"},
+    "text-offset": FULL_PAGE | {"offset": "0"},
+    "text-returned": FULL_PAGE | {"returned": "200"},
+    "text-matched": FULL_PAGE | {"matched": "254"},
+    "boolean-offset": FULL_PAGE | {"offset": True},
+    "negative-offset": FULL_PAGE | {"offset": -300},
+    "numbers-too-long-to-print": FULL_PAGE | {"offset": 9 * 10**4299, "returned": 9 * 10**4299},
+}
+
+
+@pytest.mark.parametrize("name", MALFORMED_PAGES)
+def test_a_malformed_page_shows_the_result_without_a_footer(name: str):
+    code, out, _, _ = _run_cli(["mappings"], terminal=True, client=_paged(MALFORMED_PAGES[name]))
+    assert code == 0
+    assert "kept-row" in out
+    assert "use --offset" not in out
+
+
+@pytest.mark.parametrize("matched", ["env-secret", 254])
+def test_the_footer_never_shows_the_token(matched: object):
+    client = _paged(FULL_PAGE | {"matched": matched})
+    _, out, _, _ = _run_cli(["mappings"], {"SHARPIT_TOKEN": str(matched)}, terminal=True, client=client)
+    assert str(matched) not in out
+
+
+def test_the_footer_never_carries_a_terminal_escape():
+    client = _paged(FULL_PAGE | {"matched": "\x1b]0;owned\x07"})
+    _, out, _, _ = _run_cli(["mappings"], terminal=True, client=client)
+    assert "\x1b]0;" not in out

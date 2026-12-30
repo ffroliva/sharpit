@@ -12,8 +12,8 @@ from sharpit import install
 from sharpit.engine.tools import COMMANDS, TOOLS
 
 ROOT = Path(__file__).parents[1]
-FIXTURE_CURRENT = ROOT / "fixtures" / "bootui" / "2.7.0" / "tools.json"
-# The gap set compares 2.4.0 with 2.7.0; every 2.5.0 description change is in DESCRIPTION_MATCHED.
+FIXTURE_CURRENT = ROOT / "fixtures" / "bootui" / "2.8.0" / "tools.json"
+# The gap set compares 2.4.0 with 2.8.0; every 2.5.0 description change is in DESCRIPTION_MATCHED.
 FIXTURE_PREVIOUS = ROOT / "fixtures" / "bootui" / "2.4.0" / "tools.json"
 FIXTURE_OLD = ROOT / "fixtures" / "bootui" / "2.3.0" / "tools.json"
 BOOTUI_TOOLS = json.loads(FIXTURE_CURRENT.read_text("utf-8"))["tools"]
@@ -47,7 +47,10 @@ MATCHED_TOOLS = (
     "architecture_scan",
     "mysql_read",
     "get_mysql_report",
+    "oracle_read",
+    "get_oracle_report",
     "get_database_connection_pools",
+    "get_database_connection_pool_sizing",
     "get_ai_overview",
     "postgresql_read",
     "get_postgresql_report",
@@ -78,11 +81,13 @@ MATCHED_TOOLS = (
     "vulnerabilities_scan",
     "get_startup_timeline",
     "get_scheduled_tasks",
-    "get_copilot_sessions",
-    "get_claude_code_sessions",
-    "get_github_dashboard",
     "get_runtime_insights",
     "get_runtime_insight",
+    "clear_resource_profile_baseline",
+    "pin_resource_profile_baseline",
+    "start_resource_profile",
+    "get_resource_profile",
+    "stop_resource_profile",
 )
 PARTIAL_TOOLS = (
     "get_live_activity",
@@ -113,7 +118,6 @@ MISSING_TOOLS = (
     "get_flyway_migrations",
     "get_liquibase_changesets",
     "get_dev_services",
-    "trigger_devtools_livereload",
     "get_devtools_status",
     "get_fault_tolerance",
     "get_graalvm_report",
@@ -159,6 +163,24 @@ MISSING_TOOLS = (
     "get_thread_analysis",
     "get_thread_detail",
     "get_websockets",
+    # BootUI 2.8.0 additions, not yet ported or not applicable; each lane that ports one moves it out of this tuple.
+    "clear_code_paths_baseline",
+    "pin_code_paths_baseline",
+    "compare_code_paths",
+    "get_jvm_tuning_advisor",
+    "get_startup_check",
+    "pentest_abort",
+    "pentest_bola_scan",
+    "get_pentest_findings",
+    "get_pentest_personas",
+    "pentest_probe",
+    "pentest_retest",
+    "get_pentest_status",
+    "get_pentest_surface",
+    "clear_pentest_targets",
+    "start_pentest_targets",
+    "get_pentest_targets",
+    "stop_pentest_targets",
 )
 # W6 floor (DEFAULT TAKEN 2): registered with BootUI's schema, action flag and panel, but the matrix row stays partial
 # because sharpit has no agent sensors yet, so they carry no bootui mark
@@ -182,6 +204,9 @@ pytestmark = [
     pytest.mark.bootui("cli:architecture scan"),
     pytest.mark.bootui("cli:db mysql read"),
     pytest.mark.bootui("cli:db mysql report"),
+    pytest.mark.bootui("cli:db oracle read"),
+    pytest.mark.bootui("cli:db oracle report"),
+    pytest.mark.bootui("cli:db pool-sizing"),
     pytest.mark.bootui("cli:db pools"),
     pytest.mark.bootui("cli:db postgres read"),
     pytest.mark.bootui("cli:db postgres report"),
@@ -190,7 +215,6 @@ pytestmark = [
     pytest.mark.bootui("cli:exceptions clear"),
     pytest.mark.bootui("cli:exceptions list"),
     pytest.mark.bootui("cli:exceptions show"),
-    pytest.mark.bootui("cli:github"),
     pytest.mark.bootui("cli:health"),
     pytest.mark.bootui("cli:insights list"),
     pytest.mark.bootui("cli:insights show"),
@@ -200,12 +224,15 @@ pytestmark = [
     pytest.mark.bootui("cli:pentest scan"),
     pytest.mark.bootui("cli:profile diff"),
     pytest.mark.bootui("cli:request-profile"),
+    pytest.mark.bootui("cli:resource-profile baseline clear"),
+    pytest.mark.bootui("cli:resource-profile baseline pin"),
+    pytest.mark.bootui("cli:resource-profile start"),
+    pytest.mark.bootui("cli:resource-profile status"),
+    pytest.mark.bootui("cli:resource-profile stop"),
     pytest.mark.bootui("cli:rest-api report"),
     pytest.mark.bootui("cli:rest-api scan"),
     pytest.mark.bootui("cli:security report"),
     pytest.mark.bootui("cli:security scan"),
-    pytest.mark.bootui("cli:sessions claude"),
-    pytest.mark.bootui("cli:sessions copilot"),
     pytest.mark.bootui("cli:sql clear"),
     pytest.mark.bootui("cli:startup"),
     pytest.mark.bootui("cli:scheduled"),
@@ -219,27 +246,28 @@ pytestmark = [
     pytest.mark.bootui("cli:vulnerabilities scan"),
     pytest.mark.bootui("tool:architecture_scan"),
     pytest.mark.bootui("tool:clear_exceptions"),
+    pytest.mark.bootui("tool:clear_resource_profile_baseline"),
     pytest.mark.bootui("tool:clear_sql_traces"),
     pytest.mark.bootui("tool:clear_traces"),
     pytest.mark.bootui("tool:clear_transactions"),
     pytest.mark.bootui("tool:database_advisor_scan"),
     pytest.mark.bootui("tool:get_ai_overview"),
     pytest.mark.bootui("tool:get_architecture_report"),
-    pytest.mark.bootui("tool:get_claude_code_sessions"),
-    pytest.mark.bootui("tool:get_copilot_sessions"),
     pytest.mark.bootui("tool:get_database_advisor_report"),
+    pytest.mark.bootui("tool:get_database_connection_pool_sizing"),
     pytest.mark.bootui("tool:get_database_connection_pools"),
     pytest.mark.bootui("tool:get_exception_detail"),
     pytest.mark.bootui("tool:get_exceptions"),
     pytest.mark.bootui("tool:get_health"),
-    pytest.mark.bootui("tool:get_github_dashboard"),
     pytest.mark.bootui("tool:get_metrics"),
     pytest.mark.bootui("tool:get_mysql_report"),
+    pytest.mark.bootui("tool:get_oracle_report"),
     pytest.mark.bootui("tool:get_overview"),
     pytest.mark.bootui("tool:get_pentest_report"),
     pytest.mark.bootui("tool:get_postgresql_report"),
     pytest.mark.bootui("tool:get_profile_diff"),
     pytest.mark.bootui("tool:get_request_profile"),
+    pytest.mark.bootui("tool:get_resource_profile"),
     pytest.mark.bootui("tool:get_rest_api_report"),
     pytest.mark.bootui("tool:get_runtime_insight"),
     pytest.mark.bootui("tool:get_runtime_insights"),
@@ -248,14 +276,18 @@ pytestmark = [
     pytest.mark.bootui("tool:get_scheduled_tasks"),
     pytest.mark.bootui("tool:get_transactions"),
     pytest.mark.bootui("tool:mysql_read"),
+    pytest.mark.bootui("tool:oracle_read"),
     pytest.mark.bootui("tool:pause_sql_trace_recording"),
     pytest.mark.bootui("tool:pause_transaction_recording"),
+    pytest.mark.bootui("tool:pin_resource_profile_baseline"),
     pytest.mark.bootui("tool:postgresql_read"),
     pytest.mark.bootui("tool:pentest_scan"),
     pytest.mark.bootui("tool:rest_api_scan"),
     pytest.mark.bootui("tool:resume_sql_trace_recording"),
     pytest.mark.bootui("tool:resume_transaction_recording"),
     pytest.mark.bootui("tool:security_scan"),
+    pytest.mark.bootui("tool:start_resource_profile"),
+    pytest.mark.bootui("tool:stop_resource_profile"),
     pytest.mark.bootui("tool:vulnerabilities_scan"),
 ]
 
@@ -325,14 +357,14 @@ def test_partial_tool_catalogue_difference_is_known(name: str) -> None:
 def test_tool_coverage_matches_fixture() -> None:
     classified = set(MATCHED_TOOLS) | set(PARTIAL_TOOLS) | set(MISSING_TOOLS) | set(FLOOR_TOOLS)
     assert classified == set(BOOTUI)
-    assert len(BOOTUI_TOOLS) == 116
+    assert len(BOOTUI_TOOLS) == 137
     assert set(SHARPIT) - set(BOOTUI) == set(SHARPIT_ONLY)
     assert set(COMMANDS) - set(BOOTUI) == set(SHARPIT_ONLY)
     cli_paths = {
         (BOOTUI[name]["command"], name) for name in (*MATCHED_TOOLS, *PARTIAL_TOOLS, *MISSING_TOOLS, *FLOOR_TOOLS)
     }
     assert cli_paths == {(tool["command"], tool["name"]) for tool in BOOTUI_TOOLS}
-    assert len(cli_paths) == 116
+    assert len(cli_paths) == 137
     assert {(COMMANDS[name], name) for name in SHARPIT_ONLY} == {
         (command, name) for name, command in COMMANDS.items() if name not in BOOTUI
     }
@@ -359,31 +391,35 @@ def test_cli_default_limit_matches_bootui() -> None:
 # Tool descriptions: sharpit words most descriptions for Python, so only these tools carry BootUI's text byte for byte.
 DESCRIPTION_MATCHED = (
     "disable_low_footprint",
-    "get_github_dashboard",
     "get_loggers",
     "get_low_footprint",
     "get_mappings",
     "get_metrics",
-    "get_pentest_report",
+    "get_oracle_report",
     "get_postgresql_report",
     "pentest_scan",
     "get_profile_diff",
     "get_request_profile",
 )
 _TOOL_STATUS = json.loads(Path(__file__).with_name("tools_status.json").read_text(encoding="utf-8"))
-DESCRIPTION_GAPS_27 = {row["name"] for row in _TOOL_STATUS["tools"] if row["status"] != "matched"}
+DESCRIPTION_GAPS_28 = {row["name"] for row in _TOOL_STATUS["tools"] if row["status"] != "matched"}
 # Tools whose 2.4.0 description changes sharpit adopted.
 DESCRIPTION_ADOPTED_24: tuple[str, ...] = (
     "get_exceptions",
     "get_runtime_insight",
     "get_runtime_insights",
 )
-MATCHED_TOOLS_PIN = 40  # a lane that moves a tool into MATCHED_TOOLS raises this in the same commit
+MATCHED_TOOLS_PIN = 45  # a lane that moves a tool into MATCHED_TOOLS raises this in the same commit
 
 
 @pytest.mark.parametrize("name", DESCRIPTION_MATCHED)
 def test_description_equals_bootui(name: str) -> None:
     assert SHARPIT[name].description == BOOTUI[name]["description"]
+
+
+def test_the_oracle_read_differs_from_bootui_only_in_what_it_reads() -> None:
+    adapted = BOOTUI["oracle_read"]["description"].replace("JDBC datasources", "SQLAlchemy engines")
+    assert SHARPIT["oracle_read"].description == adapted
 
 
 def test_description_matched_is_complete() -> None:
@@ -393,7 +429,7 @@ def test_description_matched_is_complete() -> None:
     assert set(DESCRIPTION_MATCHED) == byte_equal
 
 
-def test_description_gaps_are_recorded_for_bootui_2_7_0() -> None:
+def test_description_gaps_are_recorded_for_bootui_2_8_0() -> None:
     previous = {tool["name"]: tool for tool in BOOTUI_TOOLS_PREVIOUS}
     changed = {
         name
@@ -401,7 +437,7 @@ def test_description_gaps_are_recorded_for_bootui_2_7_0() -> None:
         if name not in previous
         or (tool["description"], tool.get("summary")) != (previous[name]["description"], previous[name].get("summary"))
     }
-    assert set(DESCRIPTION_GAPS_27) == changed - set(DESCRIPTION_MATCHED)
+    assert set(DESCRIPTION_GAPS_28) == changed - set(DESCRIPTION_MATCHED)
     assert all(row["status"] in {"matched", "partial", "missing"} for row in _TOOL_STATUS["tools"])
 
 
@@ -473,6 +509,25 @@ def test_adopted_tool_descriptions_contain_2_4_0_changes(name: str) -> None:
         for sentence in _added_sentences(name):
             adapted = sentence.replace("BootUI", "sharpit").replace("bootui", "sharpit")
             assert adapted in description
+
+
+def test_the_pool_sizing_text_states_what_sharpit_cannot_tell() -> None:
+    assert "get_database_connection_pool_sizing" in SHARPIT
+    text = SHARPIT["get_database_connection_pool_sizing"].description
+    assert "`INSUFFICIENT_EVIDENCE`, `NO_RESIZE_NEEDED` or `SHORTEN_HOLD_TIME_FIRST`" in text
+    assert "sharpit proposes no pool size" in text
+    assert "how long a checkout waited" in text
+    assert "null means not known, never zero" in text
+    assert "This process only" in text
+    assert "CANDIDATE_EXPERIMENT" not in text
+    assert "snippet" not in text
+
+
+def test_the_pools_text_points_to_the_sizing_tool_without_promising_a_size() -> None:
+    text = SHARPIT["get_database_connection_pools"].description
+    assert "call get_database_connection_pool_sizing (sharpit db pool-sizing)" in text
+    assert "candidate" not in text
+    assert "snippet" not in text
 
 
 @pytest.mark.parametrize("name", ["get_security_report", "security_scan"])

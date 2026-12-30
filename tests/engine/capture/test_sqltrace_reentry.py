@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import gc
 import threading
-from collections import OrderedDict, deque
+from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any
 
@@ -12,6 +12,7 @@ import pytest
 
 from sharpit.engine.capture import sqltrace
 from sharpit.engine.capture.sqltrace import MAX_AGGREGATES, SqlTraceRecorder
+from sharpit.engine.capture.tiered import TieredBuffer
 from sharpit.engine.masking import Exposure, Masker
 from sharpit.engine.sqltext import Dialect
 
@@ -55,16 +56,16 @@ def _finishes(action: Callable[[], object]) -> bool:
 def test_a_finalizer_that_runs_sql_during_a_record_does_not_deadlock():
     recorder = _recorder()
 
-    class Collected(deque[Any]):
+    class Collected(TieredBuffer[Any]):
         collecting = True
 
-        def append(self, item: Any) -> None:
-            super().append(item)
+        def add(self, row: Any, flagged: bool, request: bool = False) -> None:
+            super().add(row, flagged, request)
             if self.collecting:
                 self.collecting = False
                 _collect(lambda: _record(recorder, "select 2"))
 
-    recorder._entries = Collected(maxlen=recorder.max_entries)  # pyright: ignore[reportPrivateUsage]
+    recorder._entries = Collected(recorder.max_entries, 25)  # pyright: ignore[reportPrivateUsage]
 
     assert _finishes(lambda: _record(recorder))
 
@@ -72,16 +73,16 @@ def test_a_finalizer_that_runs_sql_during_a_record_does_not_deadlock():
 def test_both_statements_of_a_reentered_record_are_counted():
     recorder = _recorder()
 
-    class Collected(deque[Any]):
+    class Collected(TieredBuffer[Any]):
         collecting = True
 
-        def append(self, item: Any) -> None:
-            super().append(item)
+        def add(self, row: Any, flagged: bool, request: bool = False) -> None:
+            super().add(row, flagged, request)
             if self.collecting:
                 self.collecting = False
                 _collect(lambda: _record(recorder, "select 2"))
 
-    recorder._entries = Collected(maxlen=recorder.max_entries)  # pyright: ignore[reportPrivateUsage]
+    recorder._entries = Collected(recorder.max_entries, 25)  # pyright: ignore[reportPrivateUsage]
 
     assert _finishes(lambda: _record(recorder))
     assert recorder.totals().statements == 2
@@ -91,17 +92,17 @@ def test_a_failed_record_leaves_no_queued_clear_for_the_next_statement():
     """A store that raises after a same-thread ``clear`` was queued must not clear the next, unrelated statement."""
     recorder = _recorder()
 
-    class Failing(deque[Any]):
+    class Failing(TieredBuffer[Any]):
         failing = True
 
-        def append(self, item: Any) -> None:
+        def add(self, row: Any, flagged: bool, request: bool = False) -> None:
             if self.failing:
                 self.failing = False
                 _collect(recorder.clear)  # queued: the store is in progress
                 raise RuntimeError("store failed")
-            super().append(item)
+            super().add(row, flagged, request)
 
-    recorder._entries = Failing(maxlen=recorder.max_entries)  # pyright: ignore[reportPrivateUsage]
+    recorder._entries = Failing(recorder.max_entries, 25)  # pyright: ignore[reportPrivateUsage]
     with pytest.raises(RuntimeError, match="store failed"):
         _record(recorder, "select 1")
 
@@ -110,19 +111,18 @@ def test_a_failed_record_leaves_no_queued_clear_for_the_next_statement():
 
 
 def test_a_finalizer_that_clears_while_rows_are_counted_does_not_break_the_count():
-    """A same-thread ``clear`` replaces the ring, so an iteration already under way keeps reading the old one."""
+    """The count reads a copy of the rows, so a same-thread ``clear`` under way changes nothing in it."""
     recorder = _recorder()
+
+    class Collected(TieredBuffer[Any]):
+        def oldest_first(self) -> list[Any]:
+            rows = super().oldest_first()
+            _collect(recorder.clear)
+            return rows
+
+    recorder._entries = Collected(recorder.max_entries, 25)  # pyright: ignore[reportPrivateUsage]
     for _ in range(3):
         recorder.record("select 1", duration_ns=1_000_000, thread="main", connection_id="c1", dialect=Dialect.SQLITE)
-
-    class Collected(deque[Any]):
-        def __reversed__(self) -> Any:
-            for index, item in enumerate(super().__reversed__()):
-                if index == 1:
-                    _collect(recorder.clear)
-                yield item
-
-    recorder._entries = Collected(recorder._entries, maxlen=recorder.max_entries)  # pyright: ignore[reportPrivateUsage]
 
     assert recorder.count_for_connection("c1", 0) == 3
 
@@ -422,9 +422,9 @@ def test_reentry_clear_between_ring_append_and_group_update_leaves_no_orphan_gro
     recorder = _recorder()
     fired: list[bool] = []
 
-    class Collected(deque[Any]):
-        def append(self, item: Any) -> None:
-            super().append(item)
+    class Collected(TieredBuffer[Any]):
+        def add(self, row: Any, flagged: bool, request: bool = False) -> None:
+            super().add(row, flagged, request)
             if not fired:
                 fired.append(True)
 
@@ -435,7 +435,7 @@ def test_reentry_clear_between_ring_append_and_group_update_leaves_no_orphan_gro
 
                 _collect(on_clear)
 
-    recorder._entries = Collected(maxlen=recorder.max_entries)  # pyright: ignore[reportPrivateUsage]
+    recorder._entries = Collected(recorder.max_entries, 25)  # pyright: ignore[reportPrivateUsage]
 
     assert _finishes(lambda: _record(recorder, _select("a")))
     assert fired

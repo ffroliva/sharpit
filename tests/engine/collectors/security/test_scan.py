@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib
+import itertools
 import logging
 import sys
 from collections.abc import Callable
@@ -17,14 +19,16 @@ from starlette.applications import Starlette
 from fastapi import FastAPI
 from sharpit.engine import appsource
 from sharpit.engine.advisors.retention import AdvisorViolationError
-from sharpit.engine.collectors.security import Inputs, Violation, report
+from sharpit.engine.collectors.security import Inputs, Violation, outcome, report
 from sharpit.engine.collectors.security.report import SecurityService, build_inputs, view_of
+from sharpit.engine.endpoints import endpoint_targets
 from sharpit.fastapi.introspector import FastApiIntrospector
 from sharpit.settings import load_settings
 
 ServiceFor = Callable[[Callable[[], Inputs]], SecurityService]
 InputsOf = Callable[..., Inputs]
-SOURCE_RULES = 9  # six existing source rules plus the three remaining S1 source rules
+SOURCE_RULES = 10  # password hashing (3), JWT (2), TLS (2), literal secrets, literal default secrets, weak digests
+UNCONDITIONAL_RULES = sum(rule.applies is None for rule in report.RULES)  # SEC-AI-001 needs an AI route
 FRAMEWORK_LOGGERS = ("fastapi", "starlette", "uvicorn", "sqlalchemy.engine")
 PARTIAL_TAIL = " Unsupported or incomplete evidence remains unknown; skipped checks are not security passes."
 
@@ -60,7 +64,7 @@ def test_scan_reports_violating_rules(service_for: ServiceFor, inputs_of: Inputs
     scanned = service_for(lambda: inputs_of(_violating_app(), tmp_path / "app.py")).scan()
     ids = [r["id"] for r in scanned["results"]]
     assert ids == ["SEC-AUTHZ-002", "SEC-CORS-002", "SEC-FAPI-001"]
-    assert scanned["rulesEvaluated"] == len(report.RULES)
+    assert scanned["rulesEvaluated"] == UNCONDITIONAL_RULES
 
 
 def test_missing_inventory_makes_scan_partial(service_for: ServiceFor, inputs_of: InputsOf, tmp_path: Path):
@@ -98,8 +102,27 @@ def test_unreadable_source_is_a_limitation(service_for: ServiceFor, inputs_of: I
     reason = "the application is defined in __main__ (a script run directly): not scanned; set app_package"
     scanned = service_for(lambda: replace(inputs_of(_violating_app()), limitations=(reason,))).scan()
     assert sum(rule.needs_source for rule in report.RULES) == SOURCE_RULES
-    assert scanned["rulesEvaluated"] == len(report.RULES) - sum(rule.needs_source for rule in report.RULES)
+    assert scanned["rulesEvaluated"] == UNCONDITIONAL_RULES - sum(rule.needs_source for rule in report.RULES)
     assert scanned["evidence"]["limitations"] == [f"application source: {reason}"]
+    assert scanned["scan"]["status"] == "PARTIAL"
+
+
+def test_an_unreadable_applicability_is_evaluated_and_fails_as_an_analysis_error(
+    service_for: ServiceFor, inputs_of: InputsOf, monkeypatch: pytest.MonkeyPatch
+):
+    # derived: SecurityScannerTests.ruleEvaluationWrapsRuntimeExceptionAsErrorResult (a rule that cannot decide fails)
+    def no_answer(_inputs: Inputs) -> bool:
+        raise RuntimeError("applicability failed")
+
+    def boom(_inputs: Inputs) -> list[Violation]:
+        raise RuntimeError("rule failed")
+
+    rules = tuple(
+        replace(r, applies=no_answer, check=boom) if r.definition.id == "SEC-AI-001" else r for r in report.RULES
+    )
+    monkeypatch.setattr(report, "RULES", rules)
+    scanned = service_for(lambda: inputs_of(_violating_app())).scan()
+    assert [(r["id"], r["status"]) for r in scanned["analysisErrors"]] == [("SEC-AI-001", "ERROR")]
     assert scanned["scan"]["status"] == "PARTIAL"
 
 
@@ -226,7 +249,7 @@ def test_positional_cors_options_bind_defaults_and_report_readable_findings(
 
     scanned = service_for(lambda: inputs).scan()
     assert scanned["scan"]["status"] == "SCANNED"
-    assert scanned["rulesEvaluated"] == len(report.RULES)
+    assert scanned["rulesEvaluated"] == UNCONDITIONAL_RULES
 
 
 def test_skipped_rule_in_later_scan_does_not_close_earlier_retained_finding(
@@ -270,3 +293,221 @@ def test_skipped_rule_in_later_scan_does_not_close_earlier_retained_finding(
     with pytest.raises(AdvisorViolationError) as closed:
         service.violations("SEC-CORS-001", scan3_id, None, None)
     assert closed.value.status == 404
+
+
+def _cors_app(origin: str) -> FastAPI:
+    app = FastAPI()
+    app.add_middleware(CORSMiddleware, allow_origins=[origin])
+    app.get("/items")(lambda: "items")
+    return app
+
+
+def test_unread_source_blocks_only_the_rules_that_read_it(
+    service_for: ServiceFor, inputs_of: InputsOf, tmp_path: Path
+) -> None:
+    source = tmp_path / "pkg"
+    source.mkdir()
+    (source / "a.py").write_text("import requests\nrequests.get('https://x', verify=False)\n", encoding="utf-8")
+    current = [_cors_app("*")]
+    service = service_for(lambda: inputs_of(current[0], source))
+    service.scan()
+    (source / "a.py").write_text("def broken(:\n", encoding="utf-8")
+    current[0] = _cors_app("https://app.example")
+
+    changes = service.scan()["violationDetails"]["changes"]
+    assert [r["ruleId"] for r in changes["resolved"]] == ["SEC-CORS-001"]
+    assert changes["unverifiedCount"] == 1
+    assert changes["complete"] is False
+
+
+def test_an_unread_model_resolves_nothing(service_for: ServiceFor, inputs_of: InputsOf, tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("", encoding="utf-8")
+    current = [inputs_of(_cors_app("*"), tmp_path / "app.py")]
+    service = service_for(lambda: current[0])
+    service.scan()
+    fixed = inputs_of(_cors_app("https://app.example"), tmp_path / "app.py")
+    current[0] = replace(fixed, model=replace(fixed.model, limitations=("Mount /x could not be read.",)))
+    changes = service.scan()["violationDetails"]["changes"]
+    assert (changes["resolvedCount"], changes["unverifiedCount"]) == (0, 1)
+
+
+def test_the_standing_websocket_limitation_does_not_stop_a_comparison(
+    service_for: ServiceFor, inputs_of: InputsOf, tmp_path: Path
+) -> None:
+    (tmp_path / "app.py").write_text("", encoding="utf-8")
+    current = ["*"]
+
+    def read() -> Inputs:
+        found = inputs_of(_cors_app(current[0]), tmp_path / "app.py")
+        return replace(found, facts=replace(found.facts, websocket_routes_present=True))
+
+    service = service_for(read)
+    service.scan()
+    current[0] = "https://app.example"
+    changes = service.scan()["violationDetails"]["changes"]
+    assert [r["ruleId"] for r in changes["resolved"]] == ["SEC-CORS-001"]
+
+
+def test_a_rule_that_reports_beside_an_unknown_resolves_nothing(
+    service_for: ServiceFor, inputs_of: InputsOf, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "app.py").write_text("", encoding="utf-8")
+    found = [[Violation("GET /a", "a"), Violation("GET /b", "b")]]
+    unknown = [False]
+    rule = replace(report.RULES[0], check=lambda _i: outcome(found[0], unknown[0], "unread"), needs_source=False)
+    monkeypatch.setattr(report, "RULES", (replace(rule, applies=None),))
+    service = service_for(lambda: inputs_of(_cors_app("*"), tmp_path / "app.py"))
+    service.scan()
+    found[0], unknown[0] = [Violation("GET /a", "a")], True
+    changes = service.scan()["violationDetails"]["changes"]
+    assert (changes["resolvedCount"], changes["unverifiedCount"], changes["unchangedCount"]) == (0, 1, 1)
+
+
+async def _opaque(_scope: Any, _receive: Any, _send: Any) -> None:
+    """A mounted ASGI application whose routes cannot be read."""
+
+
+def test_an_opaque_mount_does_not_stop_the_comparison_of_the_middleware_rules(
+    service_for: ServiceFor, inputs_of: InputsOf, tmp_path: Path
+) -> None:
+    (tmp_path / "app.py").write_text("", encoding="utf-8")
+    current = ["*"]
+
+    def read() -> Inputs:
+        app = _cors_app(current[0])
+        app.mount("/legacy", _opaque)
+        return inputs_of(app, tmp_path / "app.py")
+
+    service = service_for(read)
+    service.scan()
+    current[0] = "https://app.example"
+    changes = service.scan()["violationDetails"]["changes"]
+    assert [r["ruleId"] for r in changes["resolved"]] == ["SEC-CORS-001"]
+    assert changes["complete"] is False
+
+
+def test_a_mount_that_became_opaque_resolves_no_finding_of_its_middleware(
+    service_for: ServiceFor, inputs_of: InputsOf, tmp_path: Path
+) -> None:
+    (tmp_path / "app.py").write_text("", encoding="utf-8")
+    mounted: list[Any] = [_cors_app("*"), _opaque]
+
+    def read() -> Inputs:
+        app = _cors_app("https://app.example")
+        app.mount("/legacy", mounted.pop(0))
+        return inputs_of(app, tmp_path / "app.py")
+
+    service = service_for(read)
+    assert "SEC-CORS-001" in [r["id"] for r in service.scan()["results"]]
+    changes = service.scan()["violationDetails"]["changes"]
+    assert "SEC-CORS-001" not in [r["ruleId"] for r in changes["resolved"]]
+    assert changes["unverifiedCount"] >= 1
+
+
+def test_a_scan_that_read_no_model_keeps_the_earlier_baseline(
+    service_for: ServiceFor, inputs_of: InputsOf, tmp_path: Path
+) -> None:
+    (tmp_path / "app.py").write_text("", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'shop'\n", encoding="utf-8")
+    before, after = (
+        replace(inputs_of(_cors_app(origin), tmp_path / "app.py"), project_root=tmp_path)
+        for origin in ("*", "https://app.example")
+    )
+    unread = replace(after, model=replace(after.model, limitations=("Mount /x could not be read.",)))
+    scans = [before, unread, after]
+    service = service_for(lambda: scans.pop(0))
+    changes = [service.scan() for _ in range(3)][-1]["violationDetails"]["changes"]
+    assert "SEC-CORS-001" in [r["ruleId"] for r in changes["resolved"]]
+
+
+_SEC_LAUNCHER_COUNTER = itertools.count()
+_LAUNCHER_LIMITATION = "Base package taken from the launcher module; set SHARPIT_APP_PACKAGE."
+
+
+def test_security_scan_reports_launcher_base_package_limitation(
+    service_for: ServiceFor, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seq = next(_SEC_LAUNCHER_COUNTER)
+    pkg_name = f"sec_launcher_pkg_{seq}"
+    launcher_name = f"c_sec_{seq}"
+    pkg = tmp_path / pkg_name
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "web.py").write_text(
+        "from fastapi import FastAPI\n"
+        "def build() -> FastAPI:\n"
+        "    app = FastAPI()\n"
+        "    @app.get('/hello')\n"
+        "    def hello() -> dict[str, bool]:\n"
+        "        return {'ok': True}\n"
+        "    return app\n",
+        encoding="utf-8",
+    )
+    (tmp_path / f"{launcher_name}.py").write_text(
+        f"from {pkg_name}.web import build\napp = build()\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.invalidate_caches()
+    launcher_mod = importlib.import_module(launcher_name)
+    try:
+        introspector = FastApiIntrospector(launcher_mod.app)
+        inputs = build_inputs(
+            introspector.security_model(),
+            introspector.security_facts(),
+            launcher_mod.app,
+            load_settings({}, {}),
+            endpoints=endpoint_targets(introspector),
+        )
+        scanned = service_for(lambda: inputs).scan()
+    finally:
+        for key in [k for k in sys.modules if k in (launcher_name, pkg_name) or k.startswith(f"{pkg_name}.")]:
+            sys.modules.pop(key, None)
+
+    assert scanned["evidence"]["coverageComplete"] is False
+    assert any(_LAUNCHER_LIMITATION in item for item in scanned["evidence"]["limitations"])
+    assert scanned["scan"]["status"] == "PARTIAL"
+
+
+def test_security_scan_clears_launcher_limitation_when_app_package_is_set(
+    service_for: ServiceFor, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seq = next(_SEC_LAUNCHER_COUNTER)
+    pkg_name = f"sec_launcher_pkg_{seq}"
+    launcher_name = f"c_sec_{seq}"
+    pkg = tmp_path / pkg_name
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "web.py").write_text(
+        "from fastapi import FastAPI\n"
+        "def build() -> FastAPI:\n"
+        "    app = FastAPI()\n"
+        "    @app.get('/hello')\n"
+        "    def hello() -> dict[str, bool]:\n"
+        "        return {'ok': True}\n"
+        "    return app\n",
+        encoding="utf-8",
+    )
+    (tmp_path / f"{launcher_name}.py").write_text(
+        f"from {pkg_name}.web import build\napp = build()\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.invalidate_caches()
+    launcher_mod = importlib.import_module(launcher_name)
+    try:
+        introspector = FastApiIntrospector(launcher_mod.app)
+        inputs = build_inputs(
+            introspector.security_model(),
+            introspector.security_facts(),
+            launcher_mod.app,
+            load_settings({"app_package": pkg_name}, {}),
+        )
+        scanned = service_for(lambda: inputs).scan()
+    finally:
+        for key in [k for k in sys.modules if k in (launcher_name, pkg_name) or k.startswith(f"{pkg_name}.")]:
+            sys.modules.pop(key, None)
+
+    assert scanned["evidence"]["coverageComplete"] is True
+    assert scanned["evidence"]["limitations"] == []
+    assert scanned["scan"]["status"] == "SCANNED"

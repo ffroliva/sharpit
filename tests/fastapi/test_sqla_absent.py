@@ -40,6 +40,27 @@ def test_pools_report_without_sqlalchemy_emits_pool_library_present_false(monkey
         handle.uninstall_capture()
 
 
+# ported: OracleAbsenceTest.servletStartsWithoutADriverOrDatasource
+def test_the_oracle_panel_without_sqlalchemy_and_without_the_driver(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setitem(sys.modules, "sqlalchemy", None)
+    monkeypatch.setitem(sys.modules, "oracledb", None)
+    app = FastAPI()
+    handle = install(app, enabled="ON", show_banner=False)
+    try:
+        client = _client(app)
+        panel = next(p for p in client.get("/sharpit/api/panels").json()["panels"] if p["id"] == "oracle")
+        report = client.get("/sharpit/api/oracle")
+        read = client.post("/sharpit/api/oracle/read")
+    finally:
+        handle.uninstall_capture()
+    assert panel["available"] is False
+    assert panel["unavailableReason"] == sqla.unavailable_reason()
+    assert report.json()["status"] == "DISABLED"
+    assert report.json()["message"] == sqla.unavailable_reason()
+    assert read.status_code == 200
+    assert read.json()["status"] == "DISABLED"
+
+
 def _client(app: Any) -> TestClient:
     return TestClient(app, base_url="http://localhost", client=LOCAL)
 
@@ -74,6 +95,7 @@ def test_sqlalchemy_not_imported_after_install(tmp_path: Path):
             client.get("/host")
             client.get("/sharpit/api/sql-trace")
             client.get("/sharpit/api/database-connection-pools/pools")
+            client.get("/sharpit/api/database-connection-pools/sizing")
             client.get("/sharpit/api/panels")
             client.post("/sharpit/api/cli/tools/clear_sql_traces", json={})
         loaded = sorted(m for m in sys.modules if m.split(".")[0] in ("sqlalchemy", "aiosqlite", "alembic", "greenlet"))
@@ -164,6 +186,8 @@ def test_sqlalchemy_absent_empty_state():
         client = _client(app)
         report = client.get("/sharpit/api/database-connection-pools/pools").json()
         assert report == {"poolLibraryPresent": False, "total": 0, "pools": []}
+        sizing = client.get("/sharpit/api/database-connection-pools/sizing").json()
+        assert (sizing["poolLibraryPresent"], sizing["total"], sizing["pools"]) == (False, 0, [])
         panel = next(
             p for p in client.get("/sharpit/api/panels").json()["panels"] if p["id"] == "database-connection-pools"
         )
@@ -221,7 +245,7 @@ def _imports_sqlalchemy(written: object) -> bool:
 def _unmarked_nested_sqlalchemy(path: Path) -> list[str]:
     """Tests that have pytester write a module importing SQLAlchemy at its top level, without ``needs_sqlalchemy``."""
     source = path.read_text(encoding="utf-8")
-    if needs_sqlalchemy_marker(source):
+    if "make" not in source or needs_sqlalchemy_marker(source):  # three of four files: parsing each took 8 s
         return []
     tree = ast.parse(source)
     strings = {k: v.value for k, v in _assigned(tree).items() if isinstance(v, ast.Constant) and type(v.value) is str}

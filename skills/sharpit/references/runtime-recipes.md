@@ -18,6 +18,21 @@ Do not retry a busy, partial or failed read automatically, enable instrumentatio
 raw session SQL, or relax the exposure or read-only settings. PostgreSQL follows the same steps with
 `get_postgresql_report` and `postgresql_read` (`sharpit db postgres read --json`).
 
+## Read Oracle operational evidence
+
+The panel supports Oracle Database 19c and later through SQLAlchemy and python-oracledb (tested against Oracle Database
+Free). It never queries the views of the Diagnostics Pack or the Tuning Pack, `GV$`, `V$OPEN_CURSOR` or `DBA_FREE_SPACE`.
+
+1. Start with `get_oracle_report` (`sharpit db oracle report --json`). It returns the last read and never connects.
+2. Only after an explicit request or approval, run `sharpit db oracle read --json` (the `oracle_read` action, through the
+   CLI or the CLI endpoint). It takes no SQL, no schema and no server address, and answers with a summary.
+3. Read the report status and each section's scope (`INSTANCE`, `CONTAINER`, `SELECTED_SCHEMA`, `SCHEMA_QUOTA`,
+   `SESSION`), reason and hint. A missing grant on a `SYS.V_$*` or `SYS.DBA_*` view affects its own section only.
+4. Keep counters, sizes and `FORCE_MATCHING_SIGNATURE` as the exact decimal strings they are; `null` means unknown, not
+   zero. `DBA_INDEX_USAGE` is sampled: an index without a recorded use is not proved safe to drop.
+
+Do not grant privileges, use an administrative account, or retry a partial read automatically.
+
 ## Read retained advisor violations
 
 The Architecture, Database, FastAPI, REST API and Security advisors report the true `violationCount` but only up to ten
@@ -43,6 +58,8 @@ and optional `offset` and `limit` (default 100, capped at the smaller of 1000 an
 - The CLI shows no status number: it prints the message (for example "Advisor scan has been replaced. ...") and
   exits 1.
 - sharpit returns no structured source locations (`sampleLocations` is empty), though some violation texts name a module
-  and line. It returns no comparison between scans either (`violationDetails.changes` is null). After an
-  approved fix and a new approved scan, compare the findings yourself.
+  and line.
+- After an approved fix and a new approved scan, read `violationDetails.changes`: the new, resolved, unchanged and
+  unverified findings since the scan before, null after the first scan. An unverified finding is unknown, not fixed:
+  its rule failed, was skipped or lacked evidence in one of the two scans, and `notes` says why.
 - A dismissed finding is not a fixed one.

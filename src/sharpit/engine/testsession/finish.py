@@ -4,13 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sharpit.engine.advisors import http_security
 from sharpit.engine.advisors.http_security import HeaderExpectation, StatusExpectation
 from sharpit.engine.testsession import outcome, report
 from sharpit.engine.testsession.facts import SessionFacts
 from sharpit.engine.testsession.sink import HOOK_FAILURE_WARNING, report_masker
+
+if TYPE_CHECKING:
+    from sharpit.engine.testsession.runtime_gate import GateResult
 
 HOOK_FAILURE_PREFIX = HOOK_FAILURE_WARNING.partition("{")[0]
 
@@ -28,6 +31,8 @@ class GateOptions:
     http_statuses: tuple[StatusExpectation, ...] = ()
     partial_run: bool = False
     baseline: frozenset[str] | None = None  # fingerprints of the baseline in use; None: no baseline
+    secret_output: bool = False
+    runtime_gate: tuple[str, ...] = ()  # the kinds the run asked for
 
 
 def _add_http_security(
@@ -84,6 +89,11 @@ def finish(
     """Merge run facts and render the report without depending on pytest or adapter state."""
     merged = outcome.merge(parts, missing, fail_on=options.fail_on)
     _add_http_security(merged, parts, missing, options)
+    if options.runtime_gate:
+        from sharpit.engine.testsession.gate_apps import judge_session
+
+        sent = [part.runtime_gate for part in parts]  # merged first, then judged once
+        merged = replace(merged, runtime_gate=judge_session(options.runtime_gate, sent, len(missing)))
     masker = report_masker()  # an accepted finding's reason is text the test author wrote, masked like target/message
     for finding in merged.findings:
         if finding.get("reason"):
@@ -111,6 +121,7 @@ def finish(
             "failOnSeverity": options.fail_on,
             "allowUnknown": options.allow_unknown,
             "maxUnattributedPercent": options.max_unattributed,
+            "secretOutput": options.secret_output,
         },
         version=version,
         now_ms=now_ms,
@@ -118,7 +129,20 @@ def finish(
         mode="report-only" if options.report_only else "gate",
         unknown_reasons=session.unknown_reasons,
     )
+    if options.runtime_gate:
+        data["runtimeGate"] = [runtime_gate_dto(result) for result in merged.runtime_gate]
     return data, status, reasons
+
+
+def runtime_gate_dto(result: GateResult) -> dict[str, Any]:
+    return {
+        "kind": result.kind,
+        "status": result.status,
+        "reason": result.reason,
+        "affected": result.affected,
+        "callSites": list(result.call_sites),
+        "details": list(result.details),
+    }
 
 
 # `reason` is masked in memory in finish on purpose; node text is masked only at write time, so counts see clear ids

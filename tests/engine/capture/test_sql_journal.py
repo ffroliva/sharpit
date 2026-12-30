@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
+import gc
 import json
 from collections.abc import Iterator
+from types import FunctionType, ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -14,6 +17,10 @@ from fastapi import FastAPI  # noqa: E402
 from sharpit import install  # noqa: E402
 from sharpit.engine import sqla  # noqa: E402
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo, internal  # noqa: E402
+from sharpit.engine.capture.journal import RuntimeJournal  # noqa: E402
+from sharpit.engine.sqltext import Dialect  # noqa: E402
+from sharpit.engine.sqltext import effect as effect_module  # noqa: E402
+from sharpit.engine.sqltext.row_limits import MAX_SCAN_LENGTH  # noqa: E402
 
 pytestmark = pytest.mark.needs_sqlalchemy
 
@@ -77,8 +84,12 @@ def test_sql_journal_event_offered_once_per_statement_with_bootui_fields():
         "provenance",
         "batchSize",
         "callSite",
+        "rowCount",
+        "onEventLoop",
+        "sqlEffect",
     }
     assert record["source"] == "sql"
+    assert record.get("sqlEffect") == "read"
     assert record["sql"] == "select * from (select ? as n) where ? = ? or n = ?"
     assert record["failed"] is False
     assert record["provenance"] == "EXECUTION"
@@ -179,8 +190,105 @@ def test_sql_journal_event_content_is_this_exact_dict(monkeypatch: pytest.Monkey
             "provenance": "EXECUTION",
             "batchSize": 1,
             "callSite": None,
+            "rowCount": None,  # no driver known to buffer the whole result
+            "onEventLoop": None,  # no loop is known to serve the app
+            "sqlEffect": "read",
         },
     )
+
+
+def _deliver(handle: Any, statement: str, dialect: str) -> dict[str, object]:
+    from sharpit.engine.sources import dispatch  # noqa: PLC0415
+    from sharpit.engine.sqltext import dialect_of_name  # noqa: PLC0415
+
+    known = dialect_of_name(dialect)
+    assert known is not None
+    event = dispatch.SqlEvent("sqlalchemy", statement, None, False, None, 0, 1, 1, None, "c1", None, known)
+    dispatch.deliver(event, [handle.context])
+    return _records(handle)[-1]
+
+
+@pytest.mark.parametrize(
+    ("dialect", "statement", "effect"),
+    [
+        ("mysql", "select a from t", "read"),
+        ("mysql", "update t set a = 1", "write"),
+        ("mysql", "select f(a) from t", "unknown"),
+        ("mysql", "select a from t /*! FOR UPDATE */", "unknown"),
+        ("mysql", "select a from t -- c", "read"),
+        ("mysql", "select '\\' from t", "unknown"),
+        ("sqlite", "select '\\' from t", "read"),
+        ("mysql", "select a from `t`", "read"),
+        ("postgresql", "select a from `t`", "unknown"),
+        ("oracle", "select a from t", "unknown"),
+    ],
+)
+def test_the_event_says_what_the_statement_does_in_its_own_database(dialect: str, statement: str, effect: str) -> None:
+    handle, _ = _install()
+    assert _deliver(handle, statement, dialect).get("sqlEffect") == effect
+
+
+def test_the_answer_comes_from_the_statement_as_sent_and_not_from_the_text_the_event_shows() -> None:
+    """The two texts are one: the first statement's comment runs in MySQL, and the journal shows none."""
+    handle, _ = _install()
+    lock, read = (_deliver(handle, sql, "mysql") for sql in ("select a from t /*! FOR UPDATE */", "select a from t"))
+    assert lock["sql"] == read["sql"]
+    assert [lock.get("sqlEffect"), read.get("sqlEffect")] == ["unknown", "read"]
+
+
+def test_statements_that_differ_only_in_their_numbers_are_judged_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A statement with its values in the text is new each time, and only the reading of its words takes long."""
+    judged: list[str] = []
+    tokenize = effect_module._tokenize
+
+    def counted(sql: str, rules: Any) -> Any:
+        judged.append(sql)
+        return tokenize(sql, rules)
+
+    monkeypatch.setattr(effect_module, "_tokenize", counted)
+    handle, _ = _install()
+    texts = [f"select a from t{n} where b = {n} limit 10 offset {n}" for n in (1, 20, 300)]
+    assert [_deliver(handle, text, "sqlite").get("sqlEffect") for text in texts] == ["read"] * 3
+    assert len(judged) == 1
+
+
+def test_the_remembered_answers_hold_no_text_of_a_statement() -> None:
+    literal = "-".join(("kept", "nowhere", "1"))
+    effect = effect_module.remembered_effect(2)
+    assert effect(f"select a from t where b = '{literal}'", Dialect.SQLITE) == "read"
+    seen: set[int] = set()
+    held: list[Any] = [cell.cell_contents for cell in effect.__closure__ or ()]  # type: ignore[attr-defined]
+    while held:
+        thing = held.pop()
+        if id(thing) in seen or isinstance(thing, FunctionType | ModuleType | type):
+            continue
+        seen.add(id(thing))
+        assert not (isinstance(thing, str) and "kept-nowhere" in thing)
+        held.extend(gc.get_referents(thing))
+
+
+def test_a_number_in_a_name_and_the_length_of_a_number_still_count() -> None:
+    handle, _ = _install()
+    casts = [f"select cast(a as {name}) from t" for name in ("int", "int4", "int")]
+    assert [_deliver(handle, sql, "postgresql").get("sqlEffect") for sql in casts] == ["read", "unknown", "read"]
+    long = "select a from t where b = " + "1" * MAX_SCAN_LENGTH
+    assert _deliver(handle, long, "postgresql").get("sqlEffect") == "unknown"
+
+
+def test_a_paused_panel_and_every_exposure_keep_the_answer() -> None:
+    for options in ({}, {"expose_values": "FULL"}, {"mask_secrets": False}):  # METADATA_ONLY shows no text at all
+        handle, _ = _install(**options)
+        recorder = handle.context.capture.sql_trace
+        assert recorder is not None
+        recorder.set_recording(False)
+        assert _deliver(handle, "select a from t", "sqlite").get("sqlEffect") == "read", options
+
+
+def test_no_part_of_the_statement_reaches_the_event_beyond_its_text() -> None:
+    handle, _ = _install()
+    event = _deliver(handle, "select a /* note-one */ from t where b = 'value-two' and do_it(c)", "postgresql")
+    assert "note-one" not in repr(event)
+    assert "value-two" not in repr(event)
 
 
 @pytest.mark.parametrize(
@@ -211,7 +319,7 @@ def test_sql_journal_event_size_is_what_the_flat_walk_charges(
         "sqlalchemy", "select 1", None, True, 4, 0, 7, 1, None, None, None, Dialect.SQLITE
     )  # fmt: skip
     built, size, loss_start = dispatch._journal_event(  # pyright: ignore[reportPrivateUsage]
-        handle.context, recorder, event, "select ?", request, "worker-7", site
+        handle.context, recorder, event, "select ?", request, "worker-7", site, "unknown"
     )
     assert built["traceId"] == trace_id
     assert size == _flat(built)[1]
@@ -231,6 +339,43 @@ def _event(**fields: Any) -> Any:
         "dialect": Dialect.SQLITE,
     }  # fmt: skip
     return dispatch.SqlEvent(**(values | fields))
+
+
+def _engine(driver: str) -> Any:
+    return SimpleNamespace(dialect=SimpleNamespace(name="postgresql", driver=driver))
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({"engine": _engine("psycopg")}, 700),
+        ({"engine": _engine("asyncpg")}, 700),
+        ({"engine": _engine("pymysql")}, 700),
+        ({"engine": _engine("psycopg"), "rowcount": 0}, 0),
+        ({"engine": _engine("psycopg"), "sql": "with t as (select 1) select * from t"}, 700),
+        ({"engine": _engine("psycopg"), "rowcount": -1}, None),
+        ({"engine": _engine("pymysql"), "rowcount": 2**64 - 1}, None),
+        ({"engine": _engine("psycopg"), "sql": "update t set a = 1"}, None),
+        ({"engine": _engine("psycopg"), "error": RuntimeError("boom")}, None),
+        ({"engine": _engine("psycopg"), "executemany": True, "batch_size": 2}, None),
+        ({"engine": _engine("oracledb"), "rowcount": 0}, None),
+        ({"engine": None}, None),
+    ],
+    ids=[
+        "psycopg", "asyncpg", "pymysql", "empty", "with", "server-side", "unbuffered-pymysql", "update", "failed",
+        "batch", "unlisted-driver", "no-engine",
+    ],
+)  # fmt: skip
+def test_sql_journal_row_count_is_only_what_a_buffering_driver_returned_for_a_select(
+    fields: dict[str, Any], expected: int | None
+):
+    """A driver that is not listed may report 0 before its first fetch, so its count is unknown, never zero."""
+    from sharpit.engine.sources import dispatch  # noqa: PLC0415
+    from sharpit.engine.sqltext import Dialect  # noqa: PLC0415
+
+    handle, _ = _install()
+    dispatch.deliver(_event(**({"rowcount": 700, "dialect": Dialect.POSTGRESQL} | fields)), [handle.context])
+    assert _records(handle)[0].get("rowCount", "absent") == expected
 
 
 # ported: PausedPanelPublishingTests.aPausedOrIdleSqlTracePanelKeepsPublishingStatementsAndConnections
@@ -298,6 +443,40 @@ def test_sql_journal_a_raising_offer_still_records_the_trace_row_and_is_not_an_s
     assert "sql journal" in caplog.text
 
 
+@pytest.mark.parametrize("suspended", [False, True], ids=["source not configured", "journal suspended"])
+def test_sql_journal_a_journal_that_takes_no_sql_costs_no_event_and_counts_the_refusal(
+    monkeypatch: pytest.MonkeyPatch, suspended: bool
+):
+    from sharpit.engine.sources import dispatch  # noqa: PLC0415
+
+    handle, engine = _install(("sql",) if suspended else ("orm",))
+    journal = handle.context.capture.journal
+    if suspended:
+        journal.suspend()
+    build, built = dispatch._journal_event, []  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(dispatch, "_journal_event", lambda *args: built.append(args) or build(*args))
+    _run(engine)
+    _run(engine)
+    assert journal.status()["dropped"] == {"sql": 2}
+    assert journal.status()["recorded"] == {}
+    assert len(handle.context.capture.sql_trace.rows()) == 2
+    assert built == []
+
+
+@pytest.mark.parametrize("state", ["idle", "lock held", "copying"])
+def test_sql_journal_a_refusal_is_counted_as_offer_flat_counts_it(state: str):
+    def dropped(refuse: Any) -> dict[str, int]:
+        journal = RuntimeJournal(sources=("orm",))
+        journal._copying.active = state == "copying"  # pyright: ignore[reportPrivateUsage]
+        with journal._lock if state == "lock held" else contextlib.nullcontext():  # pyright: ignore[reportPrivateUsage]
+            refuse(journal)
+        return journal.status()["dropped"]
+
+    offered = dropped(lambda journal: journal.offer_flat({"source": "sql"}, 9, 0, False))
+    assert offered == ({"sql": 1} if state == "idle" else {"reentrant": 1})
+    assert dropped(lambda journal: journal.count_refused("sql")) == offered
+
+
 def test_sql_journal_event_request_id_only_for_a_request_of_its_own_context():
     """The context check in ``_journal_event`` itself: routing already guarantees it, the event does not rely on it."""
     from sharpit.engine.sources import dispatch  # noqa: PLC0415
@@ -306,9 +485,9 @@ def test_sql_journal_event_request_id_only_for_a_request_of_its_own_context():
     recorder = handle.context.capture.sql_trace
     other = RequestInfo("r-other", "another-context", "GET", "/x", None, 0, None)
     own = RequestInfo("r-own", handle.context.context_id, "GET", "/x", None, 0, None)
-    built, _, _ = dispatch._journal_event(handle.context, recorder, _event(), "select ?", other, "t", None)  # pyright: ignore[reportPrivateUsage]
+    built, _, _ = dispatch._journal_event(handle.context, recorder, _event(), "select ?", other, "t", None, "read")  # pyright: ignore[reportPrivateUsage]
     assert built["requestId"] is None
-    built, _, _ = dispatch._journal_event(handle.context, recorder, _event(), "select ?", own, "t", None)  # pyright: ignore[reportPrivateUsage]
+    built, _, _ = dispatch._journal_event(handle.context, recorder, _event(), "select ?", own, "t", None, "read")  # pyright: ignore[reportPrivateUsage]
     assert built["requestId"] == "r-own"
 
 
@@ -332,6 +511,6 @@ def test_the_loss_start_the_sql_producer_hands_the_ring_is_the_one_the_ring_woul
             REQUEST.reset(token)
     ring = journal._events  # pyright: ignore[reportPrivateUsage]
     assert len(ring) == 1
-    event, _, at, started = ring[0]
+    event, _, at, started, _ = ring[0]
     assert started == _started(event, at)
     assert (started > 0) is in_request

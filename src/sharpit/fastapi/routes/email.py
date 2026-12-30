@@ -8,6 +8,7 @@ from starlette.routing import BaseRoute, Route
 
 from sharpit.engine.capture.mailview import clear_emails, email_message, email_report, render_eml
 from sharpit.engine.headers import security_headers
+from sharpit.engine.outgoing import outgoing
 from sharpit.fastapi.http import error, json_response
 
 
@@ -31,7 +32,7 @@ def build_routes(ctx: Any, _host_app: Any = None) -> list[BaseRoute]:
         if message is None:
             return error(404, f"email {email_id} not found")
         return Response(
-            render_eml(message).encode("utf-8"),
+            render_eml(outgoing(message, ctx.masker)).encode("utf-8"),
             media_type="message/rfc822",
             headers={
                 **dict(security_headers("api")),

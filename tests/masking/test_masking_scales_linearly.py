@@ -7,13 +7,12 @@ A new heuristic only has to survive these generators to ship; add the input that
 
 from __future__ import annotations
 
-import gc
-import sys
-import time
 from collections.abc import Callable
 from functools import partial
 
 import pytest
+from tests import scaling
+from tests.scaling import Entry, _step, assert_linear
 
 from sharpit.engine import masking, sqltext
 from sharpit.engine.capture.sqlscan import normalize, shown
@@ -25,12 +24,6 @@ from sharpit.engine.sqltext import Dialect, read_chain, render
 MASKER = Masker(Exposure.MASKED, True)
 SIZES = (4_000, 8_000, 16_000, 32_000)
 SCAN_SIZES = (5_000, 10_000, 19_900)  # past the scan's limit of 20,000 a step is flat by construction
-REPEATS = 3
-ATTEMPTS = 3
-MAX_STEP = 3
-MAX_SECONDS = 1
-MIN_SAMPLE_SECONDS = 0.05
-FLOOR_SECONDS = 0.001  # below this a ratio is scheduler noise
 ESCAPED_QUOTE = '\\"'
 
 
@@ -60,6 +53,15 @@ GENERATORS: dict[str, Callable[[int], str]] = {
     "bearer-chain": _repeat("bearer token "),
     "jwt-prefix": _repeat("eyJ"),
     "pem-prefix": _repeat("=BEGIN "),
+    "pem-markers": _repeat("BEGIN PRIVATE" + " KEY "),
+    "pem-ends": _repeat("PRIVATE" + " KEY"),
+    "pem-open-ends": _repeat("END PRIVATE" + " KEY a"),
+    "key-prefixes": _repeat("ask_test_"),
+    "aws-prefixes": _repeat("xAKIA"),
+    # a word that ends like a prefix, then what the search for a key inside it meets
+    "key-prefixes-aws": _repeat("ask_test_XAKIA"),
+    "key-prefix-aws-run": lambda size: "ask_test_X" + "AKIA" * (size // 4),
+    "key-prefix-aws-words": lambda size: "ask_test_" + ("XAK" + "IAQRSTQRSTQRSTQRST_") * (size // 22),
     "mixed": _repeat('"k":[ \\" [SQL: eyJ BEGIN token "1 '),
     # a quoted name is the one place the scan's output keeps a run of spaces
     "quoted-name-spaces": lambda size: "SELECT 1, `" + " " * size + "`",
@@ -106,9 +108,9 @@ def _pair_substitution(text: str) -> str:
     return tracked.text
 
 
-Entry = Callable[[str], object]
 ENTRY_POINTS: dict[str, Entry] = {
     "mask_text": MASKER.mask_text,
+    "more": masking.more,
     "mask_error": lambda text: mask_error(MASKER, text, Dialect.POSTGRESQL),
     "pair_substitution": _pair_substitution,
     "mask_spans": MASKER.mask_spans,
@@ -141,54 +143,6 @@ _NORMALIZE = partial(normalize, dialect=Dialect.POSTGRESQL)
 SCAN_ENTRY_POINTS: dict[str, Callable[[int], Entry]] = {"normalize": lambda _size: _NORMALIZE, "shown": _shown_at}
 
 
-def _seconds(entry: Entry, text: str) -> float:
-    best = float("inf")
-    for repeat in range(REPEATS):
-        runs = 0
-        started = time.process_time()
-        while (spent := time.process_time() - started) < MIN_SAMPLE_SECONDS:  # the clock ticks every 15.6 ms on Windows
-            runs += 1
-            entry(f"{text} {repeat} {runs}")  # unique: past the normaliser's cache
-        best = min(best, spent / runs)
-    return best
-
-
-def _step(
-    entry_at: Callable[[int], Entry], make: Callable[[int], str], size: int, half: float | None = None
-) -> tuple[float, float]:
-    """Return the minimum ratio and full-size sample; ``half`` reuses the prior step's full-size sample."""
-    half_entry, full_entry = entry_at(size // 2), entry_at(size)
-    step = float("inf")
-    minimum_full = float("inf")
-    for attempt in range(ATTEMPTS):
-        half_seconds = half if attempt == 0 and half is not None else _seconds(half_entry, make(size // 2))
-        full = _seconds(full_entry, make(size))
-        minimum_full = min(minimum_full, full)
-        step = min(step, (full + FLOOR_SECONDS) / (half_seconds + FLOOR_SECONDS))
-        if step < MAX_STEP:
-            break
-    return step, minimum_full
-
-
-def _assert_linear(entry_at: Callable[[int], Entry], make: Callable[[int], str], sizes: tuple[int, ...]) -> None:
-    assert sizes, "sizes must not be empty"
-    gc_was_on = gc.isenabled()
-    gc.disable()
-    try:
-        half = None
-        previous_size = 0
-        largest = 0.0
-        for size in sizes:  # smallest first: a quadratic pass fails before it runs into the test timeout
-            step, largest = _step(entry_at, make, size, half if size // 2 == previous_size else None)
-            half = largest
-            previous_size = size
-            assert step < MAX_STEP, f"{size} chars cost {step:.1f}x the half size"
-    finally:
-        if gc_was_on:
-            gc.enable()
-    assert largest < MAX_SECONDS
-
-
 def test_each_size_is_measured_once_per_attempt(monkeypatch: pytest.MonkeyPatch) -> None:
     measured: list[int] = []
 
@@ -196,8 +150,8 @@ def test_each_size_is_measured_once_per_attempt(monkeypatch: pytest.MonkeyPatch)
         measured.append(len(text))
         return 0.01
 
-    monkeypatch.setattr(sys.modules[__name__], "_seconds", seconds)
-    _assert_linear(lambda _size: lambda _text: None, lambda size: "x" * size, SIZES[1:])
+    monkeypatch.setattr(scaling, "_seconds", seconds)
+    assert_linear(lambda _size: lambda _text: None, lambda size: "x" * size, SIZES[1:])
 
     assert measured == list(SIZES)
 
@@ -209,8 +163,8 @@ def test_non_doubling_scan_step_measures_its_own_half(monkeypatch: pytest.Monkey
         measured.append(len(text))
         return 0.01
 
-    monkeypatch.setattr(sys.modules[__name__], "_seconds", seconds)
-    _assert_linear(lambda _size: lambda _text: None, lambda size: "x" * size, SCAN_SIZES)
+    monkeypatch.setattr(scaling, "_seconds", seconds)
+    assert_linear(lambda _size: lambda _text: None, lambda size: "x" * size, SCAN_SIZES)
 
     assert measured[-2:] == [9_950, 19_900]
 
@@ -223,7 +177,7 @@ def test_a_retry_measures_both_sizes_fresh(monkeypatch: pytest.MonkeyPatch) -> N
         measured.append(len(text))
         return next(durations)
 
-    monkeypatch.setattr(sys.modules[__name__], "_seconds", seconds)
+    monkeypatch.setattr(scaling, "_seconds", seconds)
     _step(lambda _size: lambda _text: None, lambda size: "x" * size, 1_600, half=0.01)
 
     assert measured == [1_600, 800, 1_600]
@@ -243,10 +197,10 @@ def test_a_planted_quadratic_entry_still_fails(monkeypatch: pytest.MonkeyPatch) 
         entry(text)
         return 0.1 if len(text) > 1_600 else 0.01
 
-    monkeypatch.setattr(sys.modules[__name__], "_seconds", seconds)
+    monkeypatch.setattr(scaling, "_seconds", seconds)
 
     with pytest.raises(AssertionError, match="3200 chars cost .* the half size"):
-        _assert_linear(lambda _size: quadratic, lambda size: "x" * size, (800, 1_600, 3_200))
+        assert_linear(lambda _size: quadratic, lambda size: "x" * size, (800, 1_600, 3_200))
 
     assert measured == [400, 800, 1_600, 3_200, 1_600, 3_200, 1_600, 3_200]
 
@@ -263,27 +217,80 @@ def test_retry_carries_the_minimum_full_sample_forward(monkeypatch: pytest.Monke
             return 0.04
         return 0.01
 
-    monkeypatch.setattr(sys.modules[__name__], "_seconds", seconds)
+    monkeypatch.setattr(scaling, "_seconds", seconds)
 
     with pytest.raises(AssertionError, match="1600 chars cost .* the half size"):
-        _assert_linear(lambda _size: lambda _text: None, lambda size: "x" * size, (400, 800, 1_600))
+        assert_linear(lambda _size: lambda _text: None, lambda size: "x" * size, (400, 800, 1_600))
 
 
 def test_step_rejects_empty_sizes() -> None:
     with pytest.raises(AssertionError, match="sizes"):
-        _assert_linear(lambda _size: lambda _text: None, lambda size: "x" * size, ())
+        assert_linear(lambda _size: lambda _text: None, lambda size: "x" * size, ())
 
 
 def test_overlapping_hidden_spans_are_written_once() -> None:
     """Direct, and far past ``SIZES``: writing a span again is a ``memset``, too cheap to see under the scan's cost."""
-    _assert_linear(_flags_at, GENERATORS["closers"], (200_000,))
+    assert_linear(_flags_at, GENERATORS["closers"], (200_000,))
 
 
 @pytest.mark.parametrize("entry", ENTRY_POINTS)
 @pytest.mark.parametrize("generator", GENERATORS)
 def test_masking_scales_linearly(entry: str, generator: str) -> None:
     run = ENTRY_POINTS[entry]
-    _assert_linear(lambda _size: run, GENERATORS[generator], SIZES[1:])
+    assert_linear(lambda _size: run, GENERATORS[generator], SIZES[1:])
+
+
+# each login row holds an ``@``: without one the pass does not read the text at all
+LAST_PASS_SIZES = (16_000, 32_000, 64_000)
+LAST_PASS_GENERATORS: dict[str, Callable[[int], str]] = {
+    "quoted-parts": lambda size: "a@b jdbc:oracle:thin:" + '/"a"' * (size // 4),
+    "open-quotes": lambda size: "a@b jdbc:oracle:thin:" + '/" ' * (size // 3),
+    "at-signs": lambda size: "jdbc:oracle:thin:" + "@" * size,
+    "drivers": lambda size: "a@b oracle" + "jdbc:" * (size // 5),
+    "logins": _repeat("jdbc:oracle:thin:a/b@c "),
+    "long-driver": lambda size: "a@b oracle jdbc:" + "a" * size,
+    "scheme-logins": _repeat("oracle://a/b@c "),
+    "long-user": lambda size: "a@b oracle://" + "a" * size,
+    "scheme-colons": lambda size: "a@b " + "oracle://a:" * (size // 11),
+    "scheme-quotes": lambda size: "a@b " + 'oracle://"a ' * (size // 12),
+    "scheme-queries": _repeat("oracle://a/b?c=d@e"),
+    "no-logins": _repeat("jdbc:oracle:thin:/@"),
+    "closed-strings": _repeat('jdbc:oracle:thin:a/b@c","'),
+    "encoded-at-signs": _repeat("jdbc:oracle:thin:a/b%40"),
+    "masked-ends": _repeat("jdbc:oracle:thin:a/b****** "),
+    "assessment-names": _repeat("bootui-assessment-id"),
+    "assessment-pairs": _repeat('bootui-assessment-id":"'),
+    "assessment-spaces": lambda size: "bootui-assessment-id" + " " * size,
+    "nexus-names": _repeat("vulnerabilities_nexus_iq_username"),
+    "nexus-pairs": _repeat("vulnerabilities_nexus_iq_username: a\n"),
+    "nexus-spaces": lambda size: "vulnerabilities_nexus_iq_username" + " " * size,
+    "dialects": lambda size: "a@b " + "oracle+a" * (size // 8),
+}
+
+
+@pytest.mark.parametrize("entry", [MASKER.mask_text, masking.is_secret_value], ids=["mask_text", "is_secret_value"])
+@pytest.mark.parametrize("generator", LAST_PASS_GENERATORS)
+def test_the_last_passes_scale_linearly(entry: Entry, generator: str) -> None:
+    assert_linear(lambda _size: entry, LAST_PASS_GENERATORS[generator], LAST_PASS_SIZES)
+
+
+ENCODED_URL_GENERATORS: dict[str, Callable[[int], str]] = {
+    "encoded-scheme-run": lambda size: "/" + "a%3A%2F%2F" * (size // 10) + "u%3Apa%2Fpw%40h%2Fd",
+    "encoded-authority-delimiters": lambda size: "/postgresql%3A%2F%2Fu%3A" + "a%2F" * (size // 4) + "%40h%2Fd",
+    "encoded-scheme-segments": lambda size: "/%3A%2F%2Fu%3Apa%2F" * (size // 17) + "%40h",
+    "encoded-scheme-no-colon": lambda size: "/postgresql%3A%2F%2F" + "a%2F" * (size // 4) + "%40h%2Fd",
+    "encoded-scheme-no-at": lambda size: "/postgresql%3A%2F%2Fu%3A" + "a%2F" * (size // 4),
+}
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [MASKER.mask_path, MASKER.mask_request_path, MASKER.mask_path_every_matrix, MASKER.mask_text],
+    ids=["mask_path", "mask_request_path", "mask_path_every_matrix", "mask_text"],
+)
+@pytest.mark.parametrize("generator", ENCODED_URL_GENERATORS)
+def test_encoded_url_authority_scales_linearly(entry: Entry, generator: str) -> None:
+    assert_linear(lambda _size: entry, ENCODED_URL_GENERATORS[generator], LAST_PASS_SIZES)
 
 
 def _cause_chain(size: int) -> BaseException:
@@ -327,10 +334,10 @@ WALKS: dict[str, Callable[[int], Entry]] = {
 @pytest.mark.parametrize("walk", WALKS)
 def test_the_exception_walk_scales_linearly(walk: str) -> None:
     """A long ``__cause__``/``__context__`` chain and a wide group: the walk is bounded, so each step stays flat."""
-    _assert_linear(WALKS[walk], lambda _size: "", SIZES)
+    assert_linear(WALKS[walk], lambda _size: "", SIZES)
 
 
 @pytest.mark.parametrize("entry", SCAN_ENTRY_POINTS)
 @pytest.mark.parametrize("generator", GENERATORS)
 def test_the_scan_scales_linearly(entry: str, generator: str) -> None:
-    _assert_linear(SCAN_ENTRY_POINTS[entry], GENERATORS[generator], SCAN_SIZES)
+    assert_linear(SCAN_ENTRY_POINTS[entry], GENERATORS[generator], SCAN_SIZES)

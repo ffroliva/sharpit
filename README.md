@@ -76,7 +76,7 @@ or `SHARPIT_ENABLED=ON`. A plain `uvicorn app:app`, or `uvicorn.run(..., reload=
 
 ![sharpit overview](https://raw.githubusercontent.com/ffroliva/sharpit/main/ui/tests/e2e/screenshots/overview-light.png)
 
-**What you get:** 47 panels. Change a logger's level while the app runs, spot N+1 queries per route, and scan your
+**What you get:** 45 panels. Change a logger's level while the app runs, spot N+1 queries per route, and scan your
 installed packages for known vulnerabilities when you ask for it. Every panel in light and dark:
 [screenshot catalog](https://github.com/ffroliva/sharpit/blob/main/docs/screenshots.md).
 
@@ -84,7 +84,7 @@ installed packages for known vulnerabilities when you ask for it. Every panel in
 swallows an exception, and runs the REST API advisor over your routes. When capture cannot see enough to judge, the
 run fails closed.
 
-> **Status: alpha (0.12.0, FastAPI and Starlette console; Flask supported for test gates — [example](https://github.com/ffroliva/sharpit/blob/main/examples/flask_sample/app.py)).** Django is not supported. See [CHANGELOG.md](https://github.com/ffroliva/sharpit/blob/main/CHANGELOG.md).
+> **Status: alpha (0.13.0, FastAPI and Starlette console; Flask supported for test gates — [example](https://github.com/ffroliva/sharpit/blob/main/examples/flask_sample/app.py)).** Django is not supported. See [CHANGELOG.md](https://github.com/ffroliva/sharpit/blob/main/CHANGELOG.md).
 
 ## Security
 
@@ -101,8 +101,8 @@ run fails closed.
 - Secret-looking names and values are masked by default. Showing them takes an explicit switch
   (`SHARPIT_EXPOSE_VALUES=FULL`, or SQL parameter capture), and sharpit warns at startup when one is on. URLs that
   carry userinfo, such as DSN keys, are masked too.
-- Reading a panel makes no network call, writes no file and changes no logger level. Network calls happen only in two
-  actions you trigger: the vulnerability scan (OSV and EPSS) and the GitHub refresh.
+- Reading a panel makes no network call, writes no file and changes no logger level. Network calls happen only in one
+  action you trigger: the vulnerability scan (OSV and EPSS).
 - If an app ships with `sharpit.install(app)` still in it, a `prod` or `production` profile, or no dev signal, makes
   sharpit inert: every path under `/sharpit` answers 404 and no listener is attached. A test pins this behaviour.
 
@@ -126,7 +126,7 @@ See the [Safety model](https://ffroliva.github.io/sharpit/safety/) and the
 | Configuration | Every setting and the source it came from (pydantic-settings), with secrets masked |
 | Routes | Every route with its handler and dependency providers; the REST API advisor |
 | SQL | Every statement from SQLAlchemy (sync and async) or raw `sqlite3`, with the request that ran it; N+1 candidates per route and the slowest statement |
-| Databases | PostgreSQL and MySQL panels read on request, Alembic migrations, SQLAlchemy models |
+| Databases | PostgreSQL, MySQL and Oracle panels read on request, Alembic migrations, SQLAlchemy models |
 | Requests and errors | HTTP exchanges, unhandled exceptions and swallowed exceptions; Live Activity over the bounded runtime journal |
 | Runtime | Health checks, connection pools, transaction-aware request insights, and loggers whose level you can change while the app runs |
 | Security | The security advisor, per-route authentication schemes, an HTTP security header and CORS probe, OSV/EPSS vulnerability assessment, and opt-in request-value security-sink checks for commands, file paths, SQL and observed outbound URLs (see [Security](#security)) |
@@ -177,7 +177,8 @@ pytest --sharpit --sharpit-baseline=sharpit-baseline.json         # in CI: only 
 
 - **Report-only** (`--sharpit-report-only`, ini `sharpit_report_only = true`) runs every gate and advisor and writes the
   report, but findings do not fail tests or the session. An unknown reason still exits 1 unless
-  `--sharpit-allow-unknown`: report-only relaxes findings, never blindness.
+  `--sharpit-allow-unknown`: report-only relaxes findings, never blindness. A named baseline that cannot be used always
+  exits 1.
 - **Baselines** match findings by fingerprint. A listed finding is `existing` and never fails, an unlisted one is `new`
   and gates as usual. A listed test-runtime finding not seen is `fixed` only when its test ran and completed, the run's
   evidence was whole and the test no longer shows it; otherwise it is `inconclusive`, with its reason in
@@ -340,16 +341,17 @@ check your running application.
 
 ## How close to BootUI
 
-sharpit ports BootUI feature by feature: 0.6.0 targets BootUI 2.3.0, 0.7.0 targets BootUI 2.4.0, and 0.8.0 targets BootUI 2.5.0; 0.9.0 stays on BootUI 2.5.0 and closes recorded gaps, 0.11.0 ports BootUI 2.6.0 changes, and 0.12.0 ports BootUI 2.7.0 changes.
+sharpit ports BootUI feature by feature: 0.6.0 targets BootUI 2.3.0, 0.7.0 targets BootUI 2.4.0, and 0.8.0 targets BootUI 2.5.0; 0.9.0 stays on BootUI 2.5.0 and closes recorded gaps, 0.11.0 ports BootUI 2.6.0 changes, 0.12.0 ports BootUI 2.7.0 changes, and 0.13.0 ports BootUI 2.8.0 changes.
 
-| | sharpit 0.5.0 | sharpit 0.6.0 | sharpit 0.7.0 | sharpit 0.8.0 | sharpit 0.9.0 | sharpit 0.10.0 | sharpit 0.11.0 | sharpit 0.12.0 | BootUI 2.3.0 | BootUI 2.4.0 | BootUI 2.5.0 |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| MCP/CLI tools | 54 | 71 | 71 | 73 | 73 | 74 | 74 | 74 | 116 | 116 | 116 |
-| Tools under BootUI's exact names | 45 | 62 | 62 | 64 | 64 | 65 | 65 | 65 | - | - | - |
-| Panels | 31 | 48 (46 listed in the console) | 48 (46 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 65 (Spring) | 65 (Spring) | 65 (Spring) |
-| Runtime insight kinds that evaluate | none | 8 of 28 registered | 10 of 28 registered | 11 of 29 registered | 11 of 29 registered | 11 of 29 registered | 12 of 29 registered | 12 of 29 registered | 28 | 28 | 29 |
-| Applicable BootUI GET fixture cases served | not measured | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 41 across 38 routes (5 shape-identical, 36 partial) | 42 across 39 routes (5 shape-identical, 37 partial) | 42 across 39 routes (5 shape-identical, 37 partial) | 65 | not captured | 56 |
+| | sharpit 0.5.0 | sharpit 0.6.0 | sharpit 0.7.0 | sharpit 0.8.0 | sharpit 0.9.0 | sharpit 0.10.0 | sharpit 0.11.0 | sharpit 0.12.0 | sharpit 0.13.0 | BootUI 2.3.0 | BootUI 2.4.0 | BootUI 2.5.0 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| MCP/CLI tools | 54 | 71 | 71 | 73 | 73 | 74 | 74 | 74 | 79 | 116 | 116 | 116 |
+| Tools under BootUI's exact names | 45 | 62 | 62 | 64 | 64 | 65 | 65 | 65 | 62 | - | - | - |
+| Panels | 31 | 48 (46 listed in the console) | 48 (46 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 49 (47 listed in the console) | 47 (45 listed in the console) | 65 (Spring) | 65 (Spring) | 65 (Spring) |
+| Runtime insight kinds that evaluate | none | 8 of 28 registered | 10 of 28 registered | 11 of 29 registered | 11 of 29 registered | 11 of 29 registered | 12 of 29 registered | 12 of 29 registered | 23 of 31 registered | 28 | 28 | 29 |
+| Applicable BootUI GET fixture cases served | not measured | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 41 across 38 routes (5 shape-identical, 36 partial) | 42 across 39 routes (5 shape-identical, 37 partial) | 42 across 39 routes (5 shape-identical, 37 partial) | 41 across 38 routes (5 shape-identical, 36 partial) | 65 | not captured | 56 |
 
+The sharpit 0.13.0 column describes the 0.13.0 release. Its tool names are counted against the BootUI 2.5.0 fixture, like those of the 0.12.0 column, not against the tools of 2.8.0.
 The sharpit 0.12.0 column describes the 0.12.0 release, counted the same way as the 0.11.0 column: BootUI 2.5.0 tool names (unchanged in 2.7.0) and the route cases in
 `tests/parity/routes_status.json`.
 The increase from 33 to 41 in 0.10.0 reflects an inventory
@@ -377,8 +379,8 @@ security headers your responses actually carry, and the vulnerability scan check
 **Which frameworks are supported?** The console runs in FastAPI and Starlette apps. The pytest gates also run against
 Flask apps. Django is not supported.
 
-**Which databases does it trace?** SQLAlchemy 2.0 (sync and async engines) and raw `sqlite3`. PostgreSQL and MySQL
-engines get their own panels. See [SQL sources](https://ffroliva.github.io/sharpit/sql-sources/).
+**Which databases does it trace?** SQLAlchemy 2.0 (sync and async engines) and raw `sqlite3`. PostgreSQL, MySQL
+and Oracle engines get their own panels. See [SQL sources](https://ffroliva.github.io/sharpit/sql-sources/).
 
 **Does it work with AI coding agents?** Yes. The MCP endpoint at `/sharpit/api/mcp` is off until
 `SHARPIT_MCP_ENABLED=ON`; the `sharpit` CLI works from any agent that can run a shell command.

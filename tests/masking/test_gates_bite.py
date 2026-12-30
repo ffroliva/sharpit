@@ -18,8 +18,10 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import types
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import fields
 from functools import cache
 from pathlib import Path
@@ -28,6 +30,7 @@ from typing import NamedTuple
 import pytest
 from tests.masking import mutant_worker, sql_corpus
 from tests.masking import test_statement_surfaces as gates
+from tests.masking.scratch_tree import copied, forget_bytecode, restored, run_node, shared_copy, sources
 
 from sharpit.engine import sqltext
 from sharpit.engine.capture import sqlscan, sqltrace
@@ -263,39 +266,95 @@ MUTANTS: dict[str, Mutant] = {
 def _scratch_copy(tmp: Path) -> Path:
     """A copy of the ``sharpit`` package, without the built UI: the only tree a mutation is ever applied to."""
     package = Path(sqltrace.__file__).resolve().parents[2]
-    copy = tmp / "src" / "sharpit"
-    shutil.copytree(package, copy, ignore=shutil.ignore_patterns("__pycache__", "static"))
-    return copy
+    return copied(package, tmp / "src" / "sharpit")
 
 
-def _mutate(copy: Path, mutant: Mutant) -> Path:
-    """Apply ``mutant`` to ``copy``: the lexer unless it names a module, which is found by name, never by path.
+def _relative_module(mutant: Mutant) -> Path:
+    """The module ``mutant`` edits, under the package: the lexer unless it names one, found by name, never by path.
 
     ``sqlscan.py`` forwards since Task 11, so ``sqltrace.normalize.__module__`` is no longer the lexer's address.
-    Returns the file written, so a test can tell it is a module the entry points run.
     """
     package = Path(sqltrace.__file__).resolve().parents[2]
     lexer = Path(importlib.import_module(LEXER_MODULE).__file__ or "").resolve().relative_to(package)
-    relative = Path(mutant.module) if mutant.module else lexer
+    return Path(mutant.module) if mutant.module else lexer
+
+
+def _mutate(copy: Path, mutant: Mutant) -> Path:
+    """Apply ``mutant`` to ``copy``; returns the file written, to compare with the modules the entry points run."""
+    relative = _relative_module(mutant)
     target = copy / relative
     source = target.read_text(encoding="utf-8")
     assert source.count(mutant.anchor) == 1, f"anchor not found exactly once in {relative}: {mutant.anchor!r}"
     target.write_text(source.replace(mutant.anchor, mutant.replacement), encoding="utf-8")
+    forget_bytecode(target)
     return target
+
+
+_mutant_workers: dict[Path, subprocess.Popen[str]] = {}
+
+
+def _mutant_worker_of(tree: Path) -> subprocess.Popen[str]:
+    if tree not in _mutant_workers:
+        _mutant_workers[tree] = subprocess.Popen(
+            [sys.executable, "-m", "tests.masking.mutant_worker"],
+            cwd=ROOT,
+            env=_worker_env(tree.parent),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
+    return _mutant_workers[tree]
+
+
+def _stop_mutant_worker(tree: Path) -> None:
+    if worker := _mutant_workers.pop(tree, None):
+        worker.kill()  # it may be busy after an interrupt, and holds nothing to save
+        worker.communicate()
+
+
+@pytest.fixture(scope="module")
+def mutant_tree(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    """The scratch copy one worker's mutants take turns on (``_planted``), keeping its pristine bytecode.
+
+    A tree per mutant cost a copy of the package, and a compile of every module its subprocess imports.
+    """
+    package = Path(sqltrace.__file__).resolve().parents[2]
+    with shared_copy(package, tmp_path_factory.mktemp("mutants") / "src" / "sharpit") as copy:
+        try:
+            yield copy
+        finally:
+            _stop_mutant_worker(copy)
+
+
+@contextmanager
+def _planted(tree: Path, mutant: Mutant) -> Iterator[Path]:
+    """``mutant`` applied to ``tree`` for one run, then the module's own bytes put back; yields the ``src`` folder."""
+    with restored(tree / _relative_module(mutant)):
+        _mutate(tree, mutant)
+        yield tree.parent
 
 
 def _worker_env(src: Path) -> dict[str, str]:
     return {**os.environ, "PYTHONPATH": str(src), "SHARPIT_MUTANT_SRC": str(src), "PYTHONDONTWRITEBYTECODE": "1"}
 
 
-def _run_worker(src: Path, surface: str, seeds: tuple[int, ...] = SEEDS) -> dict[str, int]:
-    spec = json.dumps({"surface": surface, "rows": ROWS, "seeds": seeds})
-    done = subprocess.run(
-        [sys.executable, "-m", "tests.masking.mutant_worker", spec],
-        cwd=ROOT, env=_worker_env(src), capture_output=True, text=True, check=False, timeout=100,
-    )  # fmt: skip
-    assert done.returncode == 0, done.stderr[-2000:]
-    return json.loads(done.stdout.strip().splitlines()[-1])
+def _run_worker(tree: Path, surface: str, gate: str, seeds: tuple[int, ...] = SEEDS) -> int:
+    worker = _mutant_worker_of(tree)
+    assert worker.stdin is not None
+    assert worker.stdout is not None
+    limit = threading.Timer(100, worker.kill)
+    limit.start()
+    try:
+        worker.stdin.write(json.dumps({"surface": surface, "rows": ROWS, "seeds": seeds, "gate": gate}) + "\n")
+        worker.stdin.flush()
+        reply = worker.stdout.readline()
+    finally:
+        limit.cancel()
+    if not reply:
+        _stop_mutant_worker(tree)
+    assert reply, f"mutant_worker ended on {surface}"
+    return json.loads(reply)
 
 
 @cache
@@ -303,23 +362,22 @@ def _base(surface: str, seeds: tuple[int, ...] = SEEDS) -> dict[str, int]:
     return mutant_worker.counts(surface, mutant_worker.rows_for(surface, ROWS, seeds))
 
 
-def _kill(mutant: Mutant, tmp: Path, seeds: tuple[int, ...] = SEEDS) -> tuple[int, int]:
+def _kill(mutant: Mutant, tree: Path, seeds: tuple[int, ...] = SEEDS) -> tuple[int, int]:
     """The failing-row count of the mutant's gate: unmutated, then mutated."""
-    copy = _scratch_copy(tmp)
-    _mutate(copy, mutant)
-    return _base(mutant.surface, seeds)[mutant.gate], _run_worker(tmp / "src", mutant.surface, seeds)[mutant.gate]
+    with _planted(tree, mutant):
+        return _base(mutant.surface, seeds)[mutant.gate], _run_worker(tree, mutant.surface, mutant.gate, seeds)
 
 
 def test_each_mutant_runs_on_an_otherwise_pristine_tree(tmp_path: Path) -> None:
     package = Path(sqltrace.__file__).resolve().parents[2]
     copy = _scratch_copy(tmp_path)
     target = _mutate(copy, MUTANTS["array_space"]).relative_to(copy)
-    expected = {
-        path.relative_to(package): path.read_bytes()
-        for path in package.rglob("*")
-        if path.is_file() and "__pycache__" not in path.parts and "static" not in path.parts
+    expected = sources(package)
+    actual = {
+        path.relative_to(copy): path.read_bytes()
+        for path in copy.rglob("*")
+        if path.is_file() and path.suffix != ".pyc"
     }
-    actual = {path.relative_to(copy): path.read_bytes() for path in copy.rglob("*") if path.is_file()}
     assert {path: contents for path, contents in actual.items() if path != target} == {
         path: contents for path, contents in expected.items() if path != target
     }
@@ -333,6 +391,8 @@ def test_the_mutated_module_is_never_loaded_from_cached_bytecode(
     target = _mutate(copy, mutant)
     module = ".".join(target.relative_to(copy).with_suffix("").parts)
     marker = mutant.replacement
+    bytecode = sorted(copy.rglob("*.pyc"))  # of the modules that stay as they are
+    assert not [path for path in bytecode if path.parent.parent / f"{path.name.partition('.')[0]}.py" == target]
     prefix = tmp_path / "pycache"
     monkeypatch.setenv("PYTHONPYCACHEPREFIX", str(prefix))
     env = _worker_env(copy.parent)
@@ -349,12 +409,34 @@ def test_the_mutated_module_is_never_loaded_from_cached_bytecode(
     loaded = json.loads(done.stdout.strip().splitlines()[-1])
     assert Path(loaded["file"]).resolve() == target.resolve(), "mutated module did not load from scratch source"
     assert loaded["marker"], "loaded source does not contain the mutation marker"
-    assert not list(copy.parent.rglob("*.pyc")), "bytecode was written under the scratch tree"
+    assert sorted(copy.rglob("*.pyc")) == bytecode, "bytecode was written under the scratch tree"
     assert loaded["prefix"] == str(prefix), "probe did not use the worker's pycache prefix"
     assert not list(prefix.rglob("*.pyc")), "bytecode was written under pycache prefix"
 
 
-def test_the_unmutated_counts_are_computed_once_per_surface(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_mutants_take_turns_on_one_tree_and_leave_it_pristine(
+    mutant_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cost pin: a mutant's run copies nothing. The next mutant starts from the package's own sources."""
+
+    def no_copy(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("a mutant copied the package again")
+
+    monkeypatch.setattr(shutil, "copytree", no_copy)
+    pristine = sources(Path(sqltrace.__file__).resolve().parents[2])
+    for name in ("true", "exponent"):  # the lexer, and a module the mutant names
+        target = _relative_module(MUTANTS[name])
+        with _planted(mutant_tree, MUTANTS[name]):
+            planted = sources(mutant_tree)
+            assert {path for path in pristine if planted[path] != pristine[path]} == {target}
+            assert not list((mutant_tree / target).parent.glob(f"__pycache__/{target.stem}.*.pyc"))
+        assert sources(mutant_tree) == pristine
+    base, mutated = _kill(MUTANTS["true"], mutant_tree)
+    assert mutated > base
+    assert sources(mutant_tree) == pristine
+
+
+def test_the_unmutated_counts_are_computed_once_per_surface(mutant_tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _base.cache_clear()
     calls = 0
     counts = mutant_worker.counts
@@ -365,9 +447,61 @@ def test_the_unmutated_counts_are_computed_once_per_surface(tmp_path: Path, monk
         return counts(surface, rows)  # type: ignore[arg-type]
 
     monkeypatch.setattr(mutant_worker, "counts", counted)
-    for index, name in enumerate(("true", "false", "hash")):
-        _kill(MUTANTS[name], tmp_path / str(index))
+    for name in ("true", "false", "hash"):
+        _kill(MUTANTS[name], mutant_tree)
     assert calls == 2, "one unmutated baseline is required for each surface"
+
+
+def test_a_run_keeps_nothing_of_the_mutant_before_it(mutant_tree: Path) -> None:
+    """The worker starts on the first mutant's build: that build's gates and masker must not serve the next run."""
+    _stop_mutant_worker(mutant_tree)
+    blank = Mutant(
+        "        tracked = Tracked(text, track=False)\n        self._run_passes(tracked, strict=False)\n",
+        '        return "blank"\n',
+        "mysql_query_text-mysql",
+        "shape",
+        "engine/masking.py",
+    )
+    base, mutated = _kill(blank, mutant_tree, (7,))
+    assert mutated > base
+    assert _run_worker(mutant_tree, blank.surface, blank.gate, (7,)) == base
+
+
+def test_a_mutant_worker_is_ended_without_waiting_for_its_work(tmp_path: Path) -> None:
+    """An interrupted run leaves its worker busy: the clean-up must not wait for it."""
+    tree = tmp_path / "src" / "sharpit"
+    worker = _mutant_worker_of(tree)
+    _stop_mutant_worker(tree)
+    assert worker.returncode != 0, "the worker was left to finish by itself"
+    assert tree not in _mutant_workers
+
+
+def test_mutants_reuse_worker_processes_across_runs(mutant_tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cost pin (TS-003): running several mutants reuses persistent worker processes."""
+    runs = 0
+    spawns = 0
+    real_run = subprocess.run
+    real_popen = subprocess.Popen
+
+    def counted_run(*args: object, **kwargs: object) -> object:
+        nonlocal runs
+        runs += 1
+        return real_run(*args, **kwargs)  # type: ignore[call-overload]
+
+    def counted_popen(*args: object, **kwargs: object) -> object:
+        nonlocal spawns
+        spawns += 1
+        return real_popen(*args, **kwargs)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(subprocess, "run", counted_run)
+    monkeypatch.setattr(subprocess, "Popen", counted_popen)
+    for name in ("array_space", "bracket_digit_word", "open_bracket"):
+        _assert_named_mutant_fails(name, mutant_tree)
+    for name in ("true", "false", "hash"):
+        base, mutated = _kill(MUTANTS[name], mutant_tree)
+        assert mutated > base
+    assert runs == 0, f"mutants spawned {runs} one-shot subprocess.run calls"
+    assert spawns <= 2, f"mutants spawned {spawns} worker processes (expected at most 2 persistent workers)"
 
 
 # mutants the seeded rows cannot reach (the cut hides what they change): a named unit test must fail on the mutated copy
@@ -854,21 +988,29 @@ NAMED_TESTS = {
 CRASH = re.compile(r"\b(?:UnboundLocal|Name|Attribute|Type|Syntax|Index|Key)Error\b")  # a crash is not a red
 
 
-def _assert_named_mutant_fails(name: str, tmp_path: Path) -> None:
-    copy = _scratch_copy(tmp_path)
-    _mutate(copy, NAMED_MUTANTS[name])
-    env = {**os.environ, "PYTHONPATH": str(tmp_path / "src"), "PYTHONDONTWRITEBYTECODE": "1"}
-    done = subprocess.run(
-        [sys.executable, "-m", "pytest", NAMED_TESTS[name], "-q", "-p", "no:cacheprovider", "-p", "no:xdist"],
-        cwd=ROOT, env=env, capture_output=True, text=True, check=False, timeout=100,
-    )  # fmt: skip
-    assert done.returncode == 1, f"{name} survives its named test: {done.stdout[-1500:]}"
-    assert not CRASH.search(done.stdout), f"{name} crashed its test, which proves nothing: {done.stdout[-1500:]}"
+def _assert_mutant_fails(name: str, node: str, tree: Path) -> None:
+    with _planted(tree, NAMED_MUTANTS[name]):
+        code, output = run_node(tree, node)
+    assert code == 1, f"{name} survives {node}: {output[-1500:]}"
+    assert f"FAILED {node}" in output, f"{node} did not run: {output[-1500:]}"
+    assert not CRASH.search(output), f"{name} crashed its test, which proves nothing: {output[-1500:]}"
+
+
+def _assert_named_mutant_fails(name: str, tree: Path) -> None:
+    _assert_mutant_fails(name, NAMED_TESTS[name], tree)
+
+
+def test_a_named_test_that_cannot_start_kills_no_mutant(mutant_tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The worker loads no conftest: a node whose fixture is there ends with exit code 1 too."""
+    node = "tests/engine/test_console_contract.py::test_unknown_path_under_disabled_panel_is_forbidden"
+    monkeypatch.setitem(NAMED_TESTS, "array_space", node)
+    with pytest.raises(AssertionError, match="did not run"):
+        _assert_named_mutant_fails("array_space", mutant_tree)
 
 
 @pytest.mark.parametrize("name", NAMED_TESTS)
-def test_a_mutant_fails_its_named_test(name: str, tmp_path: Path) -> None:
-    _assert_named_mutant_fails(name, tmp_path)
+def test_a_mutant_fails_its_named_test(name: str, mutant_tree: Path) -> None:
+    _assert_named_mutant_fails(name, mutant_tree)
 
 
 RAW_FINGERPRINT = Mutant(
@@ -880,25 +1022,20 @@ RAW_FINGERPRINT = Mutant(
 )
 
 
-def test_an_id_only_leak_fails_the_gate(tmp_path: Path) -> None:
+def test_an_id_only_leak_fails_the_gate(mutant_tree: Path) -> None:
     """The plant keeps ``sql`` safe and leaks only the fingerprint, which no gate over one text can see."""
     pytest.importorskip("sqlalchemy")  # the two target files skip without it, and pytest then finds no such test
-    _mutate(_scratch_copy(tmp_path), RAW_FINGERPRINT)
-    env = {**os.environ, "PYTHONPATH": str(tmp_path / "src"), "PYTHONDONTWRITEBYTECODE": "1"}
-    done = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider", "--tb=line",
-         "-o", f"pythonpath={tmp_path / 'src'}",
-         "tests/masking/a10/test_recorder.py::test_keyed_sqlite_recorder_identity_cannot_contain_a_hidden_name"],
-        cwd=ROOT, env=env, capture_output=True, text=True, check=False, timeout=100,
-    )  # fmt: skip
-    assert done.returncode == 1, done.stdout[-2000:]
-    failed = {line.split("::", 1)[1].split(" - ")[0] for line in done.stdout.splitlines() if line.startswith("FAILED")}
-    assert failed == {"test_keyed_sqlite_recorder_identity_cannot_contain_a_hidden_name"}, done.stdout[-2000:]
-    assert "A10SECRET" in done.stdout, done.stdout[-2000:]
+    node = "tests/masking/a10/test_recorder.py::test_keyed_sqlite_recorder_identity_cannot_contain_a_hidden_name"
+    with _planted(mutant_tree, RAW_FINGERPRINT):
+        code, output = run_node(mutant_tree, node)
+    assert code == 1, output[-2000:]
+    failed = {line.split("::", 1)[1].split(" - ")[0] for line in output.splitlines() if line.startswith("FAILED")}
+    assert failed == {"test_keyed_sqlite_recorder_identity_cannot_contain_a_hidden_name"}, output[-2000:]
+    assert "A10SECRET" in output, output[-2000:]
 
 
 @pytest.mark.parametrize("name", MUTANTS)
-def test_every_lexer_branch_is_killed(name: str, tmp_path: Path) -> None:
+def test_every_lexer_branch_is_killed(name: str, mutant_tree: Path) -> None:
     if name in {
         "array_space",
         "bracket_digit_word",
@@ -911,10 +1048,10 @@ def test_every_lexer_branch_is_killed(name: str, tmp_path: Path) -> None:
         "nested_comment",
         "bracket_opener",
     }:
-        _assert_named_mutant_fails(name, tmp_path)
+        _assert_named_mutant_fails(name, mutant_tree)
         return
     mutant = MUTANTS[name]
-    base, mutated = _kill(mutant, tmp_path)
+    base, mutated = _kill(mutant, mutant_tree)
     print(f"mutant {name}: {mutant.gate} gate, {base} failing rows unmutated, {mutated} mutated")
     assert mutated > base, f"{name} survives: {mutant.gate} gate {base} rows unmutated, {mutated} mutated"
 
@@ -938,21 +1075,9 @@ def test_every_lexer_branch_is_killed(name: str, tmp_path: Path) -> None:
     ),
 )
 @pytest.mark.parametrize("seed", (7, 8, 9))
-def test_each_mysql_family_cut_mutant_dies_at_seeds(name: str, witness: str, seed: int, tmp_path: Path) -> None:
-    _mutate(_scratch_copy(tmp_path), NAMED_MUTANTS[name])
-    env = {**os.environ, "PYTHONPATH": str(tmp_path / "src"), "PYTHONDONTWRITEBYTECODE": "1"}
+def test_each_mysql_family_cut_mutant_dies_at_seeds(name: str, witness: str, seed: int, mutant_tree: Path) -> None:
     node = f"tests/engine/sqltext/test_rules_mysql_family.py::test_family_cut_witness[{seed}-{witness}]"
-    done = subprocess.run(
-        [sys.executable, "-m", "pytest", node, "-q", "-p", "no:cacheprovider", "-p", "no:xdist"],
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=100,
-    )
-    assert done.returncode == 1, f"{name} survives seed {seed}: {done.stdout[-1500:]}"
-    assert not CRASH.search(done.stdout), f"{name} crashed seed {seed}: {done.stdout[-1500:]}"
+    _assert_mutant_fails(name, node, mutant_tree)
 
 
 def _files_run_by(*calls: Callable[[], object]) -> set[Path]:
@@ -1022,7 +1147,10 @@ def test_every_mutant_targets_the_module_in_use(name: str, tmp_path: Path) -> No
         lambda: render_error(masker, f"(pymysql.err.Error) x\n[SQL: {text}]", Dialect.MYSQL_FAMILY),  # the driver line
     )  # fmt: skip
 
-    written = _mutate(_scratch_copy(tmp_path), ALL_MUTANTS[name]).relative_to(tmp_path / "src" / "sharpit")
+    target = _relative_module(ALL_MUTANTS[name])
+    (tmp_path / target).parent.mkdir(parents=True)
+    shutil.copyfile(package / target, tmp_path / target)  # the one file ``_mutate`` edits: nothing runs this copy
+    written = _mutate(tmp_path, ALL_MUTANTS[name]).relative_to(tmp_path)
 
     if written == RULE_TABLE:
         field = _rule_field(ALL_MUTANTS[name])

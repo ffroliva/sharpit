@@ -23,7 +23,7 @@ The reasons are checked in this order; the first that applies is the entry's rea
    and `sharpit.unbounded-read`, the rules fed by SQL capture, are incomplete when the `sqlite3` source lists evidence
    of untraced SQL in this run (`connections opened before capture started are not traced`, `connections opened before
    capture started could not be counted`, or `a connection factory or cursor class that does not subclass
-   sqlite3.Connection / sqlite3.Cursor is not traced`); `sharpit.unbounded-read` alone is incomplete when the
+   sqlite3.Connection / sqlite3.Cursor, or that runs code of its own when it is subclassed, is not traced`); `sharpit.unbounded-read` alone is incomplete when the
    `unbounded-read` source lists a limitation. Only evidence that this run lost capture counts: a note listed whenever
    a module is loaded, such as the `sqlalchemy` source's `<driver> calls outside SQLAlchemy are not traced`, is a
    documented limitation, not evidence.
@@ -37,6 +37,8 @@ The reasons are checked in this order; the first that applies is the entry's rea
    off. For this check a `sharpit.max-queries` entry compares the queries of all phases of the attempt, summed, with
    its observed count, although the gate itself counts only the call phase, so queries moved into or split across
    fixtures do not read as fixed. The other rules are checked phase by phase.
+7. `the same declared secret still reaches that stream in another test`: for a `sharpit.secret-output` entry, any attempt
+   of the run wrote the secret of the entry's label to the entry's stream, whether or not the baseline holds that finding.
 
 The report's `baseline` object gains `inconclusive`, a count, and `inconclusiveFindings`, a list of `fingerprint` and
 `reason` sorted by fingerprint. Both are `null` on a partial run; they are listed, and the rewrite keeps the entries,
