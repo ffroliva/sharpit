@@ -222,14 +222,15 @@ def test_two_reads_give_equal_notes_and_leave_the_stored_reports_alone(
     _run(service, monkeypatch, {"GET /a": ("load", 1)})
     service.pin_baseline()
     _run(service, monkeypatch, {"GET /a": ("load", 3)})
-    stored = copy.deepcopy((service.latest, service.baseline))
+    latest, baseline = copy.deepcopy((service.latest, service.baseline))
     once = service.status()
     assert once["limitations"].count(comparison.IN_MEMORY_BASELINE_LIMITATION) == 1
     kept = copy.deepcopy(once)
     _compared(once)["routes"].clear()
     once["limitations"].append("a note of the reader")
     assert service.status() == kept
-    assert (service.latest, service.baseline) == stored
+    assert service.latest == latest
+    assert service.baseline == baseline
 
 
 def test_the_comparison_reads_whole_reports_and_not_the_twenty_listed_routes(
