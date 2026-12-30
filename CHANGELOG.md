@@ -335,6 +335,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- A URL inside a request path no longer shows its credentials when they hold a `;`, or when a proxy merged its `//`
+  into `/`. The value of a path segment such as `token=...` is hidden also when it holds a `{`; only the placeholders
+  of a route template stay.
+- A password with an `@` in it is hidden to its last `@` in log lines, messages and SQL text, and a header value that is
+  a percent-encoded URL with credentials is hidden.
 - With value capture off, the error of a column type, a bind processor or a `default=` callable that SQLAlchemy wraps in
   a `StatementError` is shown by its class names alone, such as
   `sqlalchemy.exc.StatementError: (builtins.ValueError)`. Its message can hold a bound value, and Exceptions with its
