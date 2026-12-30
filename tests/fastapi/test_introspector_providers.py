@@ -296,6 +296,10 @@ def _shared_lifespan_dep() -> Iterator[str]:
     yield "shared-life"
 
 
+def _late_shared_dep() -> Iterator[str]:
+    yield "late-shared"
+
+
 def _function_dep() -> Iterator[str]:
     yield "func"
 
@@ -331,6 +335,12 @@ def test_lifespan_scoped_dependencies_report_singleton_scope():
         req: str = Depends(get_db, scope="request"),
     ) -> None: ...
 
+    @app.get("/last")
+    def last(life: str = Depends(_late_shared_dep, scope=lifespan)) -> None: ...
+
+    @app.get("/later")
+    def later(life: str = Depends(_late_shared_dep)) -> None: ...
+
     app.dependency_overrides[_lifespan_dep] = _fake_lifespan_dep
     beans = _by_name(app)
 
@@ -340,7 +350,8 @@ def test_lifespan_scoped_dependencies_report_singleton_scope():
     assert beans[f"{HERE}:_router_lifespan_dep"].scope == "singleton"
     assert beans[f"{HERE}:_app_lifespan_dep"].scope == "singleton"
     assert beans[f"{HERE}:_nested_lifespan_dep"].scope == "singleton"
-    assert beans[f"{HERE}:_shared_lifespan_dep"].scope == "singleton"
+    assert beans[f"{HERE}:_shared_lifespan_dep"].scope == "request"  # also used per request: not one per application
+    assert beans[f"{HERE}:_late_shared_dep"].scope == "request"
     assert beans[f"{HERE}:_fake_lifespan_dep"].scope == "singleton"
     assert beans[f"{HERE}:{_uses_lifespan.__qualname__}"].scope == "request"
     assert beans[f"{HERE}:_function_dep"].scope == "request"

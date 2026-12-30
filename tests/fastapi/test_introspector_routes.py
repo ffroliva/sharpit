@@ -1,3 +1,4 @@
+import types
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ from fastapi import APIRouter, Depends, FastAPI, Request, UploadFile, WebSocket
 from sharpit import install
 from sharpit.engine.collectors.restapi.rules import application_routes
 from sharpit.engine.spi import RouteInfo
+from sharpit.fastapi.introspection_common import frontend_group_items
 from sharpit.fastapi.introspector import FastApiIntrospector
 
 LOCAL = ("127.0.0.1", 50000)
@@ -444,3 +446,21 @@ def test_router_without_or_with_malformed_low_priority_routes_behaves_defensivel
 
     app.router.__dict__["_low_priority_routes"] = object()
     assert ("GET", "/ping") in _by(FastApiIntrospector(app, "/sharpit").routes())
+
+
+@pytest.mark.parametrize("frontend", [False, True])
+def test_a_method_that_is_not_text_does_not_empty_the_routes(frontend: bool):
+    odd: Any = {"GET", 1}
+    raw: Any = types.SimpleNamespace(path="/odd", methods=odd, app=object())
+    if frontend:
+        _, found = frontend_group_items(types.SimpleNamespace(dependencies=(), routes=[raw]), "")
+        assert [methods for methods, *_ in found] == [("GET",)]
+        return
+    app = FastAPI()
+
+    @app.get("/odd")
+    def odd_route() -> None: ...
+
+    route: Any = app.routes[-1]
+    route.methods = odd
+    assert [r.methods for r in FastApiIntrospector(app).routes() if r.path == "/odd"] == [("GET",)]
