@@ -2918,10 +2918,10 @@
      {
       "id": "v_$sqlstats",
       "source": "SYS.V_$SQLSTATS",
-      "scope": "SELECTED_SCHEMA",
-      "readability": "DENIED",
+      "scope": "CONTAINER",
+      "readability": "READABLE",
       "collection": "UNKNOWN",
-      "reason": "Object SYS.V_$SQLSTATS is missing or inaccessible to the connected account."
+      "reason": null
      },
      {
       "id": "v_$sqlarea",
@@ -2930,6 +2930,14 @@
       "readability": "DENIED",
       "collection": "UNKNOWN",
       "reason": "Object SYS.V_$SQLAREA is missing or inaccessible to the connected account."
+     },
+     {
+      "id": "v_$sql",
+      "source": "SYS.V_$SQL",
+      "scope": "SELECTED_SCHEMA",
+      "readability": "DENIED",
+      "collection": "UNKNOWN",
+      "reason": "Object SYS.V_$SQL is missing or inaccessible to the connected account."
      },
      {
       "id": "v_$con_system_event",
