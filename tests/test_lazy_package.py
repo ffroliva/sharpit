@@ -6,12 +6,14 @@ process running this file has imported everything already.
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -267,3 +269,46 @@ def test_a_cycle_that_only_a_first_import_shows_is_found(tmp_path: Path) -> None
 
     assert isinstance(found, dict)
     assert list(found["failed"]) == ["sharpit.one"]
+
+
+def test_first_imports_and_pyright_do_not_spawn_redundant_subprocesses(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cost pin (TS-003): reuse one persistent worker across first-import chunks and invoke pyright once."""
+    spawns = 0
+    orig_popen = subprocess.Popen
+
+    def count_popen(*args: Any, **kwargs: Any) -> subprocess.Popen[Any]:
+        nonlocal spawns
+        spawns += 1
+        return orig_popen(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", count_popen)
+    monkeypatch.setattr(sys.modules[__name__], "MODULES", ["sharpit.settings"] * (CHUNKS * 2))
+
+    params = list(inspect.signature(test_every_module_imports_as_the_first_sharpit_import).parameters)
+    extra = [request.getfixturevalue(name) for name in params[1:]]
+    test_every_module_imports_as_the_first_sharpit_import(0, *extra)
+    test_every_module_imports_as_the_first_sharpit_import(1, *extra)
+    chunk_spawns = spawns
+
+    pyright_calls = 0
+
+    def fake_pyright(*args: str) -> subprocess.CompletedProcess[str]:
+        nonlocal pyright_calls
+        pyright_calls += 1
+        if "--version" in args:
+            return subprocess.CompletedProcess(["pyright", *args], 0, "pyright 1.1.380\n", "")
+        payload = {
+            "generalDiagnostics": [
+                {"rule": "reportAttributeAccessIssue", "message": '"typo" is unknown import symbol'},
+                {"rule": None, "message": 'Type of "install" is "(...) -> SharpitHandle"'},
+            ]
+        }
+        return subprocess.CompletedProcess(["pyright", *args], 1, json.dumps(payload), "")
+
+    monkeypatch.setattr(sys.modules[__name__], "_pyright", fake_pyright)
+    test_pyright_rejects_an_unknown_sharpit_name(tmp_path)
+
+    assert chunk_spawns <= 1
+    assert pyright_calls == 1
