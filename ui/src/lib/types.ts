@@ -383,6 +383,103 @@ export interface RuntimeInsightWindow {
 export interface RuntimeInsightsReport { available: boolean; unavailableReason: string | null; window: RuntimeInsightWindow | null; coverage: RuntimeInsightCoverage[]; checks: RuntimeInsightCheck[]; observations: RuntimeInsightObservation[]; limitations: string[]; notExercised: string[]; notExercisedOmitted: number }
 export interface RuntimeInsightEvidence { available: boolean; unavailableReason: string | null; observation: RuntimeInsightObservation | null; columns: string[]; rows: { cells: string[] }[]; truncated: number | boolean }
 
+export type ResourceProfileState = 'IDLE' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'UNAVAILABLE';
+export type ResourceProfileDiffStatus = 'GREW' | 'SHRANK' | 'UNCHANGED' | 'NEW' | 'GONE';
+export type ResourceProfileBaselineSource = 'PINNED' | 'PREVIOUS_RECORDING';
+
+export interface RuntimeResourceProfileFrame {
+  frame: string;
+  samples: number;
+}
+
+export interface RuntimeResourceProfileRoute {
+  route: string;
+  requests: number;
+  cpuSamples: number;
+  allocatedBytes: number | null;
+  virtualThreads: boolean;
+  hotFrames: RuntimeResourceProfileFrame[];
+  pinnedEvents: number | null;
+  pinnedDurationMicros: number | null;
+  pinnedFrames: RuntimeResourceProfileFrame[];
+}
+
+export interface RuntimeResourceProfileFrameDiff {
+  frame: string;
+  status: ResourceProfileDiffStatus | string;
+  baselineSamples: number;
+  currentSamples: number;
+  deltaSamples: number;
+  baselineShare: number;
+  currentShare: number;
+  deltaShare: number;
+}
+
+export interface RuntimeResourceProfileRouteDiff {
+  route: string;
+  status: ResourceProfileDiffStatus | string;
+  baselineRequests: number;
+  currentRequests: number;
+  deltaRequests: number;
+  baselineCpuSamples: number;
+  currentCpuSamples: number;
+  deltaCpuSamples: number;
+  baselineCpuShare: number;
+  currentCpuShare: number;
+  deltaCpuShare: number;
+  baselineAllocatedBytes: number | null;
+  currentAllocatedBytes: number | null;
+  deltaAllocatedBytes: number | null;
+  baselinePinnedEvents: number | null;
+  currentPinnedEvents: number | null;
+  deltaPinnedEvents: number | null;
+  baselinePinnedDurationMicros: number | null;
+  currentPinnedDurationMicros: number | null;
+  deltaPinnedDurationMicros: number | null;
+  frameChanges: RuntimeResourceProfileFrameDiff[];
+}
+
+export interface RuntimeResourceProfileComparison {
+  baselineSource: ResourceProfileBaselineSource;
+  baselineSampler: string | null;
+  baselineStartedAt: number | null;
+  baselineFinishedAt: number | null;
+  baselineCpuSamples: number;
+  deltaCpuSamples: number;
+  baselineRequests: number;
+  deltaRequests: number;
+  baselinePinnedEvents: number | null;
+  deltaPinnedEvents: number | null;
+  baselinePinnedDurationMicros: number | null;
+  deltaPinnedDurationMicros: number | null;
+  routes: RuntimeResourceProfileRouteDiff[];
+  routesOmitted: number;
+}
+
+export interface RuntimeResourceProfile {
+  state: ResourceProfileState;
+  reason: string | null;
+  sampler: string | null;
+  startedAt: number | null;
+  endsAt: number | null;
+  finishedAt: number | null;
+  maxDurationSeconds: number;
+  cpuSamples: number;
+  outsideSamples: number;
+  requests: number;
+  virtualThreadPinningSupported: boolean;
+  pinnedEvents: number | null;
+  outsidePinnedEvents: number | null;
+  pinnedDurationMicros: number | null;
+  routes: RuntimeResourceProfileRoute[];
+  routesOmitted: number;
+  limitations: string[];
+  baselinePinned?: boolean;
+  baselineStartedAt?: number | null;
+  baselineFinishedAt?: number | null;
+  comparison?: RuntimeResourceProfileComparison | null;
+}
+
 export interface PentestingFinding { id: string; title: string; owaspCategory: string; severity: string; confidence: string; target: string; evidence: string; recommendation: string; learnMoreUrl: string | null; heuristic: boolean; dismissed: boolean }
 export interface PentestingReport { localOnly: boolean; disclaimer: string; checksRun: number; findingsFound: number; severityCounts: { severity: string; count: number }[]; scan: { scanner: string; status: string; message: string; scannedAt: number | null; checksRun: number; findingsFound: number }; coverage: { category: string; status: string; description: string }[]; findings: PentestingFinding[]; evidence: { usable: boolean; coverageComplete: boolean; limitations: string[] } }
 

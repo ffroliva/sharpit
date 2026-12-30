@@ -292,3 +292,120 @@ it('hides the insufficient-coverage empty-list notice when a filter hides observ
   await until(() => expect(h.text()).toContain('No review candidates match this filter'));
   expect(h.target.querySelector('.notice.warn')).toBeNull();
 });
+
+it('mounts the Resource profile tab without starting a session and stops polling when switching back', async () => {
+  const views = import.meta.glob('../../src/views/*.svelte', { eager: true });
+  const component = (views['../../src/views/RuntimeInsights.svelte'] as { default: Parameters<typeof h.mount>[0] }).default;
+  const unavailableFloor = {
+    state: 'UNAVAILABLE',
+    reason: 'sharpit has no resource sampler.',
+    sampler: null,
+    startedAt: null,
+    endsAt: null,
+    finishedAt: null,
+    maxDurationSeconds: 30,
+    cpuSamples: 0,
+    outsideSamples: 0,
+    requests: 0,
+    virtualThreadPinningSupported: false,
+    pinnedEvents: 0,
+    outsidePinnedEvents: 0,
+    pinnedDurationMicros: 0,
+    routes: [],
+    routesOmitted: 0,
+    limitations: [],
+    baselinePinned: false,
+    baselineStartedAt: null,
+    baselineFinishedAt: null,
+    comparison: null,
+  };
+  h.route((url) => {
+    if (url === 'api/runtime-insights') return json(200, report);
+    if (url === 'api/runtime-insights/resource-profile') return json(200, unavailableFloor);
+    return undefined;
+  });
+  h.mount(component);
+  await until(() => expect(h.text()).toContain('Query repeated'));
+  expect(h.calls('GET')).toEqual(['api/runtime-insights']);
+
+  const profileTab = h.target.querySelector<HTMLButtonElement>('#insights-tab-profile')!;
+  expect(profileTab.textContent?.trim()).toBe('Resource profile');
+  profileTab.click();
+  await until(() => expect(h.text()).toContain('sharpit has no resource sampler.'));
+  expect(h.calls('GET')).toEqual(['api/runtime-insights', 'api/runtime-insights/resource-profile']);
+  expect(h.calls('POST')).toEqual([]);
+
+  // ArrowLeft on the tablist switches back to Observations.
+  profileTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+  await until(() => expect(h.text()).toContain('Query repeated'));
+});
+
+it('forwards read-only panel state to the Resource profile tab and stops polling when leaving the tab', async () => {
+  const { vi } = await import('vitest');
+  const { readOnly } = await import('./support');
+  vi.useFakeTimers({ now: 11_000 });
+  try {
+    const views = import.meta.glob('../../src/views/*.svelte', { eager: true });
+    const component = (views['../../src/views/RuntimeInsights.svelte'] as { default: Parameters<typeof h.mount>[0] }).default;
+    const running = {
+      state: 'RUNNING',
+      reason: null,
+      sampler: null,
+      startedAt: 1_000,
+      endsAt: 31_000,
+      finishedAt: null,
+      maxDurationSeconds: 30,
+      cpuSamples: 0,
+      outsideSamples: 0,
+      requests: 0,
+      virtualThreadPinningSupported: false,
+      pinnedEvents: null,
+      outsidePinnedEvents: null,
+      pinnedDurationMicros: null,
+      routes: [],
+      routesOmitted: 0,
+      limitations: [],
+      baselinePinned: false,
+      baselineStartedAt: null,
+      baselineFinishedAt: null,
+      comparison: null,
+    };
+    const mkJson = (body: unknown) =>
+      ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: () => Promise.resolve(body),
+      }) as unknown as Response;
+    h.fetchMock.mockImplementation((input) => {
+      const url = String(input);
+      if (url === 'api/runtime-insights') return Promise.resolve(mkJson(report));
+      if (url === 'api/runtime-insights/resource-profile') return Promise.resolve(mkJson(running));
+      return Promise.resolve(mkJson({ error: 'unrouted' }));
+    });
+
+    h.mount(component, { panel: readOnly('runtime-insights') });
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    const { flushSync } = await import('svelte');
+    flushSync();
+
+    h.target.querySelector<HTMLButtonElement>('#insights-tab-profile')!.click();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    flushSync();
+
+    const stopBtn = h.target.querySelector<HTMLButtonElement>('.insight-profile-stop')!;
+    expect(stopBtn.disabled).toBe(true);
+    expect(stopBtn.title).toContain('SHARPIT_READ_ONLY=true');
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+    // Leaving the Resource profile tab unmounts it and clears its poll and countdown timers.
+    const callsBeforeLeave = h.fetchMock.mock.calls.length;
+    h.target.querySelector<HTMLButtonElement>('#insights-tab-findings')!.click();
+    flushSync();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(h.fetchMock).toHaveBeenCalledTimes(callsBeforeLeave);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
