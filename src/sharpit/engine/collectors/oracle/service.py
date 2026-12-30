@@ -163,8 +163,15 @@ async def _read(ctx: SharpitContext, policy: _Policy, comparisons: Comparisons, 
     executor = ctx.lazy("oracle.executor", lambda: DaemonExecutor(2, thread_name_prefix="sharpit-oracle"))
     limits = RowLimits.from_settings(ctx.settings)
     reader = _Reader(*policy, limits, comparisons, budget, executor, flight)
-    cut = len(engines) > MAX_SOURCES
-    sources, unreached = await reader.read_all(engines[:MAX_SOURCES])
+    oracle_engines: list[tuple[str, Any]] = []
+    for name, engine in engines:
+        if engine.dialect.name == "oracle":
+            oracle_engines.append((name, engine))
+        else:
+            shown = text(name, reader.masker) or ""
+            reader.diagnostics.append({"source": shown, "level": "INFO", "message": NOT_AN_ORACLE_ENGINE})
+    cut = len(oracle_engines) > MAX_SOURCES
+    sources, unreached = await reader.read_all(oracle_engines[:MAX_SOURCES])
     limitations = ([TOO_MANY] if cut else []) + unreached
     status = _status(sources, limitations)
     limitations += [

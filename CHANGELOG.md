@@ -389,6 +389,20 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- MySQL reads that hit the wall-clock timeout now copy the collected section list before appending skipped sections, so
+  a worker thread that finishes later cannot mutate the returned report or duplicate section entries.
+- OSV advisory lookups now reject blank ids, dot segments (`.`, `..` and path-parameter forms), slashes and backslashes
+  before sending an HTTP request, preventing path traversal out of `/v1/vulns/`.
+- The Oracle panel now applies its 32-target cap to Oracle engines only, marks `storage` and `vital-signs` `AVAILABLE`
+  when `SYS.V_$UNDOSTAT` or `SYS.ALL_INDEXES` populates rows after earlier queries were skipped or failed, enforces
+  `max_settings` across `SYS.V_$PARAMETER` and `SYS.NLS_SESSION_PARAMETERS` while still marking boundary truncation,
+  emits the index owner for cross-schema indexes, and updates `SYS.V_$SQLSTATS` to `READABLE` (recording `SYS.V_$SQL`
+  as `DENIED`) when the container statement fallback succeeds.
+- Security Advisor scan comparison now concludes conditional rules such as `SEC-AI-001` when their applicability check
+  cleanly returns false on a complete scan, so adding the first or removing the last public AI/MCP route is reported as
+  a verified change rather than unverified.
+- Dependency-Track scans now mark a response whose `X-Total-Count` is lower than the received items as `PARTIAL` with
+  that cause, and validate `attribution.referenceUrl` case-insensitively as an `http://` or `https://` address.
 - The runtime gate no longer passes when it did not read values of a request because of the type that holds them.
 - Asyncio tasks in the Threads panel are now sorted by their masked display name rather than their raw name. With more
   than 500 tasks, the raw name still decides which 500 are listed.

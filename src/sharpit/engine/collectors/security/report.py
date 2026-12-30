@@ -207,15 +207,14 @@ def _note_unknown(limitations: list[str], found: Unknown) -> None:
         limitations.append(found.reason)
 
 
-def _in_scope(rule: SecurityRule, inputs: Inputs) -> bool:
-    """Whether the scan evaluates the rule; a rule that needs unreadable source (unknown, never a pass: the limitation
-    says why) or does not apply (BootUI leaves such a rule out of every count) is neither evaluated nor skipped."""
+def _rule_scope(rule: SecurityRule, inputs: Inputs) -> str:
+    """``run`` to evaluate, ``settled`` when cleanly not applicable, ``skip`` when required source is unreadable."""
     if rule.needs_source and inputs.source is None:
-        return False
+        return "skip"
     try:
-        return rule.applies is None or rule.applies(inputs)
+        return "run" if rule.applies is None or rule.applies(inputs) else "settled"
     except Exception:  # noqa: BLE001 - evaluated when that is unreadable; the check then reports its own failure
-        return True
+        return "run"
 
 
 def _coverage(inputs: Inputs, settled: Iterable[SecurityRule], static: bool, limitations: Iterable[str]) -> Coverage:
@@ -258,7 +257,9 @@ def scan_evaluation(inputs: Inputs) -> Evaluation:
     settled: list[SecurityRule] = []
     for rule in RULES:
         definition = rule.definition
-        if not _in_scope(rule, inputs):
+        scope = _rule_scope(rule, inputs)
+        if scope != "run":
+            settled += [rule] if scope == "settled" else []
             continue
         try:
             found = rule.check(inputs)

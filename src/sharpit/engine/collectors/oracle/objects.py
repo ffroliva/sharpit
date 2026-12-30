@@ -157,7 +157,7 @@ def _indexes(state: State, schema: str, segments: _Segments) -> None:
             supports_foreign_key = None
         state.indexes.append(
             {
-                "schemaName": state.exposed("oracle.schema", schema),
+                "schemaName": state.exposed("oracle.schema", row["schema_name"]),
                 "tableName": state.text(table),
                 "indexName": state.text(name),
                 "indexType": state.text(row["index_type"]),
@@ -186,6 +186,8 @@ def _indexes(state: State, schema: str, segments: _Segments) -> None:
     state.vital_signs.append(
         metric("schema_unusable_indexes", "Unusable schema indexes", total, "count", SCHEMA, source)
     )
+    vital = state.sections["vital-signs"]
+    vital.skipped = vital.failed = False
 
 
 def _unusable_partitions(state: State, schema: str) -> tuple[dict[str, int | None], bool]:

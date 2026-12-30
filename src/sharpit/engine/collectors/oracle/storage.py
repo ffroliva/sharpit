@@ -127,6 +127,8 @@ def _undo(state: State) -> None:
             section.reason(f"{_UNDO} is inaccessible; 10-minute undo & ORA-01555 intervals are unavailable.")
         return
     section.truncated = truncated  # the server keeps days of intervals: the last ones are all that is asked for
+    if outcome.rows.values:
+        section.skipped = section.failed = False
     for row in outcome.rows.values:
         state.undo_intervals.append(
             {

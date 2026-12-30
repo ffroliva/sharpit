@@ -8,7 +8,7 @@ only (``ctx.lazy``), so ``changes`` appear from the second read on and nothing i
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from sharpit.engine import dbread, sqla
@@ -198,11 +198,12 @@ async def _read_engine(
 
 
 def _timed_out_data(partial: DataSourceData) -> DataSourceData:
-    done = {s["id"] for s in partial.sections}
+    sections = list(partial.sections)
+    done = {s["id"] for s in sections}
     for section_id, _title in SECTIONS:
         if section_id not in done:
-            partial.sections.append(section_dto(section_id, "SKIPPED", dbread.BUDGET_SKIPPED))
-    return partial
+            sections.append(section_dto(section_id, "SKIPPED", dbread.BUDGET_SKIPPED))
+    return replace(partial, sections=sections)
 
 
 def _datasource(name: str, data: DataSourceData, changes: list[Dto]) -> Dto:

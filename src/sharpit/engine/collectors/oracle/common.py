@@ -263,26 +263,28 @@ class State:
                 raise
             reason = queries.CONNECTION_LOST if self.lost else queries.reason_of(exc, source)
             return self._unread(source, scope, Outcome(None, code in queries.DENIED, reason))
-        self._capability(source, scope, "READABLE", rows.reason)
+        self.record_capability(source, scope, "READABLE", rows.reason)
         return Outcome(rows)
 
     def _unread(self, source: str, scope: str, outcome: Outcome) -> Outcome:
-        self._capability(source, scope, "DENIED" if outcome.denied else "UNAVAILABLE", outcome.reason)
+        self.record_capability(source, scope, "DENIED" if outcome.denied else "UNAVAILABLE", outcome.reason)
         return outcome
 
-    def _capability(self, source: str, scope: str, readability: str, reason: str | None) -> None:
-        if any(known["source"] == source for known in self.capabilities):
-            return
-        self.capabilities.append(
-            {
-                "id": source.lower().replace("sys.", ""),
-                "source": source,
-                "scope": scope,
-                "readability": readability,
-                "collection": UNKNOWN,  # data_source fills it in: a view states the level, and is read itself
-                "reason": reason,
-            }
-        )
+    def record_capability(self, source: str, scope: str, readability: str, reason: str | None) -> None:
+        entry: Capability = {
+            "id": source.lower().replace("sys.", ""),
+            "source": source,
+            "scope": scope,
+            "readability": readability,
+            "collection": UNKNOWN,  # data_source fills it in: a view states the level, and is read itself
+            "reason": reason,
+        }
+        for index, known in enumerate(self.capabilities):
+            if known["source"] == source:
+                if readability == "READABLE" and known["readability"] == "DENIED":
+                    self.capabilities[index] = entry
+                return
+        self.capabilities.append(entry)
 
 
 def _not_blank(value: object) -> str | None:

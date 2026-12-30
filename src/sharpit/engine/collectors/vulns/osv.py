@@ -227,7 +227,12 @@ class OsvClient:
 
     def vuln(self, id: str, deadline: ScanDeadline | None = None) -> dict[str, Any]:
         """``GET /v1/vulns/{id}``; any failure, or a body that is not a JSON object, raises ``OsvError``."""
-        url = urllib.parse.urljoin(self._base_uri, "v1/vulns/" + urllib.parse.quote(id, safe=""))
+        if not _valid_advisory_id(id):
+            raise OsvError("Invalid OSV advisory id")
+        prefix = urllib.parse.urljoin(self._base_uri, "v1/vulns/")
+        url = urllib.parse.urljoin(prefix, urllib.parse.quote(id, safe=""))
+        if not url.startswith(prefix) or url == prefix:
+            raise OsvError("Invalid OSV advisory id")
         try:
             budget = deadline.request_budget(self._timeout) if deadline is not None else None
         except TimeoutError as error:
@@ -255,6 +260,16 @@ class OsvClient:
         if not isinstance(doc, dict):
             raise OsvError(f"OSV advisory {id} is not a JSON object")
         return cast(dict[str, Any], doc)
+
+
+def _valid_advisory_id(advisory_id: str) -> bool:
+    stripped = advisory_id.strip()
+    return (
+        bool(stripped)
+        and stripped.partition(";")[0] not in (".", "..")
+        and "/" not in advisory_id
+        and "\\" not in advisory_id
+    )
 
 
 def _validate_results(root: Any, expected: int) -> list[dict[str, Any]]:
