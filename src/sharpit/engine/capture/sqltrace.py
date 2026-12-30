@@ -77,8 +77,8 @@ _CATEGORIES = {
 }
 
 
-@functools.lru_cache(maxsize=1024)
 def category_of(sql: str) -> str:
+    """Not cached: a cache here would keep raw statements, with their literals, after every recorder is cleared."""
     i, length = 0, len(sql)
     while i < length:  # skip leading whitespace, comments and opening parens
         c = sql[i]
