@@ -235,3 +235,60 @@ it('renders off and not-observed source reasons and omits the coverage warning w
   await until(() => expect(h.text()).toContain('No observations match the current filters.'));
   expect(h.target.querySelector('.notice.warn')).toBeNull();
 });
+
+it('counts matching unlisted observations in resultCount when filtering by kind with Show all off', async () => {
+  const base = report.observations[0]!;
+  const observations: RuntimeInsightObservation[] = [
+    { ...base, id: 's1', kind: 'sql', sentence: 'Listed SQL', listed: true },
+    { ...base, id: 's2', kind: 'sql', sentence: 'Unlisted SQL', listed: false, unlistedReason: 'Short.' },
+    { ...base, id: 'g1', kind: 'gc', sentence: 'Unlisted GC 1', listed: false, unlistedReason: 'Hidden.' },
+    { ...base, id: 'g2', kind: 'gc', sentence: 'Unlisted GC 2', listed: false, unlistedReason: 'Hidden.' },
+    { ...base, id: 'c1', kind: 'cache', sentence: 'Listed cache', listed: true },
+  ];
+  await shown(observations);
+
+  const kindSelect = h.target.querySelector<HTMLSelectElement>('#insights-kind')!;
+  const selectKind = (value: string) => {
+    kindSelect.value = value;
+    kindSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+
+  // All matching observations of kind "gc" are unlisted: count the 2 matches and state 2 are not shown until Show all.
+  selectKind('gc');
+  await until(() => expect(h.text()).toContain('2 of 5 observations match your filters (2 not shown until "Show all").'));
+  expect(h.text()).not.toContain('0 of 5 observations match');
+
+  // Mixed kind "sql": 1 listed + 1 unlisted -> 2 match, 1 not shown until Show all.
+  selectKind('sql');
+  await until(() => expect(h.text()).toContain('2 of 5 observations match your filters (1 not shown until "Show all").'));
+
+  // Turning Show all on reveals every match and drops the hidden-count suffix.
+  toggle()!.click();
+  await until(() => expect(h.text()).toContain('2 of 5 observations match your filters.'));
+  expect(h.text()).not.toContain('not shown until');
+});
+
+it('hides the insufficient-coverage empty-list notice when a filter hides observations', async () => {
+  const base = report.observations[0]!;
+  const observations: RuntimeInsightObservation[] = [
+    { ...base, id: 's1', kind: 'sql', sentence: 'Listed SQL', listed: true },
+    { ...base, id: 'g1', kind: 'gc', sentence: 'Unlisted GC', listed: false, unlistedReason: 'Hidden.' },
+  ];
+  await shown(observations);
+
+  // With a search query that matches nothing, the insufficient-coverage notice must not appear.
+  const search = h.target.querySelector<HTMLInputElement>('#insights-q')!;
+  search.value = 'nothing-matches-this';
+  search.dispatchEvent(new Event('input', { bubbles: true }));
+  await until(() => expect(h.text()).toContain('No observations match the current filters.'));
+  expect(h.target.querySelector('.notice.warn')).toBeNull();
+
+  // Clear search and select a kind whose only observation is unlisted: still filtered, so no insufficient-coverage notice.
+  search.value = '';
+  search.dispatchEvent(new Event('input', { bubbles: true }));
+  const kindSelect = h.target.querySelector<HTMLSelectElement>('#insights-kind')!;
+  kindSelect.value = 'gc';
+  kindSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  await until(() => expect(h.text()).toContain('No review candidates match this filter'));
+  expect(h.target.querySelector('.notice.warn')).toBeNull();
+});
