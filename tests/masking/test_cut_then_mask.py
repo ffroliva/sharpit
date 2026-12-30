@@ -147,3 +147,61 @@ def test_a_long_text_without_a_blank_is_not_dropped_for_its_cut() -> None:
     shown = _log_line("https://u:p@h " + "x" * (5 * logtail.MAX_MESSAGE))
 
     assert len(shown) == logtail.MAX_MESSAGE
+
+
+CUT_NOTE = "[text not shown: cut inside a value that may be secret]"
+
+
+def test_a_log_line_emptied_by_a_cut_word_shows_the_fixed_note() -> None:
+    tail = ",".join(str(i) for i in range(2000))
+    text = f"postgresql://u:{'a' * 12_000}@db/app?ids={tail}"
+    line = _handler().line(logging.LogRecord("app", logging.WARNING, __file__, 1, text, None, None))
+    assert line is not None
+    assert line["message"] == CUT_NOTE
+    assert line["messageOmitted"] is False
+
+
+def test_a_log_line_with_only_leading_space_before_a_cut_word_shows_the_fixed_note() -> None:
+    tail = ",".join(str(i) for i in range(2000))
+    text = f"   postgresql://u:{'a' * 12_000}@db/app?ids={tail}"
+    line = _handler().line(logging.LogRecord("app", logging.WARNING, __file__, 1, text, None, None))
+    assert line is not None
+    assert line["message"] == CUT_NOTE
+
+
+def test_a_message_override_emptied_by_a_cut_word_shows_the_fixed_note() -> None:
+    tail = ",".join(str(i) for i in range(1000))
+    text = f"postgresql://u:{'a' * 6_000}@db/app?ids={tail}"
+    store = ExceptionStore(10, 10, 10, MASKED, application=lambda: None)
+    store.record(RuntimeError(), "log", None, "main", message_override=text, message_override_always=True)
+    assert store.report()["groups"][0]["message"] == CUT_NOTE
+
+
+@pytest.mark.parametrize("args", [None, ("x",)], ids=["whole-text", "cached-template"])
+def test_a_log_template_emptied_by_a_cut_word_shows_the_fixed_note(args: tuple[str] | None) -> None:
+    tail = ",".join(str(i) for i in range(500))
+    text = f"postgresql://u:{'a' * 4_000}@db/app?ids={tail}"
+    record = logging.LogRecord("app", logging.WARNING, __file__, 1, text, args, None)
+    shown = _handler()._journal_event(record)["template"]  # pyright: ignore[reportPrivateUsage]
+    assert shown == CUT_NOTE
+
+
+def test_a_cut_key_longer_than_512_characters_shows_none_of_it() -> None:
+    # A JWT cut at 1,000 chars (before its second dot) is not recognized by Masker, so without_cut_word must drop it.
+    part = secrets.token_urlsafe(450)
+    long_jwt = f"eyJ{part}.eyJ{part}.{part}"
+    limit = 4 * logtail.MAX_MESSAGE
+
+    # No space before the long cut key: fixed note, zero characters of the key.
+    prefix = f"postgresql://u:{'a' * (limit - 1000 - len('postgresql://u:@db/'))}@db/"
+    no_space = f"{prefix}{long_jwt}"
+    line = _handler().line(logging.LogRecord("app", logging.WARNING, __file__, 1, no_space, None, None))
+    assert line is not None
+    assert line["message"] == CUT_NOTE
+    assert part[:8] not in line["message"]
+
+    # Space before the long cut key: keeps only the text before it, zero characters of the key.
+    spaced_prefix = f"https://u:{'a' * (limit - 1000 - len('https://u:@h '))}@h "
+    spaced = _log_line(f"{spaced_prefix}{long_jwt}")
+    assert spaced == f"https://{MASK}@h "
+    assert part[:8] not in spaced

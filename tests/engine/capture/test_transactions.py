@@ -232,8 +232,32 @@ def test_kept_savepoint_clears_parent_id_when_outer_was_left_out_by_sampling() -
     entries = report["entries"]
     assert [entry["id"] for entry in entries] == [savepoint_id]
     assert entries[0]["parentId"] is None
-    assert entries[0]["propagation"] == "NEW"
+    assert entries[0]["propagation"] == "PARTICIPATING"
     assert report["stats"]["nestedCount"] == 0
+
+
+def test_evicted_outer_row_clears_savepoint_parent_id_without_calling_it_new() -> None:
+    recorder = _recorder(max_entries=2)
+    outer_id = recorder.begin(parent=None, method="outer", thread="worker", trace_id=None, connection_id=None)
+    savepoint_id = recorder.begin(
+        parent=outer_id, method="inner", thread="worker", trace_id=None, connection_id=None, savepoint=True
+    )
+    recorder.end(savepoint_id, "COMMITTED")
+    recorder.end(outer_id, "COMMITTED")
+    before = recorder.report()
+    before_sp = next(entry for entry in before["entries"] if entry["id"] == savepoint_id)
+    assert before_sp["parentId"] == outer_id
+    assert before_sp["propagation"] == "PARTICIPATING"
+    assert before["stats"]["nestedCount"] == 1
+
+    third_id = recorder.begin(parent=None, method="third", thread="worker", trace_id=None, connection_id=None)
+    recorder.end(third_id, "COMMITTED")
+    after = recorder.report()
+    assert [entry["id"] for entry in after["entries"]] == [third_id, savepoint_id]
+    after_sp = next(entry for entry in after["entries"] if entry["id"] == savepoint_id)
+    assert after_sp["parentId"] is None
+    assert after_sp["propagation"] == "PARTICIPATING"
+    assert after["stats"]["nestedCount"] == 0
 
 
 def test_connection_event_slot_records_real_sqlite_transaction(monkeypatch) -> None:

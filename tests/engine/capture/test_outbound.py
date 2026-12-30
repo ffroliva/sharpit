@@ -22,7 +22,7 @@ import unicodedata
 import urllib.error
 import urllib.request
 import weakref
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
@@ -713,6 +713,192 @@ def test_a_call_made_for_another_is_its_own(app: Installed, server: Server) -> N
     assert [event["path"] for event in app.events] == ["/token", "/users"]
 
 
+def _call_same_httpx_sync(server: Server, where: str) -> None:
+    token_url, orders_url = f"{server.base_uri}/token", f"{server.base_uri}/orders"
+    done = False
+
+    def on_request(request: httpx.Request) -> None:
+        nonlocal done
+        if request.url.path == "/orders" and not done:
+            done = True
+            client.get(token_url)
+
+    def on_response(response: httpx.Response) -> None:
+        nonlocal done
+        if response.request.url.path == "/orders" and not done:
+            done = True
+            client.get(token_url)
+
+    class SameClientAuth(httpx.Auth):
+        def auth_flow(self, request: httpx.Request) -> Iterator[httpx.Request]:
+            if request.url.path == "/orders":
+                client.get(token_url)
+            yield request
+
+    hooks = (
+        {"request": [on_request]}
+        if where == "request-hook"
+        else {"response": [on_response]}
+        if where == "response-hook"
+        else {}
+    )
+    auth = SameClientAuth() if where == "auth-flow" else None
+    with httpx.Client(event_hooks=hooks, auth=auth, verify=TLS) as client:
+        client.get(orders_url)
+
+
+async def _call_same_httpx_async(server: Server, where: str) -> None:
+    token_url, orders_url = f"{server.base_uri}/token", f"{server.base_uri}/orders"
+    done = False
+
+    async def on_request(request: httpx.Request) -> None:
+        nonlocal done
+        if request.url.path == "/orders" and not done:
+            done = True
+            await client.get(token_url)
+
+    async def on_response(response: httpx.Response) -> None:
+        nonlocal done
+        if response.request.url.path == "/orders" and not done:
+            done = True
+            await client.get(token_url)
+
+    class SameClientAsyncAuth(httpx.Auth):
+        async def async_auth_flow(self, request: httpx.Request) -> AsyncIterator[httpx.Request]:
+            if request.url.path == "/orders":
+                await client.get(token_url)
+            yield request
+
+    hooks = (
+        {"request": [on_request]}
+        if where == "request-hook"
+        else {"response": [on_response]}
+        if where == "response-hook"
+        else {}
+    )
+    auth = SameClientAsyncAuth() if where == "auth-flow" else None
+    async with httpx.AsyncClient(event_hooks=hooks, auth=auth, verify=TLS) as client:
+        await client.get(orders_url)
+
+
+@pytest.mark.parametrize("where", ["request-hook", "response-hook", "auth-flow"])
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+def test_a_call_made_inside_a_call_of_the_same_httpx_client_is_its_own(
+    app: Installed, server: Server, where: str, is_async: bool
+) -> None:
+    if is_async:
+        asyncio.run(_call_same_httpx_async(server, where))
+    else:
+        _call_same_httpx_sync(server, where)
+    assert [event["path"] for event in app.events] == ["/token", "/orders"]
+    assert app.dropped == 0
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+def test_an_httpx_auth_retry_or_redirect_still_counts_once(app: Installed, is_async: bool) -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if request.url.path == "/orders" and "Authorization" not in request.headers:
+            return httpx.Response(401)
+        if request.url.path == "/redirect":
+            return httpx.Response(302, headers={"Location": "/users"})
+        return httpx.Response(200)
+
+    class RetryAuth(httpx.Auth):
+        def auth_flow(self, request: httpx.Request) -> Iterator[httpx.Request]:
+            response = yield request
+            if response.status_code == 401:
+                retry = httpx.Request(request.method, request.url, headers={"Authorization": "Bearer ok"})
+                yield retry
+
+    if not is_async:
+        with httpx.Client(
+            transport=httpx.MockTransport(handler), auth=RetryAuth(), follow_redirects=True, verify=TLS
+        ) as client:
+            assert client.get("https://api.example.test/orders").status_code == 200
+            assert client.get("https://api.example.test/redirect").status_code == 200
+    else:
+
+        async def run() -> None:
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(handler), auth=RetryAuth(), follow_redirects=True, verify=TLS
+            ) as client:
+                assert (await client.get("https://api.example.test/orders")).status_code == 200
+                assert (await client.get("https://api.example.test/redirect")).status_code == 200
+
+        asyncio.run(run())
+
+    assert calls == ["/orders", "/orders", "/redirect", "/users"]
+    assert [(event["path"], event["status"]) for event in app.events] == [("/orders", 200), ("/redirect", 200)]
+
+
+@pytest.mark.parametrize("how", ["get", "send", "during-redirect"])
+def test_a_requests_response_hook_call_on_the_same_session_is_its_own(app: Installed, server: Server, how: str) -> None:
+    session = requests.Session()
+    done = False
+
+    def on_response(response: requests.Response, *_args: Any, **_kwargs: Any) -> None:
+        nonlocal done
+        if done:
+            return
+        if how == "during-redirect" and not response.url.endswith("/users"):
+            return
+        done = True
+        if how == "send":
+            prepared = session.prepare_request(requests.Request("GET", f"{server.base_uri}/token"))
+            session.send(prepared)
+        else:
+            session.get(f"{server.base_uri}/token")
+
+    session.hooks["response"].append(on_response)
+    target = "/redirect" if how == "during-redirect" else "/orders"
+    response = session.get(f"{server.base_uri}{target}")
+    assert response.status_code == 200
+    assert [(event["path"], event["status"]) for event in app.events] == [("/token", 200), (target, 200)]
+    assert app.dropped == 0
+
+
+def test_a_requests_retry_and_wrapped_redirect_still_count_once(app: Installed, server: Server) -> None:
+    # urllib3 retry adapter on 503 counts once
+    retrying = requests.Session()
+    adapter = requests.adapters.HTTPAdapter(
+        max_retries=urllib3.Retry(total=1, status_forcelist=[503], raise_on_status=False)
+    )
+    retrying.mount("http://", adapter)
+    before = len(server.requests)
+    assert retrying.get(f"{server.base_uri}/error").status_code == 503
+    assert len(server.requests) - before == 2
+
+    # response hook retrying the exact same PreparedRequest counts once
+    same_req = requests.Session()
+    retried = False
+
+    def retry_same(response: requests.Response, *_args: Any, **_kwargs: Any) -> requests.Response:
+        nonlocal retried
+        if not retried:
+            retried = True
+            return same_req.send(response.request)
+        return response
+
+    same_req.hooks["response"].append(retry_same)
+    assert same_req.get(f"{server.base_uri}/orders").status_code == 200
+
+    # redirect through a foreign wrapper on requests.Session.send still counts once
+    with pytest.MonkeyPatch.context() as patch:  # undone before the application is uninstalled
+        foreign = _Foreign("function")
+        patch.setattr(requests.Session, "send", foreign.wrap)
+        assert requests.Session().get(f"{server.base_uri}/redirect").status_code == 200
+        assert foreign.calls == 2
+
+    assert [(event["path"], event["status"]) for event in app.events] == [
+        ("/error", 503),
+        ("/orders", 200),
+        ("/redirect", 200),
+    ]
+
+
 def test_a_task_that_outlives_a_call_is_not_a_part_of_it(app: Installed, server: Server) -> None:
     contexts: list[contextvars.Context] = []
     session = requests.Session()
@@ -737,6 +923,43 @@ def test_a_context_that_outlives_a_call_does_not_keep_the_client(app: Installed)
     gc.collect()
     assert [len(app.events), len(contexts)] == [1, 1]
     assert alive() is None
+
+
+def test_a_context_that_outlives_a_call_does_not_keep_the_request(app: Installed, server: Server) -> None:
+    contexts: list[contextvars.Context] = []
+    request_refs: list[weakref.ref[Any]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        contexts.append(contextvars.copy_context())
+        request_refs.append(weakref.ref(request))
+        return httpx.Response(200)
+
+    with httpx.Client(transport=httpx.MockTransport(answer), verify=TLS) as client:
+        client.get("https://api.example.test/users")
+    alive_sync = weakref.ref(client)
+    del client
+
+    async def run_async() -> weakref.ref[Any]:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer), verify=TLS) as aclient:
+            await aclient.get("https://api.example.test/users")
+        return weakref.ref(aclient)
+
+    alive_async = asyncio.run(run_async())
+
+    def capture_requests(resp: requests.Response, *_a: Any, **_k: Any) -> None:
+        contexts.append(contextvars.copy_context())
+        request_refs.append(weakref.ref(resp.request))
+
+    session = requests.Session()
+    session.hooks["response"].append(capture_requests)
+    session.get(f"{server.base_uri}/users")
+    alive_session = weakref.ref(session)
+    del session
+
+    gc.collect()
+    assert [len(app.events), len(contexts), len(request_refs)] == [3, 3, 3]
+    assert [alive_sync(), alive_async(), alive_session()] == [None, None, None]
+    assert [ref() for ref in request_refs] == [None, None, None]
 
 
 def test_a_request_left_out_by_sampling_records_only_what_failed(app: Installed, server: Server) -> None:

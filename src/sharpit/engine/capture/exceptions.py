@@ -272,13 +272,17 @@ def _request_occurrence(request: RequestInfo | None) -> tuple[str | None, str | 
     return request.method, request.path, request.endpoint, request.id
 
 
+CUT_WORD_OMITTED = "[text not shown: cut inside a value that may be secret]"
+
+
 def without_cut_word(masked: str, cap: int) -> str:
     """The masked head of a text that was cut first, without its last word when ``cap`` can reach it: the start of a cut
     key looks like no key. A last word that ends in the mask has nothing left to show; one longer than ``cap`` is no
-    key, and the caller's own cut ends it."""
+    key, and the caller's own cut ends it. When dropping the last word leaves no text, return a fixed note instead."""
     if len(masked) >= 2 * cap or masked[-1].isspace() or masked.endswith(MASK):
         return masked
-    return masked[: -len(masked.rsplit(None, 1)[-1])]
+    kept = masked[: -len(masked.rsplit(None, 1)[-1])]
+    return kept if kept.strip() else CUT_WORD_OMITTED
 
 
 class ExceptionStore:
