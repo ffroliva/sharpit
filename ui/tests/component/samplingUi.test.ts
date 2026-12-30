@@ -388,6 +388,29 @@ describe('Request detail uses childrenSampled without parsing sentences and enco
     expect(dialog.textContent).not.toContain('Its SQL was not recorded.');
   });
 
+  it.each([
+    [false, 'Recorded failed or slow SQL'],
+    [null, 'Recorded SQL'],
+  ] as const)(
+    'shows the recorded SQL line with an unknown count when childrenSampled is %s, sqlCount is null, and sqlMs is known',
+    async (childrenSampled, prefix) => {
+      const withNullCount = clone(fixtures.underLoad.profileRescuedWithSql) as Record<string, unknown>;
+      withNullCount.childrenSampled = childrenSampled;
+      withNullCount.timing = { totalMs: 80, sqlMs: 14, sqlCount: null, sqlPercent: null };
+      const id = fixtures.underLoad.profileRescuedWithSql.request.id;
+      h.route((url) => {
+        if (url === `api/activity/request/${id}`) return json(200, withNullCount);
+        return isFeed(url) ? json(200, clone(fixtures.underLoad.activity)) : undefined;
+      });
+      h.mount(Activity, { request: id });
+      await until(() => expect(h.target.querySelector('dialog[open]')?.textContent).toContain('SELECT name FROM nowhere'));
+
+      const dialog = h.target.querySelector('dialog[open]')!;
+      expect(dialog.querySelector('.bar')).toBeNull();
+      expect(norm(dialog.textContent)).toContain(`${prefix}: 14 ms of 80 ms (statement count unknown, share unknown)`);
+    },
+  );
+
   it('uses honest empty-timeline wording and deduplicates the unsampled note for a rescued request without recorded work', async () => {
     const profile = clone(fixtures.underLoad.profileRescuedNoSql);
     const journal = clone(fixtures.underLoad.profileRescuedNoSqlJournal);

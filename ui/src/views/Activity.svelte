@@ -282,12 +282,13 @@
       {#if profile.timing}
         {@const t = profile.timing}
         {#if sampleState !== 'sampled'}
-          {#if (t.sqlCount ?? 0) > 0}
+          {#if (t.sqlCount ?? 0) > 0 || (t.sqlCount == null && typeof t.sqlMs === 'number' && Number.isFinite(t.sqlMs))}
             <p class="sm">
               {sampleState === 'not-selected' ? 'Recorded failed or slow SQL' : 'Recorded SQL'}:
               {t.sqlMs == null ? 'unknown' : `${t.sqlMs} ms`} of
-              {t.totalMs == null ? 'unknown' : `${t.totalMs} ms`} ({t.sqlCount}
-              {t.sqlCount === 1 ? 'statement' : 'statements'}, share unknown)
+              {t.totalMs == null ? 'unknown' : `${t.totalMs} ms`} ({t.sqlCount == null
+                ? 'statement count unknown'
+                : `${t.sqlCount} ${t.sqlCount === 1 ? 'statement' : 'statements'}`}, share unknown)
             </p>
           {:else}
             <p class="sm muted">

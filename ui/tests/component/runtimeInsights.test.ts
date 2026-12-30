@@ -235,3 +235,177 @@ it('renders off and not-observed source reasons and omits the coverage warning w
   await until(() => expect(h.text()).toContain('No observations match the current filters.'));
   expect(h.target.querySelector('.notice.warn')).toBeNull();
 });
+
+it('counts matching unlisted observations in resultCount when filtering by kind with Show all off', async () => {
+  const base = report.observations[0]!;
+  const observations: RuntimeInsightObservation[] = [
+    { ...base, id: 's1', kind: 'sql', sentence: 'Listed SQL', listed: true },
+    { ...base, id: 's2', kind: 'sql', sentence: 'Unlisted SQL', listed: false, unlistedReason: 'Short.' },
+    { ...base, id: 'g1', kind: 'gc', sentence: 'Unlisted GC 1', listed: false, unlistedReason: 'Hidden.' },
+    { ...base, id: 'g2', kind: 'gc', sentence: 'Unlisted GC 2', listed: false, unlistedReason: 'Hidden.' },
+    { ...base, id: 'c1', kind: 'cache', sentence: 'Listed cache', listed: true },
+  ];
+  await shown(observations);
+
+  const kindSelect = h.target.querySelector<HTMLSelectElement>('#insights-kind')!;
+  const selectKind = (value: string) => {
+    kindSelect.value = value;
+    kindSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+
+  // All matching observations of kind "gc" are unlisted: count the 2 matches and state 2 are not shown until Show all.
+  selectKind('gc');
+  await until(() => expect(h.text()).toContain('2 of 5 observations match your filters (2 not shown until "Show all").'));
+  expect(h.text()).not.toContain('0 of 5 observations match');
+
+  // Mixed kind "sql": 1 listed + 1 unlisted -> 2 match, 1 not shown until Show all.
+  selectKind('sql');
+  await until(() => expect(h.text()).toContain('2 of 5 observations match your filters (1 not shown until "Show all").'));
+
+  // Turning Show all on reveals every match and drops the hidden-count suffix.
+  toggle()!.click();
+  await until(() => expect(h.text()).toContain('2 of 5 observations match your filters.'));
+  expect(h.text()).not.toContain('not shown until');
+});
+
+it('hides the insufficient-coverage empty-list notice when a filter hides observations', async () => {
+  const base = report.observations[0]!;
+  const observations: RuntimeInsightObservation[] = [
+    { ...base, id: 's1', kind: 'sql', sentence: 'Listed SQL', listed: true },
+    { ...base, id: 'g1', kind: 'gc', sentence: 'Unlisted GC', listed: false, unlistedReason: 'Hidden.' },
+  ];
+  await shown(observations);
+
+  // With a search query that matches nothing, the insufficient-coverage notice must not appear.
+  const search = h.target.querySelector<HTMLInputElement>('#insights-q')!;
+  search.value = 'nothing-matches-this';
+  search.dispatchEvent(new Event('input', { bubbles: true }));
+  await until(() => expect(h.text()).toContain('No observations match the current filters.'));
+  expect(h.target.querySelector('.notice.warn')).toBeNull();
+
+  // Clear search and select a kind whose only observation is unlisted: still filtered, so no insufficient-coverage notice.
+  search.value = '';
+  search.dispatchEvent(new Event('input', { bubbles: true }));
+  const kindSelect = h.target.querySelector<HTMLSelectElement>('#insights-kind')!;
+  kindSelect.value = 'gc';
+  kindSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  await until(() => expect(h.text()).toContain('No review candidates match this filter'));
+  expect(h.target.querySelector('.notice.warn')).toBeNull();
+});
+
+it('mounts the Resource profile tab without starting a session and stops polling when switching back', async () => {
+  const views = import.meta.glob('../../src/views/*.svelte', { eager: true });
+  const component = (views['../../src/views/RuntimeInsights.svelte'] as { default: Parameters<typeof h.mount>[0] }).default;
+  const unavailableFloor = {
+    state: 'UNAVAILABLE',
+    reason: 'sharpit has no resource sampler.',
+    sampler: null,
+    startedAt: null,
+    endsAt: null,
+    finishedAt: null,
+    maxDurationSeconds: 30,
+    cpuSamples: 0,
+    outsideSamples: 0,
+    requests: 0,
+    virtualThreadPinningSupported: false,
+    pinnedEvents: 0,
+    outsidePinnedEvents: 0,
+    pinnedDurationMicros: 0,
+    routes: [],
+    routesOmitted: 0,
+    limitations: [],
+    baselinePinned: false,
+    baselineStartedAt: null,
+    baselineFinishedAt: null,
+    comparison: null,
+  };
+  h.route((url) => {
+    if (url === 'api/runtime-insights') return json(200, report);
+    if (url === 'api/runtime-insights/resource-profile') return json(200, unavailableFloor);
+    return undefined;
+  });
+  h.mount(component);
+  await until(() => expect(h.text()).toContain('Query repeated'));
+  expect(h.calls('GET')).toEqual(['api/runtime-insights']);
+
+  const profileTab = h.target.querySelector<HTMLButtonElement>('#insights-tab-profile')!;
+  expect(profileTab.textContent?.trim()).toBe('Resource profile');
+  profileTab.click();
+  await until(() => expect(h.text()).toContain('sharpit has no resource sampler.'));
+  expect(h.calls('GET')).toEqual(['api/runtime-insights', 'api/runtime-insights/resource-profile']);
+  expect(h.calls('POST')).toEqual([]);
+
+  // ArrowLeft on the tablist switches back to Observations.
+  profileTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+  await until(() => expect(h.text()).toContain('Query repeated'));
+});
+
+it('forwards read-only panel state to the Resource profile tab and stops polling when leaving the tab', async () => {
+  const { vi } = await import('vitest');
+  const { readOnly } = await import('./support');
+  vi.useFakeTimers({ now: 11_000 });
+  try {
+    const views = import.meta.glob('../../src/views/*.svelte', { eager: true });
+    const component = (views['../../src/views/RuntimeInsights.svelte'] as { default: Parameters<typeof h.mount>[0] }).default;
+    const running = {
+      state: 'RUNNING',
+      reason: null,
+      sampler: null,
+      startedAt: 1_000,
+      endsAt: 31_000,
+      finishedAt: null,
+      maxDurationSeconds: 30,
+      cpuSamples: 0,
+      outsideSamples: 0,
+      requests: 0,
+      virtualThreadPinningSupported: false,
+      pinnedEvents: null,
+      outsidePinnedEvents: null,
+      pinnedDurationMicros: null,
+      routes: [],
+      routesOmitted: 0,
+      limitations: [],
+      baselinePinned: false,
+      baselineStartedAt: null,
+      baselineFinishedAt: null,
+      comparison: null,
+    };
+    const mkJson = (body: unknown) =>
+      ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: () => Promise.resolve(body),
+      }) as unknown as Response;
+    h.fetchMock.mockImplementation((input) => {
+      const url = String(input);
+      if (url === 'api/runtime-insights') return Promise.resolve(mkJson(report));
+      if (url === 'api/runtime-insights/resource-profile') return Promise.resolve(mkJson(running));
+      return Promise.resolve(mkJson({ error: 'unrouted' }));
+    });
+
+    h.mount(component, { panel: readOnly('runtime-insights') });
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    const { flushSync } = await import('svelte');
+    flushSync();
+
+    h.target.querySelector<HTMLButtonElement>('#insights-tab-profile')!.click();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    flushSync();
+
+    const stopBtn = h.target.querySelector<HTMLButtonElement>('.insight-profile-stop')!;
+    expect(stopBtn.disabled).toBe(true);
+    expect(stopBtn.title).toContain('SHARPIT_READ_ONLY=true');
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+    // Leaving the Resource profile tab unmounts it and clears its poll and countdown timers.
+    const callsBeforeLeave = h.fetchMock.mock.calls.length;
+    h.target.querySelector<HTMLButtonElement>('#insights-tab-findings')!.click();
+    flushSync();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(h.fetchMock).toHaveBeenCalledTimes(callsBeforeLeave);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});

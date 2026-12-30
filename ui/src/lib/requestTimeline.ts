@@ -205,9 +205,13 @@ export function timelineCountText(shown: number, total: number): string {
   return `${shown.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} shown`;
 }
 
-/** Empty-timeline text that stays honest when sampling left the request out or a source panel is switched off. */
+/** Empty-timeline text that stays honest when sampling left the request out, sampling is unknown, or a source panel is switched off. */
 export function emptyTimelineMessage(sampleState: RequestSamplingState): string {
-  return sampleState === 'not-selected'
-    ? 'No failed or slow work of this request is available here. Work of a switched-off panel is not shown.'
-    : 'No work of this request is available here. Work of a switched-off panel is not shown.';
+  if (sampleState === 'not-selected') {
+    return 'No failed or slow work of this request is available here. Work of a switched-off panel is not shown.';
+  }
+  if (sampleState === 'unknown') {
+    return 'No work of this request is available here. Whether request sampling selected this request is unknown, so recorded work may be missing. Work of a switched-off panel is not shown.';
+  }
+  return 'No work of this request is available here. Work of a switched-off panel is not shown.';
 }

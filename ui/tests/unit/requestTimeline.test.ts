@@ -216,7 +216,7 @@ describe('requestTimeline helpers', () => {
       'No failed or slow work of this request is available here. Work of a switched-off panel is not shown.',
     );
     expect(emptyTimelineMessage('unknown')).toBe(
-      'No work of this request is available here. Work of a switched-off panel is not shown.',
+      'No work of this request is available here. Whether request sampling selected this request is unknown, so recorded work may be missing. Work of a switched-off panel is not shown.',
     );
   });
 
