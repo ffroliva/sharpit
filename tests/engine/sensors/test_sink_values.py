@@ -8,7 +8,8 @@ import re
 import sys
 import threading
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import replace
 from typing import Any, NoReturn
 
 import pytest
@@ -877,3 +878,94 @@ def test_an_expired_request_and_an_overflowed_text_are_counted() -> None:
     now[0] = DEADLINE_SECONDS + 1
     held.end("b" * 16)
     assert held.status()["expired"] == 1
+
+
+_ASKED: list[str] = []  # the special methods of the application's classes that ran
+
+
+def _recorded(name: str, base: type) -> Any:
+    def method(self: Any, *args: Any) -> Any:
+        _ASKED.append(name)
+        return getattr(base, name)(self, *args)
+
+    return method
+
+
+_KIND = type("_Kind", (type,), {name: _recorded(name, type) for name in ("__eq__", "__hash__")})
+_NAMES = ("__len__", "__iter__", "__getitem__", "__contains__", "__eq__", "__hash__", "__str__", "__repr__", "__bool__")
+
+
+def _host(value: Any, *more: str) -> Any:
+    """``value`` as a class of the application holds it, one that tells which of its methods ran."""
+    base = type(value)
+    methods = {name: _recorded(name, base) for name in (*_NAMES, *more) if hasattr(base, name)}
+    return _KIND("_Host", (base,), methods)(value)
+
+
+def _with(**scope: Any) -> RequestInfo:
+    return RequestInfo("a" * 16, "ctx", "GET", "/", None, 0, None, scope=scope)
+
+
+_UNREAD: dict[str, Callable[[], RequestInfo]] = {
+    "path parameters": lambda: _with(path_params=_host({"id": "charlie"}, "get", "items"), query_string=b""),
+    "path name": lambda: _with(path_params={_host("id"): "charlie"}, query_string=b""),
+    "path value": lambda: _with(path_params={"id": _host("charlie")}, query_string=b""),
+    "query of the application": lambda: _with(path_params={}, query_string=_host(b"id=charlie", "decode")),
+    "query as text": lambda: _with(path_params={}, query_string="id=charlie"),
+    "query as a bytearray": lambda: _with(path_params={}, query_string=bytearray(b"id=charlie")),
+    "scope": lambda: replace(_with(), scope=_host({"query_string": b"id=charlie"}, "get", "items")),
+}
+unread = pytest.mark.parametrize("source", [*_UNREAD])
+
+
+@unread
+def test_a_source_that_is_not_read_for_its_type_is_counted_once_and_never_asked(source: str) -> None:
+    held, request = RequestValues(), _UNREAD[source]()
+    _ASKED.clear()
+    for text in ("in/charlie.txt", "in/charlie.csv", "in/other.txt"):
+        assert held.match(request, text, "file").names == ()
+        assert not held.holds(request)
+    assert held.gaps == {"pairsSkipped": 1}
+    assert _ASKED == []
+
+
+@unread
+def test_a_text_after_the_response_is_counted_for_a_source_that_is_not_read_and_never_asked(source: str) -> None:
+    held, request = RequestValues(), _UNREAD[source]()
+    request.finished_ns = 1
+    _ASKED.clear()
+    assert held.match(request, "in/charlie.txt", "file").names == ()
+    assert held.gaps == {"late": 1}
+    assert _ASKED == []
+
+
+@pytest.mark.parametrize("before", [None, {}, {"id": "bravo"}], ids=["none", "empty", "plain"])
+@pytest.mark.parametrize("between", [None, {"id": "delta"}], ids=["at once", "after a plain one"])
+def test_path_parameters_replaced_by_mappings_of_the_application_are_counted_once(before: Any, between: Any) -> None:
+    held, request = RequestValues(), _with(path_params=before, query_string=b"q=needle")
+    assert request.scope is not None
+    held.match(request, "in/0.txt", "file")
+    assert held.gaps == {}
+    for number_, path in enumerate((_host({"id": "charlie"}), between, _host({"id": "charlie"}))):
+        request.scope["path_params"] = path
+        held.match(request, f"in/{number_}.csv", "file")
+    assert held.gaps == {"pairsSkipped": 1}
+
+
+def test_a_query_and_path_parameters_that_are_not_read_are_two_sources() -> None:
+    held, request = RequestValues(), _with(path_params=_host({"id": "charlie"}), query_string="q=needle")
+    held.match(request, "in/charlie.txt", "file")
+    assert held.gaps == {"pairsSkipped": 2}
+
+
+@pytest.mark.parametrize("finished", [None, 1], ids=["running", "finished"])
+@pytest.mark.parametrize(
+    "scope",
+    [None, {}, {"path_params": None, "query_string": None}, {"path_params": {}, "query_string": b""}],
+    ids=["no scope", "missing", "none", "empty"],
+)
+def test_a_request_that_brings_no_value_is_no_gap(scope: dict[str, Any] | None, finished: int | None) -> None:
+    held, request = RequestValues(), replace(_with(), scope=scope, finished_ns=finished)
+    held.match(request, "in/charlie.txt", "file")
+    assert held.gaps == {}
+    assert held.held() == 0

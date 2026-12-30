@@ -102,6 +102,9 @@ A signal is added where a sink could be passed by without one:
 - A library first imported during a request is looked for again when that request ends, and SQLAlchemy when the capture
   is detached.
 - The path values of a request are read again when a mounted application's route replaces them.
+- A scope or `path_params` that is not a plain `dict`, a `query_string` that is not `bytes`, and a path value or its
+  name of a type of the application are not read, because reading them could run code of the application. They are
+  counted as `pairsSkipped`, the path parameters of another type once in a request.
 - `raw_connection()` of an engine is seen outside a request too, because the connection can be used inside one.
 - A command that names no program, as one made only of `NAME=value`, gives no row and is counted.
 - `sqlite3.connect` is compared with sharpit's own function when a report is made: another library may have replaced it.

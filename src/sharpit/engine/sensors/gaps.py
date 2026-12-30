@@ -24,8 +24,8 @@ REASONS: Mapping[str, tuple[str, str]] = {
     "partial": ("texts were checked in their first 16 KB only", "use shorter ones"),
     "busy": ("checks were skipped while another check of the same request ran", "run them one after the other"),
     "pairsSkipped": (
-        "query strings or parameters were not read: too long, too many, or not decodable",
-        "send fewer or valid ones",
+        "query strings or parameters were not read: too long, too many, not decodable, or of a type that is not read",
+        "send fewer or valid ones, and keep the scope and its path_params a plain dict and its query_string bytes",
     ),
     "expired": ("requests ran for over 60 seconds: their later sinks were not checked", "make them shorter"),
     "refusedHandoff": (
