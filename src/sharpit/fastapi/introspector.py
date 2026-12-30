@@ -302,6 +302,12 @@ def _optional_nested(node: object, depth: int, base: type) -> bool:
     )
 
 
+def _host_below(values: dict[str, Any], host: str | None) -> str | None:
+    """The host the routes under a `Host` route answer on; its parent's when the route names none that can be read."""
+    value = values.get("host", host)
+    return value if isinstance(value, str) or value is None else host
+
+
 def _mount_path(values: dict[str, Any], is_mount: bool) -> str:
     path = values.get("path", "") if is_mount else ""
     return path if isinstance(path, str) else ""
@@ -637,8 +643,7 @@ class FastApiIntrospector:
         values = _attrs(route)
         base_app = values.get("_base_app") if is_mount else values.get("app")
         children = _route_list(base_app) if base_app is not None else []
-        host_value = values.get("host", host) if not is_mount else host
-        inner_host = host_value if isinstance(host_value, str) or host_value is None else host
+        inner_host = host if is_mount else _host_below(values, host)
         base = prefix + _mount_path(values, is_mount)
         child_app = values.get("app")
         if child_app is None:
