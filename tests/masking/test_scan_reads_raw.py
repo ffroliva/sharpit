@@ -20,7 +20,7 @@ from sharpit.engine import sqltext
 from sharpit.engine.capture import activity, sqlinsights, sqlscan
 from sharpit.engine.capture.sqlscan import normalize
 from sharpit.engine.masking import Exposure, Masker, Tracked
-from sharpit.engine.sqltext import lexer
+from sharpit.engine.sqltext import errors, lexer
 
 pytestmark = pytest.mark.timeout(max(300, gates.ROWS // 5))
 ACTIVITY_THRESHOLD = 3
@@ -62,8 +62,10 @@ def _is_raw(text: str, raw: str) -> bool:
 
 
 _READS_THE_LEXER = "\0a masking pass read the lexer: its result cannot serve another surface"  # no row holds it
-_reads: dict[tuple[str, lexer.LexRules], tuple[lexer._Pass, list[str]]] = {}  # pyright: ignore[reportPrivateUsage]
+_reads: dict[tuple[str, int], tuple[lexer._Pass, list[str]]] = {}  # pyright: ignore[reportPrivateUsage]
 _passes: dict[tuple[object, ...], tuple[str, list[tuple[int, int, int]]]] = {}
+_scans: dict[tuple[str, gates.Dialect], tuple[object, list[str]]] = {}
+_renders: dict[tuple[object, ...], tuple[str, list[str]]] = {}
 
 
 def _copied(done: lexer._Pass) -> lexer._Pass:  # pyright: ignore[reportPrivateUsage]
@@ -79,17 +81,55 @@ def _read_once(seen: list[str]) -> Callable[[str, lexer.LexRules], object]:
     read = lexer._read  # pyright: ignore[reportPrivateUsage]
 
     def spy(source: str, rules: lexer.LexRules) -> object:
-        known = _reads.get((source, rules))
+        key = (source, id(rules))
+        known = _reads.get(key)
         if known is None:
             first = len(seen)
             seen.append(source)
             done = read(source, rules)
-            known = _reads[source, rules] = _copied(done), seen[first:]
+            known = _reads[key] = _copied(done), seen[first:]
         else:
             seen.extend(known[1])
         return _copied(known[0])
 
     return spy
+
+
+def _scan_once(seen: list[str]) -> Callable[[object, str, gates.Dialect], object]:
+    """The lexer's full scan, run once per ``(source, dialect)``, replaying every ``_read`` it recorded."""
+    scan = type(sqltext.LEXER).scan
+
+    def once(self: object, source: str, dialect: gates.Dialect) -> object:
+        key = (source, dialect)
+        known = _scans.get(key)
+        if known is None:
+            first = len(seen)
+            done = scan(self, source, dialect)  # type: ignore[arg-type]
+            known = _scans[key] = done, seen[first:]
+        else:
+            seen.extend(known[1])
+        return known[0]
+
+    return once
+
+
+def _render_once(seen: list[str]) -> Callable[..., str]:
+    """The error renderer, run once per error text and policy, replaying every ``_read`` it recorded."""
+    render = errors.render_error
+
+    def once(masker: Masker, text: str, dialect: gates.Dialect, keep_frames: bool = True) -> str:
+        settings = (masker._exposure, masker._mask_secrets, masker.capture_parameters, masker._never_shown)  # pyright: ignore[reportPrivateUsage]
+        key = (*settings, text, dialect, keep_frames)
+        known = _renders.get(key)
+        if known is None:
+            first = len(seen)
+            done = render(masker, text, dialect, keep_frames)
+            known = _renders[key] = done, seen[first:]
+        else:
+            seen.extend(known[1])
+        return known[0]
+
+    return once
 
 
 def _mask_once(seen: list[str]) -> Callable[..., None]:
@@ -122,6 +162,8 @@ def lexer_reads_off_raw(
     with (
         mock.patch.object(lexer, "_read", _read_once(seen)),
         mock.patch.object(Masker, "_run_passes", _mask_once(seen)),
+        mock.patch.object(type(sqltext.LEXER), "scan", _scan_once(seen)),
+        mock.patch.object(errors, "render_error", _render_once(seen)),
     ):
         for row in rows:
             sqlscan._normalized.cache_clear()  # pyright: ignore[reportPrivateUsage]
@@ -196,11 +238,13 @@ def test_a_result_that_serves_twice_is_the_result_itself(monkeypatch: pytest.Mon
             results.append((ALL_SURFACES[name](gates._MASKER, row.text), seen.copy()))  # pyright: ignore[reportPrivateUsage]
         return results
 
-    reused = _read_once(seen), _mask_once(seen)
+    reused = _read_once(seen), _mask_once(seen), _scan_once(seen), _render_once(seen)
     monkeypatch.setattr(lexer, "_read", spy)
     expected = {name: shown(name) for name in ALL_SURFACES}
     monkeypatch.setattr(lexer, "_read", reused[0])
     monkeypatch.setattr(Masker, "_run_passes", reused[1])
+    monkeypatch.setattr(type(sqltext.LEXER), "scan", reused[2])
+    monkeypatch.setattr(errors, "render_error", reused[3])
     for _ in range(2):  # the second time nothing runs again
         assert {name: shown(name) for name in ALL_SURFACES} == expected
     sqlscan._normalized.cache_clear()  # pyright: ignore[reportPrivateUsage]
@@ -215,12 +259,14 @@ def test_a_masking_pass_that_reads_the_lexer_fails_the_gate(monkeypatch: pytest.
 
     monkeypatch.setattr(Masker, "_run_passes", reading)
     _passes.clear()
+    _renders.clear()
     rows = gates.gate_rows("mysql")[:5]
     try:
         with pytest.raises(AssertionError, match="masking pass read the lexer"):
             assert_reads_raw("planted", ALL_SURFACES["recorder_sql-mysql"], rows)
     finally:
         _passes.clear()
+        _renders.clear()
 
 
 def _normalised_twice(_masker: object, statement: str) -> str:
