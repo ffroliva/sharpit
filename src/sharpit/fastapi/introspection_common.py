@@ -33,3 +33,37 @@ def as_objects(value: object) -> tuple[object, ...]:
     if isinstance(value, tuple):
         return cast(tuple[object, ...], value)
     return ()
+
+
+def low_priority_routes(values: dict[str, object]) -> list[object]:
+    """Read FastAPI's optional ``_low_priority_routes`` list statically; empty on older FastAPI or drift."""
+    low = values.get("_low_priority_routes")
+    return list(cast(list[object], low)) if isinstance(low, list) else []
+
+
+def frontend_group_items(
+    group: object, prefix: str
+) -> tuple[tuple[object, ...], list[tuple[tuple[str, ...], str, object, object]]]:
+    """Extract static ``(methods, full_path, handler_obj, route)`` tuples from a FastAPI ``_FrontendRouteGroup``."""
+    values = attrs(group)
+    deps = as_objects(values.get("dependencies", ()))
+    routes = values.get("routes")
+    if not isinstance(routes, list):
+        return deps, []
+    found: list[tuple[tuple[str, ...], str, object, object]] = []
+    for item in list(cast(list[object], routes)):
+        item_values = attrs(item)
+        route_path = item_values.get("path")
+        if not isinstance(route_path, str):
+            continue
+        joined = prefix if route_path == "/" and prefix else prefix + route_path
+        full = joined.rstrip("/") + "/{path}"
+        raw = item_values.get("methods")
+        if isinstance(raw, set | frozenset | list | tuple):
+            seq = cast(set[str] | frozenset[str] | list[str] | tuple[str, ...], raw)
+            methods = tuple(sorted(m for m in seq if m != "HEAD" or "GET" not in seq))
+        else:
+            methods = ()
+        handler_obj = item_values.get("app")
+        found.append((methods, full, handler_obj if handler_obj is not None else item, item))
+    return deps, found

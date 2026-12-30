@@ -377,6 +377,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Low-priority frontend routes registered with FastAPI `app.frontend(...)` or `router.frontend(...)` (`_low_priority_routes`)
+  are now inspected for Mappings, FastAPI Security, security scheme URLs and Beans while remaining after normal routes;
+  routers without `_low_priority_routes` behave unchanged.
 - Security dependencies attached to `include_router(...)`, `APIRouter(...)` or `FastAPI(...)` are now inspected for
   OAuth2/OpenID Connect scheme URLs in the Security advisor and for required authentication in the REST API exposure
   inventory, and including the same router twice with different dependencies keeps each route's guards separate.

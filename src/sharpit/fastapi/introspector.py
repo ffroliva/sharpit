@@ -43,43 +43,27 @@ from sharpit.fastapi.api_introspection import (
 from sharpit.fastapi.capture_exceptions import WrappingHandlers
 from sharpit.fastapi.introspection_common import (
     MAX_DEPTH,
-)
-from sharpit.fastapi.introspection_common import (
-    OWN_MODULE_PREFIX as _OWN_MODULE_PREFIX,
-)
-from sharpit.fastapi.introspection_common import (
-    as_objects as _as_objects,
+    OWN_MODULE_PREFIX,
+    as_objects,
+    dotted,
+    frontend_group_items,
+    low_priority_routes,
 )
 from sharpit.fastapi.introspection_common import (
     attrs as _attrs,
 )
-from sharpit.fastapi.introspection_common import (
-    dotted as _dotted,
-)
 from sharpit.fastapi.introspection_errors import error_handler_infos, handler_name
 from sharpit.fastapi.introspection_security import (
-    dependency_node as _dependency_node,
-)
-from sharpit.fastapi.introspection_security import (
-    inherited_scheme_objects as _inherited_scheme_objects,
-)
-from sharpit.fastapi.introspection_security import (
+    dependency_node,
+    inherited_scheme_objects,
     may_be_replaced,
+    middleware_facts,
+    middleware_instance_fact,
     overridden_calls,
+    scheme_objects,
+    scheme_urls,
     stack_middleware,
     wrapped_middleware,
-)
-from sharpit.fastapi.introspection_security import (
-    middleware_facts as _middleware_facts,
-)
-from sharpit.fastapi.introspection_security import (
-    middleware_instance_fact as _middleware_instance_fact,
-)
-from sharpit.fastapi.introspection_security import (
-    scheme_objects as _scheme_objects,
-)
-from sharpit.fastapi.introspection_security import (
-    scheme_urls as _scheme_urls,
 )
 
 _api_route = api_route
@@ -242,7 +226,7 @@ def _dependant_of(call: object) -> object | None:
 
 def _router_dependencies(app: object) -> tuple[object, ...]:
     router: object | None = _attrs(app).get("router")
-    return _as_objects(_attrs(router).get("dependencies", ())) if router is not None else ()
+    return as_objects(_attrs(router).get("dependencies", ())) if router is not None else ()
 
 
 def _produces(route: object) -> str | None:
@@ -264,7 +248,7 @@ def _framework(handler: str) -> bool:
 def _backend_types(wrappers: Sequence[object]) -> list[str]:
     """The backend type of each ``AuthenticationMiddleware`` in ``wrappers``."""
     backends = [_attrs(w).get("backend") for w in wrappers if issubclass(type(w), AuthenticationMiddleware)]
-    return [_dotted(type(backend)) for backend in backends if backend is not None]
+    return [dotted(type(backend)) for backend in backends if backend is not None]
 
 
 def _served_as_is(app: object) -> bool:
@@ -296,7 +280,7 @@ def _schemes_in(
         auto: object = inspect.getattr_static(call, "auto_error", True)  # a user property is not run either
         unique = tuple(sorted(set(scopes)))  # FastAPI 0.115's security_scopes already hold the parents' scopes
         required = auto if isinstance(auto, bool) else True
-        out.append(SecurityScheme(_dotted(type(call)), required and not replaced, unique, replaced))
+        out.append(SecurityScheme(dotted(type(call)), required and not replaced, unique, replaced))
         return True
     found = False
     if depth < MAX_DEPTH:
@@ -334,12 +318,11 @@ def _path_regex(path: str, prefix_only: bool) -> str | None:
 def _stored_routes(app: object) -> list[BaseRoute] | None:
     """Routes from Starlette's stored objects, avoiding Mount.routes descriptor access; None: no route list to read."""
     values = _attrs(app)
-    if issubclass(type(app), Starlette):
-        router = values.get("router")
-        if router is not None:
-            values = _attrs(router)
+    router = values.get("router") if issubclass(type(app), Starlette) else None
+    if router is not None:
+        values = _attrs(router)
     routes = values.get("routes")
-    return cast(list[BaseRoute], routes) if isinstance(routes, list) else None
+    return cast(list[BaseRoute], [*routes, *low_priority_routes(values)]) if isinstance(routes, list) else None
 
 
 def inspectable(app: object) -> bool:
@@ -364,14 +347,16 @@ def _secured_route(
     limitations: list[str],
     overridden: _Overridden,
     inherited_dependencies: tuple[object, ...] = (),
+    *,
+    prefix_only: bool = False,
 ) -> SecuredRoute:
-    regex = _path_regex(info.declared, False)
+    regex = _path_regex(info.declared, prefix_only)
     try:
         schemes: list[SecurityScheme] = []
         unknown = False
         unchecked = False
         dependencies: list[object] = list(getattr(_attrs(route).get("dependant"), "dependencies", None) or ())
-        dependencies.extend(map(_dependency_node, inherited_dependencies))
+        dependencies.extend(map(dependency_node, inherited_dependencies))
         for sub in dependencies:
             # route/router/app ``dependencies=[...]`` have no parameter name: a guard whose meaning is unknown
             found = _schemes_in(sub, (), 0, schemes, base, overridden)
@@ -524,24 +509,20 @@ class FastApiIntrospector:
         return ApiModel(tuple(routes), names, (*limitations, *error_limitations), error_handlers, root_schema[1], True)
 
     def _entries(self) -> Iterator[tuple[RouteInfo, object | None]]:
-        routes = _route_list(self.app)
         self._mounts_by_route: dict[int, tuple[tuple[int, str | None], ...]] = {}
         self._mount_owners: dict[int, tuple[object, str]] = {}  # row id to (innermost mounted app, its prefix)
         self._walked_apps: list[object] = [self.app]  # whose dependency_overrides can replace a route's
         self._included_dependencies_by_route: dict[int, tuple[object, ...]] = {}
         self._fastapi_routes: set[int] = set()  # routes whose enclosing app is FastAPI: dependencies classify
+        self._frontend_routes: set[int] = set()  # low-priority ``app.frontend()`` rows: prefix-matched static routes
         # opaque mount rows by id(RouteInfo), as each row is made: (enclosing mounts, own mount, served as is)
         self._opaque_rows: dict[int, tuple[tuple[tuple[int, str | None], ...], int | None, bool]] = {}
         return self._walk(
-            routes,
-            "",
-            None,
-            frozenset(),
-            0,
+            _route_list(self.app), "", None, frozenset(), 0,
             top=True,
             included_dependencies=_router_dependencies(self.app),
             in_fastapi=issubclass(type(self.app), _fastapi_classes().apps),
-        )
+        )  # fmt: skip
 
     def _walk(
         self,
@@ -555,15 +536,20 @@ class FastApiIntrospector:
         mounts: tuple[tuple[int, str | None], ...] = (),
         included_dependencies: tuple[object, ...] = (),
         in_fastapi: bool = False,
+        low_priority: list[tuple[RouteInfo, object | None]] | None = None,
     ) -> Iterator[tuple[RouteInfo, object | None]]:
         """Each listed row with its leaf route object (``None`` for opaque mount / unexpanded rows)."""
+        pending: list[tuple[RouteInfo, object | None]] = [] if low_priority is None else low_priority
         for route in cast(list[object], list(routes)):
             # Read the router's plain route list; never call effective-candidate methods.
             route_type: type[object] = type(route)
             if route_type.__module__ == "fastapi.routing" and route_type.__name__ == "_IncludedRouter":
                 yield from self._walk_included(
-                    route, prefix, host, path_apps, depth, mounts, (included_dependencies, in_fastapi)
+                    route, prefix, host, path_apps, depth, mounts, (included_dependencies, in_fastapi), pending
                 )
+                continue
+            if route_type.__module__ == "fastapi.routing" and route_type.__name__ == "_FrontendRouteGroup":
+                pending.extend(self._walk_frontend(route, prefix, host, mounts, (included_dependencies, in_fastapi)))
                 continue
             # Only a top-level mount can be sharpit's own; a host's nested mount at the same path is its own.
             route_mro = type(route).__mro__
@@ -581,11 +567,35 @@ class FastApiIntrospector:
             info = self._row(self._leaf(cast(BaseRoute, route), prefix, host))
             # Plain Starlette templates are absent on FastAPI and on older Starlette versions.
             row = replace(info, exercise_supported=issubclass(route_type, _fastapi_classes().routes))
-            self._mounts_by_route[id(row)] = mounts
-            self._included_dependencies_by_route[id(row)] = included_dependencies
-            if in_fastapi:
-                self._fastapi_routes.add(id(row))
+            self._remember(row, mounts, included_dependencies, in_fastapi)
             yield row, route
+        if low_priority is None:
+            yield from pending
+
+    def _remember(
+        self, row: RouteInfo, mounts: tuple[tuple[int, str | None], ...], deps: tuple[object, ...], in_fastapi: bool
+    ) -> None:
+        self._mounts_by_route[id(row)] = mounts
+        self._included_dependencies_by_route[id(row)] = deps
+        if in_fastapi:
+            self._fastapi_routes.add(id(row))
+
+    def _walk_frontend(
+        self,
+        group: object,
+        prefix: str,
+        host: str | None,
+        mounts: tuple[tuple[int, str | None], ...],
+        inherited: tuple[tuple[object, ...], bool],
+    ) -> Iterator[tuple[RouteInfo, object | None]]:
+        included_dependencies, in_fastapi = inherited
+        group_deps, items = frontend_group_items(group, prefix)
+        all_deps = (*included_dependencies, *group_deps)
+        for methods, full, handler_obj, item in items:
+            row = self._row(RouteInfo(methods, full, _qualified(handler_obj), host, None, None, None, False))
+            self._remember(row, mounts, all_deps, in_fastapi)
+            self._frontend_routes.add(id(row))
+            yield row, item
 
     def _walk_included(
         self,
@@ -596,33 +606,27 @@ class FastApiIntrospector:
         depth: int,
         mounts: tuple[tuple[int, str | None], ...],
         inherited: tuple[tuple[object, ...], bool],
+        low_priority: list[tuple[RouteInfo, object | None]],
     ) -> Iterator[tuple[RouteInfo, object | None]]:
         included_dependencies, in_fastapi = inherited
         route_values = _attrs(route)
-        context: object | None = route_values.get("include_context")
-        context_values = _attrs(context) if context is not None else {}
+        context_values = _attrs(route_values.get("include_context"))
         include_prefix = context_values.get("prefix")
         base = prefix + include_prefix if isinstance(include_prefix, str) and include_prefix else prefix
-        original: object | None = route_values.get("original_router")
-        router_values = _attrs(original) if original is not None else {}
+        router_values = _attrs(route_values.get("original_router"))
         included_routes = router_values.get("routes")
-        router_dependencies = router_values.get("dependencies", ())
         inherited_dependencies = (
             *included_dependencies,
-            *_as_objects(router_dependencies),
-            *_as_objects(context_values.get("dependencies", ())),
+            *as_objects(router_values.get("dependencies", ())),
+            *as_objects(context_values.get("dependencies", ())),
         )
         if isinstance(included_routes, list):
+            all_routes = cast(list[BaseRoute], [*included_routes, *low_priority_routes(router_values)])
             yield from self._walk(
-                cast(list[BaseRoute], included_routes),
-                base,
-                host,
-                path_apps,
-                depth + 1,
-                mounts=mounts,
-                included_dependencies=inherited_dependencies,
-                in_fastapi=in_fastapi,
-            )
+                all_routes, base, host, path_apps, depth + 1,
+                mounts=mounts, included_dependencies=inherited_dependencies,
+                in_fastapi=in_fastapi, low_priority=low_priority,
+            )  # fmt: skip
         else:
             yield self._row(RouteInfo((), base or "/", _UNEXPANDED_ROUTER, host, None, None, None)), None
 
@@ -775,9 +779,10 @@ class FastApiIntrospector:
                 limitations.append(f"Included router at {info.path} could not be expanded.")
                 return None
             return self._opaque_route(info, chain, limitations, served)
-        if _framework(info.handler):
+        is_frontend = id(info) in self._frontend_routes
+        if _framework(info.handler) and not is_frontend:
             return None
-        if issubclass(type(route), _fastapi_classes().routes) and id(info) in self._fastapi_routes:
+        if (issubclass(type(route), _fastapi_classes().routes) or is_frontend) and id(info) in self._fastapi_routes:
             return _secured_route(
                 info,
                 route,
@@ -786,6 +791,7 @@ class FastApiIntrospector:
                 limitations,
                 self._overridden,
                 self._included_dependencies_by_route.get(id(info), ()),
+                prefix_only=is_frontend,
             )
         if issubclass(type(route), Route):  # a Starlette route, or an APIRoute outside FastAPI: unknown
             return SecuredRoute(
@@ -829,7 +835,7 @@ class FastApiIntrospector:
                     backends,
                     seen | {id(child)},
                     depth + 1,
-                    (*stack, *(_dotted(type(w)) for w in mount_names)),
+                    (*stack, *(dotted(type(w)) for w in mount_names)),
                     id(route),
                     own_chain,
                 )
@@ -867,7 +873,7 @@ class FastApiIntrospector:
             try:
                 graph.visit(_attrs(route).get("dependant") if route is not None else None, None, 0)
                 for dependency in self._included_dependencies_by_route.get(id(info), ()):
-                    node = _dependency_node(dependency)
+                    node = dependency_node(dependency)
                     key, new = graph.add(getattr(node, "call", None), "request")
                     if new:
                         graph.visit(node, key, 1)
@@ -893,7 +899,7 @@ class FastApiIntrospector:
         for entry in list(middleware):  # NOSONAR - snapshot: the middleware list can change while the panel reads
             cls = getattr(entry, "cls", None)  # only the class: args/kwargs (secret keys) are never read
             if cls is not None and not getattr(cls, "__module__", "").startswith(
-                _OWN_MODULE_PREFIX
+                OWN_MODULE_PREFIX
             ):  # not sharpit's own
                 graph.add(cls, "singleton")
         if self.lifespan is not None:
@@ -938,19 +944,19 @@ class FastApiIntrospector:
         values = _attrs(self.app)
         openapi_url = values.get("openapi_url")
         limitations: list[str] = []
-        middleware = (*_middleware_facts(self.app, limitations), *self._mounted_middleware(limitations))
+        middleware = (*middleware_facts(self.app, limitations), *self._mounted_middleware(limitations))
         schemes: dict[int, object] = {}
         websocket_routes_present = False
         for info, route in self._entries():
             websocket_routes_present |= "WS" in info.methods
             if (
                 route is not None
-                and issubclass(type(route), _fastapi_classes().routes)
                 and id(info) in self._fastapi_routes
+                and (issubclass(type(route), _fastapi_classes().routes) or id(info) in self._frontend_routes)
             ):
-                _scheme_objects(_attrs(route).get("dependant"), 0, SecurityBase, schemes)
-                _inherited_scheme_objects(self._included_dependencies_by_route.get(id(info), ()), SecurityBase, schemes)
-        urls = tuple(url for scheme in schemes.values() for url in _scheme_urls(scheme))
+                scheme_objects(_attrs(route).get("dependant"), 0, SecurityBase, schemes)
+                inherited_scheme_objects(self._included_dependencies_by_route.get(id(info), ()), SecurityBase, schemes)
+        urls = tuple(url for scheme in schemes.values() for url in scheme_urls(scheme))
         debug = values.get("debug") is True
         return SecurityFacts(
             debug,
@@ -979,9 +985,9 @@ class FastApiIntrospector:
                 found.extend(
                     fact
                     for wrapper in wrappers
-                    if (fact := _middleware_instance_fact(wrapper, limitations, label)) is not None
+                    if (fact := middleware_instance_fact(wrapper, limitations, label)) is not None
                 )
                 if issubclass(type(inner), Starlette):
-                    found.extend(_middleware_facts(inner, limitations, label))
+                    found.extend(middleware_facts(inner, limitations, label))
                     pending.append((inner, here, depth + 1))
         return found
