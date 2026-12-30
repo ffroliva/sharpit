@@ -80,7 +80,7 @@ Keep such a key in a setting whose name ends in `_API_KEY`, `_TOKEN` or `_SECRET
 
 An ordinary name is hidden as well when it holds a vendor prefix, at its start or after a character that is no letter or digit, and 16 or more letters, digits, `_` or `-` after it: `orders_pk_live_customer_accounts` is shown as `orders_******`.
 
-In free text such as log lines and exception messages, a recognized key joined without spaces to a sensitive label followed by a space (for example `AKIAIOSFODNN7EXAMPLE?f=password: example-pass`) can mask the key and label as one token and leave the following value visible (`******: example-pass`). Separate fields with whitespace and keep secrets out of logs and error messages, or set `SHARPIT_EXPOSE_VALUES=METADATA_ONLY` to withhold free text.
+In free text such as log lines and exception messages, a recognized key joined without spaces to a sensitive label followed by a space (for example `<AWS access key ID>?f=password: example-pass`) can mask the key and label as one token and leave the following value visible (`******: example-pass`). Separate fields with whitespace and keep secrets out of logs and error messages, or set `SHARPIT_EXPOSE_VALUES=METADATA_ONLY` to withhold free text.
 
 ### Private keys
 
