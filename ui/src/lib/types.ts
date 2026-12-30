@@ -474,10 +474,10 @@ export interface RuntimeResourceProfile {
   routes: RuntimeResourceProfileRoute[];
   routesOmitted: number;
   limitations: string[];
-  baselinePinned?: boolean;
-  baselineStartedAt?: number | null;
-  baselineFinishedAt?: number | null;
-  comparison?: RuntimeResourceProfileComparison | null;
+  baselinePinned: boolean;
+  baselineStartedAt: number | null;
+  baselineFinishedAt: number | null;
+  comparison: RuntimeResourceProfileComparison | null;
 }
 
 export interface PentestingFinding { id: string; title: string; owaspCategory: string; severity: string; confidence: string; target: string; evidence: string; recommendation: string; learnMoreUrl: string | null; heuristic: boolean; dismissed: boolean }

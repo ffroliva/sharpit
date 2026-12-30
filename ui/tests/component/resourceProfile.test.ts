@@ -313,6 +313,16 @@ describe('ResourceProfile', () => {
     expect(h.target.querySelector('.insight-profile-pinned')).toBeNull();
   });
 
+  it('shows a missing pinned event count of a route as unknown, not as none', async () => {
+    const routes = completedBootUi.routes.map((route, i) => (i === 0 ? { ...route, pinnedEvents: null } : route));
+    respond({ ...completedBootUi, routes });
+    h.mount(ResourceProfile);
+    await until(() => expect(h.target.querySelector('.insight-profile-pinned')).not.toBeNull());
+
+    const cells = [...h.target.querySelectorAll('.insight-profile-pinned')].map((cell) => cell.textContent?.trim());
+    expect(cells).toContain('Unknown');
+  });
+
   // ported: ResourceProfile.test.js "cannot start a session when the panel is read-only or the runtime has no JFR"
   it('cannot start a session when the panel is read-only (via panel or readOnly prop)', async () => {
     respond(idle);

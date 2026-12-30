@@ -462,7 +462,7 @@
                           </div>
                         {/if}
                       {:else}
-                        <span class="muted sm">None</span>
+                        <span class="muted sm">{row.pinnedEvents == null ? 'Unknown' : 'None'}</span>
                       {/if}
                     </td>
                   {/if}
