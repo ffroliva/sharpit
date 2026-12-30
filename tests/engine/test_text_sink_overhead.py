@@ -9,11 +9,10 @@ from __future__ import annotations
 
 import json
 import subprocess
-import sys
 from typing import Any
 
 import pytest
-from tests.overhead import Paired, check_budget, skip_under_coverage
+from tests.overhead import Paired, check_budget, isolated_python, skip_under_coverage
 
 EVENTS = 2_000
 ROUNDS = 15
@@ -164,7 +163,7 @@ print(json.dumps({"clients": clients, "template_outside": template_outside, "tem
 @pytest.fixture(scope="module")
 def measured() -> dict[str, Any]:
     skip_under_coverage()
-    done = subprocess.run([sys.executable, "-I", "-c", CHILD], capture_output=True, text=True, timeout=120, check=False)
+    done = subprocess.run(isolated_python(CHILD), capture_output=True, text=True, timeout=120, check=False)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
 

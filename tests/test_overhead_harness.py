@@ -8,13 +8,16 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from tests._shard import timing_files
-from tests.overhead import Paired, check_budget, paired
+from tests.overhead import Paired, check_budget, isolated_python, paired
+
+import sharpit
 
 OFF, TRUE, NOISE, ROUNDS = 100.0, 10.0, 50.0, 6
 
@@ -266,3 +269,14 @@ def _freezes(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, *n
     monkeypatch.setattr(conftest, "gc", watched)
     conftest.pytest_collection_finish(SimpleNamespace(items=[SimpleNamespace(path=tests.parent / n) for n in names]))
     return "freeze" in calls
+
+
+def test_isolated_python_imports_the_parents_sharpit_while_keeping_isolation() -> None:
+    command = isolated_python("import json, sys, sharpit; print(json.dumps([sys.flags.isolated, sharpit.__file__]))")
+    assert "-I" in command
+    done = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
+    assert done.returncode == 0, done.stderr
+    isolated, child_file = json.loads(done.stdout)
+    assert isolated == 1
+    assert sharpit.__file__ is not None
+    assert Path(child_file).resolve() == Path(sharpit.__file__).resolve()
