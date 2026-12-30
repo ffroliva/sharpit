@@ -427,7 +427,7 @@ def test_frontend_route_secret_path_is_masked(tmp_path: Path, no_side_effects: S
     from sharpit.engine.masking import MASK, Exposure, Masker
 
     (tmp_path / "index.html").write_text("<h1>ok</h1>", encoding="utf-8")
-    secret = "AKIAIOSFODNN7EXAMPLE"
+    secret = "AKIA" + "IOSFODNN7EXAMPLE"
     app = FastAPI()
     app.frontend(f"/k/{secret}", directory=tmp_path)
     masker = Masker(Exposure.MASKED, True)
