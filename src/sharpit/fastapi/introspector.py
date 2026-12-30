@@ -50,6 +50,7 @@ from sharpit.fastapi.introspection_common import (
     dotted,
     frontend_group_items,
     low_priority_routes,
+    shown_methods,
 )
 from sharpit.fastapi.introspection_common import (
     attrs as _attrs,
@@ -684,9 +685,7 @@ class FastApiIntrospector:
         if issubclass(type(route), WebSocketRoute):
             methods: tuple[str, ...] = ("WS",)
         else:
-            raw: Any = values.get("methods") or ()
-            # Starlette adds HEAD next to GET implicitly; drop it so one GET handler is one row.
-            methods = tuple(sorted(m for m in raw if m != "HEAD" or "GET" not in raw))
+            methods = shown_methods(values.get("methods"))
         return RouteInfo(
             methods, full, handler, host, _produces(route), _consumes(route), name if isinstance(name, str) else None
         )
@@ -862,7 +861,8 @@ class FastApiIntrospector:
         overrides: Any = _attrs(self.app).get("dependency_overrides") or {}
         for original, override in list(overrides.items()):  # NOSONAR - snapshot: a host thread may edit the overrides
             try:
-                orig_key, _ = graph.add(original, "request")
+                known = graph.found.get(id(original))
+                orig_key, _ = graph.add(original, known[1] if known else "request")
                 key, new = graph.add(override, graph.found[orig_key][1])
                 overridden_by[orig_key] = key
                 if new:

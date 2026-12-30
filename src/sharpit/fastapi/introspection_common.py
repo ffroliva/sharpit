@@ -28,8 +28,8 @@ class ProviderGraph:
         if new:
             self.found[key] = (obj, scope)
             self.edges[key] = {}
-        elif scope == "singleton":
-            self.found[key] = (obj, "singleton")
+        elif scope == "request":  # used both ways: it also runs per request, so it is not one per application
+            self.found[key] = (obj, "request")
         return key, new
 
     def visit(self, dependant: object, owner: int | None, depth: int) -> None:
@@ -43,6 +43,14 @@ class ProviderGraph:
                 self.edges[owner][key] = None
             if new and depth < MAX_DEPTH:
                 self.visit(sub, key, depth + 1)
+
+
+def shown_methods(raw: object) -> tuple[str, ...]:
+    """A route's HTTP methods, sorted; Starlette adds HEAD next to GET: dropped, one GET handler is one row."""
+    if not isinstance(raw, set | frozenset | list | tuple):
+        return ()
+    methods = {m for m in cast(set[object], raw) if isinstance(m, str)}
+    return tuple(sorted(methods - {"HEAD"} if "GET" in methods else methods))
 
 
 def attrs(obj: object) -> dict[str, object]:
@@ -94,12 +102,7 @@ def frontend_group_items(
             continue
         joined = prefix if route_path == "/" and prefix else prefix + route_path
         full = joined.rstrip("/") + "/{path}"
-        raw = item_values.get("methods")
-        if isinstance(raw, set | frozenset | list | tuple):
-            seq = cast(set[str] | frozenset[str] | list[str] | tuple[str, ...], raw)
-            methods = tuple(sorted(m for m in seq if m != "HEAD" or "GET" not in seq))
-        else:
-            methods = ()
+        methods = shown_methods(item_values.get("methods"))
         handler_obj = item_values.get("app")
         found.append((methods, full, handler_obj if handler_obj is not None else item, item))
     return deps, found

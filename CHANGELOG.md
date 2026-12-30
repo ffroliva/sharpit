@@ -382,8 +382,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - `RequestValidationError` occurrences under a mounted router (including parameterized mounts, nested mounts and
   applications behind a `root_path`) now keep their mount route template prefix instead of dropping it to the
   inner route's path.
+- A route whose `methods` hold a value that is not text no longer empties the routes in the console.
 - FastAPI dependency providers declared with `Depends(..., scope="lifespan")` (including router-, app-, route-level,
-  nested and overridden providers) are now reported with scope `singleton` instead of `request` in Beans.
+  nested and overridden providers) are now reported with scope `singleton` instead of `request` in Beans A provider
+  that is also used per request stays `request`.
 - Low-priority frontend routes registered with FastAPI `app.frontend(...)` or `router.frontend(...)` (`_low_priority_routes`)
   are now inspected for Mappings, FastAPI Security, security scheme URLs and Beans while remaining after normal routes;
   routers without `_low_priority_routes` behave unchanged.
