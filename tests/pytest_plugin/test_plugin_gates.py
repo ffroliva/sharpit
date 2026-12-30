@@ -174,6 +174,66 @@ def _line_at(root: Path, path: Path, snippet: str) -> str:
     return f"{path.relative_to(root).as_posix()}:{line}"
 
 
+@pytest.mark.parametrize("case", ["subdirectory", "absolute", "outside", "xdist"])
+def test_teardown_secret_leak_does_not_relativize_n_plus_one_location_twice(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Running from a subdirectory with a teardown secret leak keeps the call-phase SQL location intact."""
+    secret = "made-up-token-0123456789"
+    pytester.makeini(f"[pytest]\nsharpit_canaries =\n    api-token={secret}\n")
+    src = pytester.path / "src"
+    app = src / "app"
+    app.mkdir(parents=True)
+    outside = pytester.path.parent / f"{pytester.path.name}-outside"
+    outside.mkdir(exist_ok=True)
+    helper_dir = outside if case == "outside" else app
+    helper = helper_dir / "x.py"
+    helper.write_text(
+        "import sqlalchemy as sa\n"
+        "def run(engine):\n"
+        "    with engine.connect() as conn:\n"
+        "        for i in range(6):\n"
+        "            conn.execute(sa.text('select :i'), {'i': i}).fetchall()\n",
+        encoding="utf-8",
+    )
+    test_file = src / "test_n1.py"
+    test_file.write_text(
+        "import importlib.util, pytest, sqlalchemy as sa\n"
+        f"spec = importlib.util.spec_from_file_location('helper_{case}', {str(helper)!r})\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+        "@pytest.fixture\n"
+        "def leak():\n"
+        "    yield\n"
+        f"    print({secret!r})\n"
+        "def test_n1(leak):\n"
+        "    eng = sa.create_engine('sqlite://')\n"
+        "    mod.run(eng)\n"
+        "    eng.dispose()\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(src)
+    args = [
+        "--sharpit",
+        "--sharpit-no-advisors",
+        "--sharpit-allow-unknown",
+        "--sharpit-report=report.json",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+    ]
+    if case == "xdist":
+        args += ["-n", "1"]
+    if case == "absolute":
+        args.append(str(test_file))
+    result = pytester.runpytest_inprocess(*args)
+    assert result.ret == 1
+    data = json.loads((src / "report.json").read_text(encoding="utf-8"))
+    finding = next(item for item in data["findings"] if item["ruleId"] == "sharpit.n-plus-one")
+    expected = f"{helper.as_posix()}:5" if case == "outside" else "src/app/x.py:5"
+    assert f"first at {expected};" in finding["message"]
+
+
 def test_spike_f5_full_count_1018(pytester: pytest.Pytester) -> None:
     # spike: F5 T1 full load count
     pytester.makepyfile(appmod=_f5_app_source(1018))

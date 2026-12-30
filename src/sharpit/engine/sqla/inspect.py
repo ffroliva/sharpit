@@ -333,6 +333,9 @@ class EngineRegistry:
             self.seen_any = True
             self._bases[sync] = name
             self._snapshot = tuple((weakref.ref(key), value) for key, value in self._names.items())
+        from sharpit.engine.sqla import leases as _leases
+
+        _leases.observe(sync.pool)
 
     def holds(self, engine: object) -> bool:
         for ref, _ in self._snapshot:  # noqa: SIM110 - runs per transaction; ``any`` adds a generator

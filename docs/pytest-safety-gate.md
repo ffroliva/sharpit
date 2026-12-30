@@ -168,9 +168,12 @@ the value and any run of eight or more characters of it, in upper or lower case,
 a Python `repr`. Limits of the masking:
 
 - Base64 and other encodings are not recognized.
-- A run of characters that is also part of a name or text sharpit itself writes, such as a rule id, stays visible on its
-  own. The whole value is always masked. Prefer random characters to words in a made-up value. The names and texts of the
-  runtime gate do not stay visible, apart from three keys of the JSON report; its result is the same when they are masked.
+- A run of characters that is also part of a name or text sharpit itself writes, such as a rule id or the baseline
+  schema, stays visible on its own. The whole value is always masked: if a declared value equals or is contained in such
+  a fixed text (for example `sharpit-baseline/1`), that text is masked to `******`, the secret does not reach the file,
+  and the written baseline is rejected when read back. Prefer random characters to words in a made-up value. The names
+  and texts of the runtime gate do not stay visible, apart from three keys of the JSON report; its result is the same
+  when they are masked.
 - pytest itself prints a failed test's captured output and test id, and errors about its own options.
 
 ## Accepted findings and required reasons
