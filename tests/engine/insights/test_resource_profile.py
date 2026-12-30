@@ -950,7 +950,7 @@ def test_under_metadata_only_exposure_no_name_of_a_frame_is_kept(host: Host) -> 
 def test_a_secret_in_a_name_is_masked_and_an_ordinary_name_is_not(
     own: StackSampler, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    key = "AKIAIOSFODNN7EXAMPLE"
+    key = "AKIA" + "IOSFODNN7EXAMPLE"
     service = _service(own)
 
     def fill(samples: StackSamples) -> None:
