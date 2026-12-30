@@ -81,6 +81,22 @@ def _host_class(value: object) -> None:
     raise HostError(f"bad value {value}")
 
 
+class Orders:
+    class NestedError(ValueError):
+        pass
+
+
+def _nested_class(value: object) -> None:
+    raise Orders.NestedError(f"bad value {value}")
+
+
+def _local_class(value: object) -> None:
+    class LocalError(ValueError):
+        pass
+
+    raise LocalError(f"bad value {value}")
+
+
 def _named_as_a_driver(value: object) -> None:
     raise DataError(NUMBER, value)
 
@@ -104,6 +120,8 @@ RAISERS: dict[str, tuple[Callable[[object], None], str]] = {
     "noted": (_noted, "builtins.ValueError"),
     "grouped": (_grouped, "builtins.ExceptionGroup"),
     "host_class": (_host_class, f"{__name__}.HostError"),
+    "nested_class": (_nested_class, f"{__name__}.NestedError"),
+    "local_class": (_local_class, f"{__name__}.LocalError"),
     "named_as_a_driver": (_named_as_a_driver, f"{__name__}.DataError"),
     "of_sqlalchemy": (_of_sqlalchemy, "sqlalchemy.exc.InvalidRequestError"),
     "over_a_driver_error": (_over_a_driver_error, "builtins.ValueError"),
@@ -147,11 +165,11 @@ def _host_error(fail: Callable[[object], None] = _plain) -> Any:
     return _raised(lambda: _execute(_statement(fail)))
 
 
-def _again(suppress: bool = False) -> ValueError:
+def _again(suppress: bool = False, fail: Callable[[object], None] = _plain) -> ValueError:
     """The wrapped error, raised again without its wrapper."""
     try:
         try:
-            _execute(_statement())
+            _execute(_statement(fail))
         except sa.exc.StatementError as error:
             if suppress:
                 raise error.orig from None
@@ -220,11 +238,18 @@ def test_the_inner_error_raised_again_is_recognized(suppress: bool) -> None:
     _hidden(_messages(_detail(error)))
 
 
-def test_an_exception_group_that_holds_both_hides_both() -> None:
+@pytest.mark.parametrize("order", ["wrapper_first", "inner_first", "other_first"])
+def test_an_exception_group_that_holds_both_hides_both(order: str) -> None:
     error = _host_error()
-    messages = _messages(_detail(ExceptionGroup("batch", [error, error.orig])))
+    members = {
+        "wrapper_first": [error, error.orig],
+        "inner_first": [error.orig, error],
+        "other_first": [RuntimeError("order failed"), error.orig, error],
+    }[order]
+    messages = _messages(_detail(ExceptionGroup("batch", members)))
     _hidden(messages)
     assert WRAPPED in messages
+    assert ("order failed" in messages) == (order == "other_first")
 
 
 # a stated limit: what the host was handling when the statement ran is the inner error's context, as a lookup that
@@ -294,6 +319,19 @@ def test_its_text_shows_no_value(case: str, dialect: Dialect) -> None:
 @pytest.mark.parametrize("case", [c for c in TEXTS if c != "of_sqlalchemy"])
 def test_its_text_keeps_the_inner_class(case: str) -> None:
     assert "(builtins.ValueError)" in (mask_error(MASKER, TEXTS[case](), Dialect.SQLITE) or "")
+
+
+@pytest.mark.parametrize("case", RAISERS)
+def test_the_traceback_of_every_kind_shows_no_value(case: str) -> None:
+    fail, _ = RAISERS[case]
+    error = _host_error(fail)
+    for text in (_trace(error), f"insert failed: {error!r}"):
+        _hidden(mask_error(MASKER, text, Dialect.SQLITE))
+
+
+@pytest.mark.parametrize("case", ["plain", "nested_class", "local_class", "named_as_a_driver"])
+def test_the_traceback_of_an_inner_error_raised_again_shows_no_value(case: str) -> None:
+    _hidden(mask_error(MASKER, _trace(_again(fail=RAISERS[case][0])), Dialect.SQLITE))
 
 
 def test_a_traceback_keeps_its_frames_classes_and_statement() -> None:
