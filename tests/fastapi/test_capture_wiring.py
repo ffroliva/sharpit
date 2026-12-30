@@ -1425,7 +1425,12 @@ class _BytesOfTheHost(bytes):
 
 @pytest.mark.parametrize(
     ("raw", "shown"),
-    [("page=2", "page=2"), (_BytesOfTheHost(b"page=2"), "page=2"), (_QueryOfTheHost(), None), (None, None)],
+    [
+        pytest.param("page=2", "page=2", id="text"),
+        pytest.param(_BytesOfTheHost(b"page=2"), "page=2", id="bytes-subclass"),
+        pytest.param(_QueryOfTheHost(), None, id="object"),
+        pytest.param(None, None, id="none"),
+    ],
 )
 def test_a_query_that_is_not_bytes_keeps_its_row_and_runs_nothing(raw: object, shown: str | None):
     handle = _handle()
