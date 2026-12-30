@@ -415,6 +415,34 @@ def test_the_unmutated_counts_are_computed_once_per_surface(mutant_tree: Path, m
     assert calls == 2, "one unmutated baseline is required for each surface"
 
 
+def test_mutants_reuse_worker_processes_across_runs(mutant_tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cost pin (TS-003): running several mutants reuses persistent worker processes."""
+    runs = 0
+    spawns = 0
+    real_run = subprocess.run
+    real_popen = subprocess.Popen
+
+    def counted_run(*args: object, **kwargs: object) -> object:
+        nonlocal runs
+        runs += 1
+        return real_run(*args, **kwargs)  # type: ignore[call-overload]
+
+    def counted_popen(*args: object, **kwargs: object) -> object:
+        nonlocal spawns
+        spawns += 1
+        return real_popen(*args, **kwargs)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(subprocess, "run", counted_run)
+    monkeypatch.setattr(subprocess, "Popen", counted_popen)
+    for name in ("array_space", "bracket_digit_word", "open_bracket"):
+        _assert_named_mutant_fails(name, mutant_tree)
+    for name in ("true", "false", "hash"):
+        base, mutated = _kill(MUTANTS[name], mutant_tree)
+        assert mutated > base
+    assert runs == 0, f"mutants spawned {runs} one-shot subprocess.run calls"
+    assert spawns <= 2, f"mutants spawned {spawns} worker processes (expected at most 2 persistent workers)"
+
+
 # mutants the seeded rows cannot reach (the cut hides what they change): a named unit test must fail on the mutated copy
 NEVER_CLOSES = Mutant(
     f"end = {CLOSER}",
