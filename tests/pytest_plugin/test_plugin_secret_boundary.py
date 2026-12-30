@@ -11,7 +11,8 @@ from urllib.parse import quote
 import pytest
 from tests.pytest_plugin.inprocess import without_driver_modules
 
-from sharpit.engine.testsession import facts, gate_apps, outcome, redact, runtime_gate
+from sharpit.engine.advisors.registry import ADVISORS
+from sharpit.engine.testsession import baseline, facts, gate_apps, gates, outcome, redact, runtime_gate
 from sharpit.engine.testsession.gates import Budget
 from sharpit.pytest_plugin import secret_output
 from sharpit.report.summary import render_summary
@@ -269,6 +270,48 @@ def test_no_declared_value_can_mask_a_key_that_is_read_back() -> None:
     keys = set(re.findall(r'"([A-Za-z_]{8,})": ', text))
     assert len(keys) > 50
     assert [key for key in keys if secret_output.redactor((("a", f"x{key}x"),))(key) != key] == []
+
+
+def test_fixed_baseline_words_survive_an_overlapping_secret_while_the_secret_stays_masked() -> None:
+    """Every fixed word a baseline needs to be read and compared again survives a secret that overlaps it; a secret
+    equal to such a word is still masked so it never reaches the file."""
+    fixed = (
+        baseline.SCHEMA,
+        "findings",
+        "fingerprint",
+        "observed",
+        baseline.TEST_RUNTIME_PREFIX,
+        gates.DECLARED_PREFIX,
+        *(f"{gates.ADVISOR}:{gate}:" for gate in gates.GATE_IDS),
+        *(f"{spec.id}:" for spec in ADVISORS),
+    )
+    masked: list[str] = []
+    for word in fixed:
+        secret = f"{word}-x12345" if len(word) < 12 else f"{word}-x1"
+        redactor = secret_output.redactor((("db", secret),))
+        assert redactor is not None
+        if redactor(word) != word:
+            masked.append(word)
+        assert secret not in redactor(secret)
+    assert masked == []
+    equal = secret_output.redactor((("db", baseline.SCHEMA),))
+    assert equal is not None
+    assert baseline.SCHEMA not in equal(baseline.SCHEMA)
+
+
+def test_a_secret_overlapping_the_baseline_schema_writes_a_readable_baseline(pytester: pytest.Pytester) -> None:
+    secret = "sharpit-baseline-x1"
+    pytester.makeini(f"[pytest]\nsharpit_canaries =\n    db={secret}\n")
+    pytester.makepyfile(test_a=f"def test_a(): print({secret!r})\n")
+    run = (*RUN, "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report-only")
+    pytester.runpytest_inprocess(*run, "--sharpit-write-baseline=base.json")
+    raw = (pytester.path / "base.json").read_text(encoding="utf-8")
+    assert secret not in raw
+    assert json.loads(raw)["schema"] == baseline.SCHEMA
+    pytester.runpytest_inprocess(*run, "--sharpit-baseline=base.json")
+    report = json.loads((pytester.path / "report.json").read_text(encoding="utf-8"))
+    assert report["baseline"]["existing"] == 1
+    assert not [reason for reason in report["unknownReasons"] if "baseline" in reason]
 
 
 def test_of_the_runtime_gate_only_the_keys_of_its_section_are_exempt_from_masking() -> None:
