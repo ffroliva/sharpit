@@ -265,8 +265,9 @@ def test_an_error_handled_while_the_statement_ran_is_hidden_too() -> None:
 
 
 def _driver_error() -> Any:
+    statement = sa.text("SELECT * FROM missing")
     with pytest.raises(sa.exc.OperationalError) as caught:
-        _execute(sa.text("SELECT * FROM missing"))
+        _execute(statement)
     return caught.value
 
 
