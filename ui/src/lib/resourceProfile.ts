@@ -166,7 +166,7 @@ export function isValidResourceProfile(value: unknown): value is RuntimeResource
 
 /** The sampler that ran, in words; never says "CPU time". */
 export function samplerLabel(sampler: string | null | undefined): string | null {
-  if (!sampler || !sampler.trim()) return null;
+  if (!sampler?.trim()) return null;
   if (sampler === 'jdk.ExecutionSample') return 'execution sampler';
   if (sampler === 'jdk.CPUTimeSample') return 'sampling profiler';
   return sampler.trim();
@@ -301,28 +301,14 @@ export function durationLabel(seconds: number | null | undefined): string {
  */
 export function frameLabel(frame: string | null | undefined): string {
   const value = String(frame ?? '');
-  const suffixMatch = /^(.*?)(\s+\([^()]+\))$/.exec(value);
-  const head = suffixMatch ? suffixMatch[1]! : value;
-  const suffix = suffixMatch ? suffixMatch[2]! : '';
-  let shortHead = head;
-  const colonIdx = head.indexOf(':');
-  if (colonIdx >= 0) {
-    const lastColon = head.lastIndexOf(':');
-    const afterLastColon = head.slice(lastColon + 1);
-    if (colonIdx === lastColon && /^\d+$/.test(afterLastColon)) {
-      const method = head.lastIndexOf('.', colonIdx);
-      const type = method > 0 ? head.lastIndexOf('.', method - 1) : -1;
-      shortHead = type >= 0 ? head.substring(type + 1) : head;
-    } else {
-      const modDot = head.lastIndexOf('.', colonIdx);
-      shortHead = modDot >= 0 ? head.substring(modDot + 1) : head;
-    }
-  } else {
-    const method = head.lastIndexOf('.');
-    const type = method > 0 ? head.lastIndexOf('.', method - 1) : -1;
-    shortHead = type >= 0 ? head.substring(type + 1) : head;
-  }
-  return `${shortHead}${suffix}`;
+  const open = value.lastIndexOf('(');
+  const hasFile = open > 0 && /\s/.test(value[open - 1]!) && /^\([^()]+\)$/.test(value.slice(open));
+  const head = hasFile ? value.slice(0, open).trimEnd() : value;
+  const colon = head.indexOf(':');
+  const typeInName = colon < 0 || /^\d+$/.test(head.slice(colon + 1)); // else the colon parts module and type
+  let dot = head.lastIndexOf('.', colon < 0 ? head.length : colon);
+  if (typeInName) dot = dot > 0 ? head.lastIndexOf('.', dot - 1) : -1;
+  return value.slice(dot + 1);
 }
 
 /** Accessible badge metadata for a route or hot-frame change, or null when unchanged. */

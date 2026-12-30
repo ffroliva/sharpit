@@ -779,9 +779,8 @@ def test_metadata_only_exposure_hides_frames_in_comparison() -> None:
 
 def test_pin_without_finished_session_and_in_memory_reload_limitation() -> None:
     expected = "Complete a Profile resources session before pinning it as a baseline."
-    assert expected == PIN_WITHOUT_SESSION_REASON
-    assert pin_baseline_error(None) == expected
-    assert pin_baseline_error(_report([], state="IDLE")) == expected
+    for reason in (PIN_WITHOUT_SESSION_REASON, pin_baseline_error(None), pin_baseline_error(_report([], state="IDLE"))):
+        assert reason == expected
     assert pin_baseline_error(_report([], state="RUNNING")) == expected
     assert pin_baseline_error(_report([], state="FAILED")) == expected
     assert pin_baseline_error(_report([], state="UNAVAILABLE")) == expected

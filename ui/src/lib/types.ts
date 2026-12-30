@@ -384,7 +384,6 @@ export interface RuntimeInsightsReport { available: boolean; unavailableReason: 
 export interface RuntimeInsightEvidence { available: boolean; unavailableReason: string | null; observation: RuntimeInsightObservation | null; columns: string[]; rows: { cells: string[] }[]; truncated: number | boolean }
 
 export type ResourceProfileState = 'IDLE' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'UNAVAILABLE';
-export type ResourceProfileDiffStatus = 'GREW' | 'SHRANK' | 'UNCHANGED' | 'NEW' | 'GONE';
 export type ResourceProfileBaselineSource = 'PINNED' | 'PREVIOUS_RECORDING';
 
 export interface RuntimeResourceProfileFrame {
@@ -406,7 +405,7 @@ export interface RuntimeResourceProfileRoute {
 
 export interface RuntimeResourceProfileFrameDiff {
   frame: string;
-  status: ResourceProfileDiffStatus | string;
+  status: string;
   baselineSamples: number;
   currentSamples: number;
   deltaSamples: number;
@@ -417,7 +416,7 @@ export interface RuntimeResourceProfileFrameDiff {
 
 export interface RuntimeResourceProfileRouteDiff {
   route: string;
-  status: ResourceProfileDiffStatus | string;
+  status: string;
   baselineRequests: number;
   currentRequests: number;
   deltaRequests: number;

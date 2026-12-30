@@ -35,7 +35,6 @@ IN_MEMORY_BASELINE_LIMITATION = (
 )
 
 _DIFF_STATUSES = frozenset({"grew", "shrank", "new", "gone", "unchanged"})
-_FRAME_FILE_SUFFIX = re.compile(r"\s+\([^()]*\)$")
 _FRAME_LINE_SUFFIX = re.compile(r":\d+$")
 _LENGTH_RATIO_TOLERANCE = 1.1
 _SHARE_THRESHOLD = 5.0
@@ -66,7 +65,10 @@ class _MappedReport:
 
 def frame_identity(frame: str) -> str:
     """Module and function identity of a frame label, without trailing file name or line number."""
-    stripped = _FRAME_FILE_SUFFIX.sub("", frame.strip())
+    stripped = frame.strip()
+    head, _, file = stripped.rpartition("(")
+    if head[-1:].isspace() and file.endswith(")") and file.count(")") == 1:
+        stripped = head.rstrip()
     return _FRAME_LINE_SUFFIX.sub("", stripped)
 
 
@@ -170,7 +172,7 @@ def _mapping_list(value: Any) -> list[Mapping[str, Any]]:
 
 def _round1(value: float) -> float:
     rounded = math.floor(value * 10.0 + 0.5) / 10.0
-    return 0.0 if rounded == 0.0 else rounded
+    return rounded or 0.0  # never -0.0
 
 
 def _share_percent(part: int, whole: int) -> float:
@@ -363,21 +365,16 @@ def _frame_status(
     curr_truncated: bool,
     share_only: bool,
 ) -> str | None:
-    if (b == 0 and base_truncated) or (c == 0 and curr_truncated):
+    if (b == 0 and (base_truncated or c == 0)) or (c == 0 and curr_truncated):
         return None
-    if b == 0 and c > 0:
-        return None if (c < min_delta and abs(d_share) < _SHARE_THRESHOLD) else "NEW"
-    if b > 0 and c == 0:
-        return None if (b < min_delta and abs(d_share) < _SHARE_THRESHOLD) else "GONE"
-    if b == 0 and c == 0:
+    if abs(d_share) < _SHARE_THRESHOLD and (abs(c - b) < min_delta or (share_only and b > 0 and c > 0)):
         return None
-    if share_only:
-        if abs(d_share) < _SHARE_THRESHOLD:
-            return None
-        return "GREW" if d_share > 0 else "SHRANK"
-    if abs(c - b) < min_delta and abs(d_share) < _SHARE_THRESHOLD:
-        return None
-    return "GREW" if (c > b or (c == b and d_share > 0)) else "SHRANK"
+    if b == 0:
+        return "NEW"
+    if c == 0:
+        return "GONE"
+    grew = d_share > 0 if share_only or b == c else c > b
+    return "GREW" if grew else "SHRANK"
 
 
 def _diff_frames(
@@ -411,10 +408,10 @@ def _diff_frames(
         )
         if status is None:
             continue
-        label = c_entry.label if c_entry is not None else (b_entry.label if b_entry is not None else key)
+        entry = c_entry or b_entry
         changes.append(
             {
-                "frame": label,
+                "frame": key if entry is None else entry.label,
                 "status": status,
                 "baselineSamples": b,
                 "currentSamples": c,
