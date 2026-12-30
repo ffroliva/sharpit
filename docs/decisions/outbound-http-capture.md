@@ -69,6 +69,15 @@ the outbound URL check of the `security-sinks` sensor finds that function by its
   replaced it. The source then says that it is not observed although its calls are recorded.
 - When another tool wrapped a client after sharpit did, uninstalling leaves sharpit's function inside that wrap. It then
   passes every call through.
+- Reloading an HTTP client library with `importlib.reload` so that a new client class is defined unwraps the old class
+  and wraps the new one, so client instances created from the class before the reload are no longer recorded (and
+  reloading only an internal submodule without reloading the top-level package does not wrap the new class). Recreate
+  client instances after reloading a client library, or avoid reloading HTTP client libraries at runtime.
+- While outbound HTTP capture is active, sharpit places one import finder at the front of `sys.meta_path` that watches
+  top-level imports of `httpx`, `requests`, `urllib3` and `aiohttp`, delegates spec lookup to the finders behind it, and
+  wraps the returned loader's `exec_module` so each client is wrapped as it loads. The finder stays on `sys.meta_path`
+  after capture is disarmed and becomes inert (returning `None`); exclude `rest-client` from
+  `SHARPIT_RUNTIME_JOURNAL_SOURCES` (or set `SHARPIT_RUNTIME_JOURNAL_ENABLED=false`) if no import finder should be added.
 - A call of another client, of `http.client` used directly or of a compiled library is not recorded.
 - A recorded call ends at the last response head that `http.client` read during it, if there is one. A direct
   `http.client` call that a hook makes inside the recorded call can therefore set that time.

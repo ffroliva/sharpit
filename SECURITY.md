@@ -61,6 +61,12 @@ sharpit enforces strict safety invariants:
 
 The user and password in `jdbc:oracle:<driver>:user/password@host` and `oracle[+driver]://user/password@host` are masked. A connect string without a scheme, `user/password@host[:port]/service`, is not: paths, package versions and image names share its shape, so sharpit shows it wherever an application logs it or stores it under a name that does not look secret. The masked forms are still shown in a Side Effects row, inside a file path or the path of a URL, and wherever the login holds a space outside closed quotes, where the address is percent-encoded twice, where a URL password starts with digits and a slash (`user:12/34@host` reads as a host and a port) and where `?name=` stands before the `@` of `oracle://user/password@host` (it reads as a query). In SQL text they are also shown where the whole address is percent-encoded or only the `@` is, outside a literal and a comment, and where a double quote that is not closed stands in the login inside a quoted identifier. A statement is cut at 20,000 characters, and at 16,384 in a Side Effects row: a login that crosses the cut is shown up to it, because the `@` that marks it as a login is gone. Pass the user and password to the driver separately, or keep the connect string in a setting with a name such as `ORACLE_PASSWORD_DSN`.
 
+### Request paths and URLs
+
+In a request path, credentials in a database address stay visible when the address is percent-encoded twice (for example `/proxy/postgresql%253A%252F%252Fuser%253Aexample-pass%2540db.example%252Fapp`) or when the password contains an unencoded `/` (for example `/proxy/postgresql://user:example/pass@db.example/app`). Do not put database addresses or credentials in request paths; where a URL must carry a password containing `/`, percent-encode it once as `%2F` rather than leaving `/` unencoded or encoding the address twice.
+
+Request paths, traces and the runtime journal's path entries hide `;jsessionid=example-session-id`, whereas free text such as log lines and exception messages leaves it visible. Carry session identifiers in cookies or headers rather than URLs and avoid logging URLs that contain them, or set `SHARPIT_EXPOSE_VALUES=METADATA_ONLY` to withhold free text.
+
 ### API keys without a telling name
 
 A value is masked for its name (`api_key=...`, a setting such as `OPENAI_API_KEY`, an `Authorization` header) or for its shape. The shapes of `sk-ant-` and `sk-proj-` keys, Google API keys, GitHub, GitLab, Slack and Stripe tokens and AWS access key ids are recognized where they stand alone and, as the last step of an output, where they are joined to a name, such as `prod_<key>` or `worker-<key>-1`. sharpit shows these cases in log messages, error texts, names, request paths and settings with an ordinary name:
@@ -73,6 +79,8 @@ A value is masked for its name (`api_key=...`, a setting such as `OPENAI_API_KEY
 Keep such a key in a setting whose name ends in `_API_KEY`, `_TOKEN` or `_SECRET`, and do not log it.
 
 An ordinary name is hidden as well when it holds a vendor prefix, at its start or after a character that is no letter or digit, and 16 or more letters, digits, `_` or `-` after it: `orders_pk_live_customer_accounts` is shown as `orders_******`.
+
+In free text such as log lines and exception messages, a recognized key joined without spaces to a sensitive label followed by a space (for example `<AWS access key ID>?f=password: example-pass`) can mask the key and label as one token and leave the following value visible (`******: example-pass`). Separate fields with whitespace and keep secrets out of logs and error messages, or set `SHARPIT_EXPOSE_VALUES=METADATA_ONLY` to withhold free text.
 
 ### Private keys
 

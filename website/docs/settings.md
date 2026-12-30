@@ -53,7 +53,7 @@ The request id response header is enabled by default when the `http-exchanges` p
 | `SHARPIT_VULNERABILITIES_SNYK_TOKEN` | `vulnerabilities_snyk_token` | unset | API token of at least 8 characters, sent only to that address; a shorter one is ignored with a warning. Snyk limits its API to Enterprise plans. Masked like the API key above |
 | `SHARPIT_VULNERABILITIES_SNYK_ORG_ID` | `vulnerabilities_snyk_org_id` | unset | id of the Snyk organization, a UUID. Missing or invalid: scanning is disabled |
 | `SHARPIT_VULNERABILITIES_SNYK_API_VERSION` | `vulnerabilities_snyk_api_version` | `2026-09-09` | version of the Snyk REST API: a date, with `~beta` after it for a beta version. Invalid: scanning is disabled |
-| `SHARPIT_VULNERABILITIES_EPSS_ENABLED` | `vulnerabilities_epss_enabled` | unset | enrich findings with EPSS scores, which sends their CVE identifiers to FIRST. Unset follows the provider: on for `osv`, off for `nexus-iq` and `snyk`, and off for `dependency-track`, whose own EPSS values are shown. An invalid value turns it off |
+| `SHARPIT_VULNERABILITIES_EPSS_ENABLED` | `vulnerabilities_epss_enabled` | unset | enrich findings with EPSS scores, which sends their CVE identifiers to FIRST. Unset follows the provider: on for `osv`, off for `nexus-iq` and `snyk`, and off for `dependency-track`, whose own EPSS values are shown. An invalid value turns it off. Before a scan runs, the Vulnerabilities panel does not indicate whether EPSS enrichment is switched on; check `SHARPIT_VULNERABILITIES_EPSS_ENABLED` (or `vulnerabilities_epss_enabled` in `install()`) and set it to `false` beforehand if CVE identifiers must not be sent to FIRST |
 | `SHARPIT_VULNERABILITIES_EPSS_BASE_URI` | `vulnerabilities_epss_base_uri` | `https://api.first.org` | EPSS endpoint, with the same rules. An invalid value skips enrichment and never falls back to the public endpoint |
 | `SHARPIT_VULNERABILITIES_REQUEST_TIMEOUT` | `vulnerabilities_request_timeout` | `10s` | per-request timeout |
 | `SHARPIT_VULNERABILITIES_SCAN_TIMEOUT` | `vulnerabilities_scan_timeout` | `60s` | whole vulnerability scan deadline; durations accept `Ns`, `Nms` or bare seconds; invalid values use the fail-safe 60 s and record a warning. When it expires, the scan reports `PARTIAL` with results read so far |
@@ -171,6 +171,12 @@ The first Config load scans your package's source for `os.getenv` keys and cache
 that one-time scan can take several seconds. Set `SHARPIT_CONFIG_SCAN=false` to skip it, or narrow it to the smaller
 top-level packages that read settings (`SHARPIT_CONFIG_SCAN=billing_config,accounts`; a dotted name scans its whole
 top-level package).
+
+Time limits on sharpit's own database reads (`SHARPIT_HEALTH_TIMEOUT`, `SHARPIT_ALEMBIC_TIMEOUT`, and read-only scans
+such as the Database Advisor) cannot stop a statement running on an asynchronous SQLite (`aiosqlite`) engine: SQLite has
+no server-side statement timeout, and the read waits for `aiosqlite`'s worker thread to finish the statement before
+reporting the timeout. Configure a finite SQLite busy timeout on the engine to bound lock waits, or disable the affected
+panel (`SHARPIT_PANELS_<ID>_ENABLED` set to `false`) if reads contend with an `aiosqlite` database.
 
 The 23 settings (`copilot_*`, `claude_code_*`, `github_*`), three panel ids (`copilot`, `claude-code`, `github`), and
 corresponding `SHARPIT_*` environment variables removed in 0.13.0 are accepted with a startup warning and ignored so
