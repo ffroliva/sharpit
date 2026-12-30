@@ -190,6 +190,7 @@ def test_a_host_call_that_the_end_of_the_loop_cancels_before_its_first_step_is_n
     async def main() -> None:  # returns at once: asyncio.run() then cancels the caller and the unstarted host task
         _task = asyncio.create_task(caller())
 
+    gc.collect()  # what earlier tests left behind must not warn in here
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         asyncio.run(main())
