@@ -96,6 +96,14 @@ _CREDENTIALS_NOT_HELD = (
 )
 
 
+def _sinks_ever_on(lane: SensorLane, status: Counter[str]) -> bool:
+    """Whether ``security-sinks`` has been on at any time since the lane was built."""
+    was_on: frozenset[str] | None = getattr(lane, "_was_on", None)
+    if was_on is not None:
+        return "security-sinks" in was_on
+    return lane.is_on("security-sinks") or any(status.get(key, 0) for key in MEASURES)
+
+
 def holder_line(holder: Mapping[str, int]) -> str:
     """SideEffectsService.holderLine (SV:1772-1790): two fixed counts, then each reason only when it happened."""
     line = f"Request-value matching: {holder.get('requests', 0)} requests held values, "
@@ -269,7 +277,7 @@ class SideEffectsService:
         zero was measured, also while the sensor is being switched off."""
         lane = self._lane
         status: Counter[str] | None = lane.holder_status()
-        if status is None or not (lane.is_on("security-sinks") or any(status.values())):
+        if status is None or not _sinks_ever_on(lane, status):
             return None
         dropped = lane.rows.dropped("security-sinks") + store.dropped("security-sinks")
         return status | Counter({**dict.fromkeys(lane.not_recorded(), 1), "dropped": dropped})

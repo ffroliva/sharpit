@@ -556,6 +556,21 @@ and the project uses [Semantic Versioning](https://semver.org/).
   `DETAIL:` lines, are hidden while keeping migration log lines readable.
 - An outbound URL row of the `security-sinks` sensor names its target when the URL ends in `?` with nothing after it, as
   `https://api.example.com/items?`. The row had no target.
+- Clearing the recording or pausing another sensor no longer flips request-value matching figures of a never-enabled
+  `security-sinks` sensor from unmeasured (`-1` / `null`) to `0`.
+- When an `Other` summary row pushes the Side Effects table past `max_rows`, an arriving unconfirmed match evicts
+  existing unconfirmed rows until room exists instead of evicting one and dropping the new row.
+- Runtime Insights `insight(id)` evaluates only the observation kind named in the id, and `split-transaction-writes`
+  skips shape and table parsing when a request cannot match while memoising them per distinct statement within a single
+  report.
+- Open transaction stubs read during a Runtime Insights snapshot are masked through the journal and deduplicated against
+  already committed transactions, so a transaction finishing during the read no longer marks the request incomplete or
+  suppresses `readonly-candidate-transaction` and `split-transaction-writes`.
+- After a recording clear, `route-time-breakdown`, `route-latency-outliers` and `gc-inflated-latency` no longer label
+  the first retained request as cold and include the cleared-recording limitation.
+- `large-result-set` no longer treats `top`, `fetch` or table-qualified `limit` column names as row-limit clauses,
+  `pool-demand` and `pool-sizing` no longer attribute hold time to non-SQL work when SQL capture is partial, and
+  `transaction-across-remote-call` no longer treats a transaction with `sqlEffect: null` as read-only.
 
 ## [0.12.0] - 2026-12-14
 

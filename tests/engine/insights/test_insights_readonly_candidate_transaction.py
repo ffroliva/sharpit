@@ -633,3 +633,28 @@ def test_a_transaction_that_core_alone_committed_is_not_orm_work() -> None:
     finally:
         handle.uninstall_capture()
     assert [row["subject"] for row in report["observations"] if row["kind"] == KIND] == ["GET /orm-commit"]
+
+
+def test_stale_open_stub_for_a_committed_transaction_does_not_suppress_the_route() -> None:
+    secret = "sk_" + "live_" + "a1B2" * 6
+    thread = f"worker {secret}"
+    run = Run()
+    last_id = ""
+    for _ in range(3):
+        last_id = run.request(
+            "GET",
+            {**_tx(False, start_nanos=100), "thread": thread, "endThread": thread},
+            {**_select(120), "thread": thread},
+            {**_select(150), "thread": thread},
+        )
+    stale_open = {
+        **_tx(False, start_nanos=100),
+        "thread": thread,
+        "durationNanos": -1,
+        "boundaryKnown": False,
+        "requestId": last_id,
+    }
+    service = InsightsService(run.journal, open_transactions=lambda: (stale_open,))
+    report = service.report()
+    assert [o["subject"] for o in report["observations"] if o["kind"] == KIND] == [ROUTE]
+    assert secret not in str(report)

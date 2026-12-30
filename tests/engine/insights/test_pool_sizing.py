@@ -703,3 +703,15 @@ def test_a_secret_in_a_route_is_masked_and_withheld_with_the_text_at_metadata_on
     withheld = service.pool_sizing()["pools"][0]
     assert withheld["explanation"] is None
     assert "The explanation is withheld under METADATA_ONLY exposure." in withheld["limitations"]
+
+
+def test_partial_sql_capture_does_not_blame_non_sql_hold_time() -> None:
+    run = Sizing(replace(FULL, maximum=5, most=5))
+    run.request("GET /a", connection(0, 100, statements=None), spent("sql", 1, 1), timeout())
+    capture = lambda: SqlCapture.recorded_except("One engine is not traced.")  # noqa: E731
+    pool = run.pool(sql_capture=capture)
+    assert pool["status"] == INSUFFICIENT
+    assert pool["observed"]["nonSqlHoldPercent"] is None
+    report = run.service(sql_capture=capture).report()
+    demand = next(o for o in report["observations"] if o["kind"] == "pool-demand")
+    assert not any("outside SQL execution" in item for item in demand["whatToCheck"])

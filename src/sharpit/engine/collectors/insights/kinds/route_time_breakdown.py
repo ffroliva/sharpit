@@ -17,7 +17,6 @@ Deviations (proposed, by field; the phase maths is ``route_phases``):
   call by wall clock is absent; a call without a time stays unattributed and a limitation counts the requests.
 - ``resources`` (CPU and allocation) and virtual-thread limitations: http carries neither. The code-paths handler
   split (``setCodePaths``) has no sensor: the handler is never split by method.
-- ``clears``: the journal has no clear, so only eviction ends cold knowledge.
 """
 
 from __future__ import annotations
@@ -95,6 +94,8 @@ def _rejected(warm: list[Breakdown]) -> str:
 def _evicted(snapshot: Snapshot, cold_known: bool) -> list[str]:
     if cold_known:
         return []
+    if int(snapshot.status.get("evictedEvents", 0)) == 0:
+        return ["The recording was cleared, so a route's first request may be gone and none is reported apart as cold."]
     found = [
         "The journal evicted older events, so a route's first request may be gone and none is reported apart as cold."
     ]
@@ -220,7 +221,7 @@ def _route(snapshot: Snapshot, route: str, requests: list[Request], cold_known: 
 
 
 def evaluate(snapshot: Snapshot) -> Evaluation:
-    cold_known = int(snapshot.status["evictedEvents"]) == 0  # ``firstRequestIsCold``
+    cold_known = snapshot.first_request_is_cold
     by_route: dict[str, list[Request]] = defaultdict(list)
     for request in project_requests(snapshot, "sql", "ai", "connection", "rest-client"):
         by_route[request.route].append(request)

@@ -70,7 +70,8 @@ LIMITATIONS = [
 
 
 # shortcut: past CACHED_TEXTS texts every report analyses them again, tie the caches to the journal if that shows
-_LIMIT_WORD = re.compile(r"\b(?:limit|fetch|top)\b", re.IGNORECASE)
+# a count or a placeholder follows a row limit, never a column named ``limit`` or ``top``; ``LIMIT ALL`` limits nothing
+_LIMIT_WORD = re.compile(r"\b(?:limit|top)\s*\(?\s*[\d?:$%@]|\bfetch\s+(?:first|next)\b", re.IGNORECASE)
 
 
 @functools.lru_cache(maxsize=CACHED_TEXTS)

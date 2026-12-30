@@ -4,10 +4,19 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from sharpit.engine.capture import outbound
 from sharpit.engine.collectors.insights.requests import count, text_or_none
+from sharpit.engine.collectors.insights.snapshot import Snapshot
 from sharpit.engine.sqltext import MASK
 
 Span = tuple[int, int]
+
+
+def outbound_complete(snapshot: Snapshot) -> bool:
+    """``outboundComplete``: every outbound call was recorded, so a request without one made none."""
+    if not snapshot.available(outbound.SOURCE) or snapshot.dropped(outbound.SOURCE):
+        return False
+    return not snapshot.journaled("ai") or (snapshot.available("ai") and snapshot.dropped("ai") == 0)
 
 
 def completed_span(event: Mapping[str, object]) -> Span | None:

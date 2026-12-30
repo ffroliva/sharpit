@@ -391,3 +391,44 @@ def test_clearing_the_recording_leaves_a_gap() -> None:
     _sink(rows, numeric=True)
     service.clear_recording()
     assert _values(service.agent_report(None, None)) == [True, 0, 3, 1, 5]
+
+
+@pytest.mark.parametrize("trigger", ["clear", "pause-files"])
+def test_clearing_or_pausing_other_sensors_never_flips_never_enabled_sinks_to_measured(trigger: str) -> None:
+    from sharpit.engine.capture.journal import RuntimeJournal
+    from sharpit.engine.capture.request_sampler import RequestSampler, SamplingSettings
+    from sharpit.engine.sensors.audit import AuditHub
+    from sharpit.engine.sensors.lane import build_lane
+
+    sampler = RequestSampler(SamplingSettings(1, 1, 0))
+    journal = RuntimeJournal(masker=Masker(exposure=Exposure.MASKED, mask_secrets=True), sampler=sampler)
+    for _ in range(10):
+        sampler.sample("GET", "/a")
+    assert sampler.unsampled > 0
+    lane = build_lane(
+        ("processes", "files"),
+        journal,
+        lambda path: path,
+        audit=AuditHub(),
+        request_values=True,
+        masker=journal.masker,
+    )
+    assert lane is not None
+    lane.attach()
+    try:
+        service = SideEffectsService(SimpleNamespace(sensors=lane, journal=journal), journal.masker)
+        if trigger == "clear":
+            service.clear_recording()
+        else:
+            lane.request_started()
+            lane.pause("files")
+            lane.unpause("files")
+            lane.request_ended("0" * 16)
+        agent = service.agent_report(None, None)
+        report = service.report()
+    finally:
+        lane.detach()
+    assert _values(agent) == [False, 0, -1, -1, -1]
+    assert agent["requestsNotSampled"] is None
+    assert report["requestsNotSampled"] is None
+    assert not any("Request-value matching:" in line for line in report["limitations"])

@@ -60,8 +60,7 @@ def not_applicable(snapshot: Snapshot) -> str | None:
 
 
 def evaluate(snapshot: Snapshot) -> Evaluation:
-    # ``firstRequestIsCold``: a route's first request is its cold one only while the journal lost and cleared nothing
-    first_is_cold = int(snapshot.status["evictedEvents"]) == 0 and snapshot.clears == 0
+    first_is_cold = snapshot.first_request_is_cold
     events = {str(event.get("requestId")): event for event in snapshot.records["http"] if PAUSES in event}
     findings: list[Finding] = []
     eligible = 0

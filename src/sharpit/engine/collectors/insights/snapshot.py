@@ -153,6 +153,11 @@ class Snapshot:
         """The requests that sampling left out: their routine work is in no record."""
         return int(self.status.get("unsampledRequests", 0))
 
+    @property
+    def first_request_is_cold(self) -> bool:
+        """Whether each route's first retained request is the first it served in this run (``firstRequestIsCold``)."""
+        return int(self.status.get("evictedEvents", 0)) == 0 and self.clears == 0
+
     def dropped(self, source: str) -> int:
         return int(self.status["dropped"].get(source, 0))
 

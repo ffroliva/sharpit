@@ -740,3 +740,24 @@ def test_a_row_the_full_store_has_no_other_row_for_is_counted_as_dropped() -> No
         rings.append(sink_row(1, "x", kind=f"kind-{index}"))
     store.drain()
     assert store.dropped("security-sinks") == 2
+
+
+def test_an_unconfirmed_match_evicts_past_an_other_row_overflow_and_is_kept() -> None:
+    rings = FakeSensorRows()
+    store = SideEffectsStore(rings, max_rows=4, max_rows_per_sensor=4)
+    rings.append(_waiting(1, "s1", at=1))
+    rings.append(_waiting(1, "s2", at=2))
+    store.drain()
+    rings.append(process_row("p1", at=3))
+    rings.append(process_row("p2", at=4))
+    rings.append(process_row("p3", at=5))  # folds into Other -> len(_store_rows) == 5
+    store.drain()
+    assert len(store._store_rows) == 5
+    rings.append(_waiting(1, "s3", at=6, raw_hash=11))
+    store.drain()
+    assert "s3" in _targets(store)
+    assert len(store._store_rows) == 4
+    assert store.unconfirmed() == 3
+    rings.append(_waiting(2, "s3", at=7, raw_hash=12))
+    store.drain()
+    assert [row.target for row in store.rows_of("security-sinks")] == ["s3"]

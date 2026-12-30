@@ -582,3 +582,17 @@ def test_of_two_transactions_as_long_the_first_recorded_one_has_the_call() -> No
             "POST /api/orders", transaction(UPDATE, 20, 120), transaction(PLACE, 0, 100), call("/items", 80, 50)
         )
     assert "`app.stock:update:9` kept its transaction open" in run.only()["sentence"]
+
+
+def test_sql_effect_none_is_not_treated_as_read_only() -> None:
+    run = Run()
+    for _ in range(3):
+        run.request(
+            "POST /api/orders",
+            transaction(PLACE, 0, 100),
+            {**sql("read"), "sql": "UPDATE orders SET total = ?", "sqlEffect": None},
+            call("/items", 80, 50),
+        )
+    advice = run.only()["whatToCheck"][0]
+    assert "No SQL write was recorded" not in advice
+    assert "before the transaction begins or after it commits" in advice

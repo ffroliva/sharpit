@@ -559,7 +559,7 @@ def _route_finding(
 
 def _limitations(snapshot: Snapshot, target: _Metrics, baseline: _Metrics) -> list[str]:
     result: list[str] = []
-    if int(snapshot.status.get("evictedEvents", 0)) != 0:
+    if not snapshot.first_request_is_cold:
         result.append(
             "Events were evicted or cleared, so the route's first retained request may not be its cold first "
             "request in this run."

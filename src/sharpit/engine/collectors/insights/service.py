@@ -22,7 +22,7 @@ from sharpit.engine.collectors.insights import pool_sizing as sizing
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
 from sharpit.engine.collectors.insights.kinds import event_loop_blocking, pool_demand
 from sharpit.engine.collectors.insights.registry import KINDS
-from sharpit.engine.collectors.insights.requests import project_requests
+from sharpit.engine.collectors.insights.requests import project_requests, unrecorded_open_transactions
 from sharpit.engine.collectors.insights.snapshot import (
     DEFAULT_AI_TOKEN_THRESHOLD,
     LEFT_OUT_BEFORE_LOSS,
@@ -452,7 +452,16 @@ class InsightsService:
         """One observation with its evidence (``RuntimeInsightsService.insight``): at most 20 masked rows."""
         if self.journal is None:
             return _detail(False, DISABLED, None, [], [], 0)
-        found = self._build()[1].get(observation_id)
+        kind, sep, _ = observation_id.partition(":")
+        matching = [obs for obs in self.observations if obs.kind == kind] if sep else []
+        found: tuple[Row, Finding] | None = None
+        if matching:
+            snapshot, capture = self._snapshot()
+            for obs in matching:
+                _, rows = self._evaluate(obs, snapshot, capture)
+                for row, finding in rows:
+                    if row["id"] == observation_id:
+                        found = (row, finding)
         if found is None:
             return _detail(False, f"{UNKNOWN_PREFIX}{observation_id}{UNKNOWN_SUFFIX}", None, [], [], 0)
         row, finding = found
@@ -541,6 +550,8 @@ class InsightsService:
         # after the journal: a pool that fills in between then reads as full, never as proof that nobody waited
         pools = self._pools()
         capture = self._capture()
+        tx_records = snapshot.records.get("transaction")
+        deduped_open = _masked_open_transactions(self.journal, tx_records, open_tx) if tx_records is not None else ()
         read = cast(  # pyright: ignore[reportUnnecessaryCast]
             "Snapshot",
             replace(
@@ -549,7 +560,7 @@ class InsightsService:
                 pools=pools,
                 sql_capture_recorded=capture.recorded,
                 sql_capture_complete=capture.recorded and capture.reason is None,
-                open_transactions=open_tx if "transaction" in snapshot.records else (),
+                open_transactions=deduped_open,
             ),
         )
         return read, capture
@@ -602,6 +613,21 @@ class InsightsService:
         check = _check(observation, status, evaluation.eligible, len(evaluation.findings), reason)
         mask = _mask_constants_once(observation, self._mask)
         return check, [_row(observation, f, partial, unseen, mask) for f in evaluation.findings]
+
+
+def _masked_open_transactions(
+    journal: Any,
+    tx_records: tuple[dict[str, object], ...],
+    open_tx: tuple[dict[str, object], ...],
+) -> tuple[dict[str, object], ...]:
+    """Mask open transaction stubs via the journal and drop any that already completed before ``project()``."""
+    if not open_tx:
+        return ()
+    mask_events = getattr(journal, "masked_events", None)
+    masked = (
+        cast("tuple[dict[str, object], ...]", mask_events("transaction", open_tx)) if callable(mask_events) else open_tx
+    )
+    return unrecorded_open_transactions(tx_records, masked)
 
 
 def _required_sql(observation: Observation, snapshot: Snapshot) -> frozenset[str]:

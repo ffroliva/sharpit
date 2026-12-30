@@ -678,3 +678,18 @@ def test_the_pool_wait_limitation_is_named_only_for_a_route_whose_requests_took_
         assert not any("pooled connection" in text for text in rows[health]["limitations"])
     finally:
         run.close()
+
+
+# ported: RouteTimeBreakdownTests.afterAClearNoRequestIsReportedAsColdBecauseTheJournalKeptCountingSinceStartup
+def test_after_a_clear_no_request_is_reported_as_cold_and_cleared_limitation_is_shown(run: Run) -> None:
+    run.request("GET /work", 10, (2, 4))
+    run.journal.discard()
+    run.requests += 4_000_000_000  # post-clear requests start well past the loss horizon
+    for _ in range(5):
+        run.request("GET /work", 10, (2, 4))
+    row = run.rows()["GET /work"]
+    assert row["status"] == "OBSERVED"
+    assert row["eligible"] == 5
+    assert "cold" not in str(row["sentence"])
+    assert any("cleared" in text for text in row["limitations"])
+    assert not any("evicted older events" in text for text in row["limitations"])
