@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import contextlib
 import functools
@@ -1282,3 +1283,38 @@ def test_a_credential_parameter_before_another_one_never_takes_or_hides_its_row(
     assert value not in json.dumps(rows)
     # a value the client rewrote is no longer the one held: what is left of it stays in the row of the other parameter
     assert ("Plain.word" in rows[0]["target"]) is value.startswith("../")
+
+
+def test_local_http_server_is_reused_with_short_shutdown_poll(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cost pin (TS-003, TS-004): share one local HTTP server per module with a short shutdown poll interval."""
+    source = Path(__file__).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    per_test_starts = sum(
+        1
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name.startswith("test_")
+        and node.name != "test_local_http_server_is_reused_with_short_shutdown_poll"
+        for call in ast.walk(node)
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "_local_server"
+    )
+    default_poll_threads = source.count("serve_forever," + " daemon=True)")
+
+    seen_polls: list[float] = []
+    original_serve = http.server.ThreadingHTTPServer.serve_forever
+    sig = inspect.signature(original_serve)
+
+    def spy_serve(self: http.server.ThreadingHTTPServer, *args: Any, **kwargs: Any) -> None:
+        bound = sig.bind(self, *args, **kwargs)
+        bound.apply_defaults()
+        seen_polls.append(float(bound.arguments["poll_interval"]))
+        original_serve(self, *args, **kwargs)
+
+    monkeypatch.setattr(http.server.ThreadingHTTPServer, "serve_forever", spy_serve)
+    with _local_server():
+        pass
+
+    assert per_test_starts == 0
+    assert default_poll_threads == 0
+    assert seen_polls != []
+    assert max(seen_polls) <= 0.05
