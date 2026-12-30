@@ -26,6 +26,7 @@ import pytest
 from fastapi.testclient import TestClient
 from tests.conftest import SideEffectGuard
 from tests.host_secrets import CASE_BOUND, HOST_SECRETS, PLACES
+from tests.overhead import isolated_python
 
 from fastapi import BackgroundTasks, Depends, FastAPI
 from sharpit import install
@@ -505,7 +506,7 @@ def test_real_addaudithook_in_child_process_records_one_row_per_urlopen(tmp_path
     )
     env = {k: v for k, v in os.environ.items() if k.lower() not in ("http_proxy", "https_proxy", "all_proxy")}
     done = subprocess.run(
-        [sys.executable, "-I", "-c", code],
+        isolated_python(code),
         cwd=tmp_path,
         env=env,
         capture_output=True,

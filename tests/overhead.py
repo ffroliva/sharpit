@@ -7,6 +7,7 @@ import json
 import os
 import statistics
 import sys
+import textwrap
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -82,6 +83,13 @@ def check_budget(name: str, result: Paired, budget: float, unit: str, scale: flo
         f"{name}: {result.report(unit, scale)}; budget {budget / scale:.3f} {unit}.{suspect} "
         "Never raise the budget to pass: docs/development/overhead-budgets.md"
     )
+
+
+def isolated_python(code: str) -> list[str]:
+    """Command line for an isolated ``-I`` child that still imports this process's ``sharpit`` package first."""
+    assert sharpit.__file__ is not None
+    root = os.path.dirname(os.path.dirname(os.path.abspath(sharpit.__file__)))
+    return [sys.executable, "-I", "-c", f"import sys; sys.path.insert(0, {root!r})\n{textwrap.dedent(code)}"]
 
 
 def skip_under_coverage() -> None:

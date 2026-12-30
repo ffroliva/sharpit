@@ -11,17 +11,16 @@ import json
 import os
 import subprocess
 import sys
-import textwrap
 import weakref
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.overhead import isolated_python
 
 from sharpit.engine.capture.correlation import REQUEST, RequestInfo
 from sharpit.engine.capture.journal import RuntimeJournal
-from sharpit.engine.sensors import audit
 from sharpit.engine.sensors.audit import AuditHub
 from sharpit.engine.sensors.files import FilesSensor
 from sharpit.engine.sensors.lane import SensorLane, build_lane
@@ -90,7 +89,7 @@ class Probe:
 
 def _child(code: str, tmp_path: Path) -> dict[str, Any]:
     done = subprocess.run(
-        [sys.executable, "-I", "-c", textwrap.dedent(code)],
+        isolated_python(code),
         capture_output=True,
         text=True,
         timeout=120,
@@ -198,7 +197,6 @@ def test_a_hook_that_cpython_refused_is_a_gap_of_every_ledger(tmp_path: Path, re
     out = _child(
         f"""
         import json, sys
-        sys.path.insert(0, {str(Path(audit.__file__).parents[3])!r})  # the tree under test: -I leaves PYTHONPATH out
         from sharpit.engine.sensors.audit import AuditHub
         from sharpit.engine.sensors.gaps import Gaps
 
