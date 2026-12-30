@@ -67,6 +67,8 @@ In a request path, credentials in a database address stay visible when the addre
 
 Request paths, traces and the runtime journal's path entries hide `;jsessionid=example-session-id`, whereas free text such as log lines and exception messages leaves it visible. Carry session identifiers in cookies or headers rather than URLs and avoid logging URLs that contain them, or set `SHARPIT_EXPOSE_VALUES=METADATA_ONLY` to withhold free text.
 
+While value capture is off, an error that a column type, a bind processor or a `default=` callable of the application raises is shown by its class names once SQLAlchemy has wrapped it in a `StatementError`, because its message can hold a bound value. The value stays visible where nothing marks the text as such an error: the inner error logged by itself (`exc.orig`) or copied into another message, a traceback cut before its `StatementError` line, an unquoted value in the text of an error class named like a DB-API one (`DataError`), and an error raised by `process_result_value`, which SQLAlchemy does not wrap. Raise such errors without the value in their message.
+
 ### API keys without a telling name
 
 A value is masked for its name (`api_key=...`, a setting such as `OPENAI_API_KEY`, an `Authorization` header) or for its shape. The shapes of `sk-ant-` and `sk-proj-` keys, Google API keys, GitHub, GitLab, Slack and Stripe tokens and AWS access key ids are recognized where they stand alone and, as the last step of an output, where they are joined to a name, such as `prod_<key>` or `worker-<key>-1`. sharpit shows these cases in log messages, error texts, names, request paths and settings with an ordinary name:

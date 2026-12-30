@@ -334,6 +334,17 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- With value capture off, the error of a column type, a bind processor or a `default=` callable that SQLAlchemy wraps in
+  a `StatementError` is shown by its class names alone, such as
+  `sqlalchemy.exc.StatementError: (builtins.ValueError)`. Its message can hold a bound value, and Exceptions with its
+  cause chain, Live Activity, Transactions, Log Tail, Traces, the runtime journal, Health and the Database Advisor
+  showed it, as did their MCP tools and CLI commands. What the error was raised from is hidden with it, and so is an
+  error the application was handling when the statement ran. SQLAlchemy's own explanation, such as a missing bind
+  parameter, is hidden too. Errors of the driver keep their text, and capture on shows every text as before. Still
+  shown: the inner error where nothing links it to its wrapper (`exc.orig` logged by itself, its message copied into
+  another error or recorded alone on a span), a text cut before the line of the `StatementError`, an unquoted value in
+  the text `str(exc)` of a class named like a DB-API one (`DataError`), and an error that `process_result_value` raises,
+  which SQLAlchemy does not wrap.
 - A key joined to a name (`worker-<key>`, `pool_<key>_0`) and a private key, from `BEGIN ... PRIVATE KEY` to the end of
   the text, are hidden in every answer of the console, its MCP server and the command line, in a downloaded email, and in
   the reports, terminal lines and stderr lines of the pytest plugin. They were shown where no other rule hid the text. A
