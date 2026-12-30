@@ -1007,6 +1007,7 @@ _SQLALCHEMY_REQUIRED_TESTS = (
     "test_spike_f5_full_count_1018",
     "test_spike_f5_message_names_relationship",
     "test_sql_finding_locations_are_root_relative",
+    "test_teardown_secret_leak_does_not_relativize_n_plus_one_location_twice",
 )
 for _test_name in _SQLALCHEMY_REQUIRED_TESTS:
     _test_function = pytest.mark.needs_sqlalchemy(globals()[_test_name])
