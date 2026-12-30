@@ -1,3 +1,4 @@
+import inspect
 import json
 import types
 from collections.abc import AsyncIterator, Iterator
@@ -265,3 +266,87 @@ def test_beans_route(no_side_effects: SideEffectGuard):
 
 def _ctx(app: FastAPI) -> SharpitContext:
     return install(app, enabled="ON", show_banner=False).context
+
+
+def _lifespan_dep() -> Iterator[str]:
+    yield "life"
+
+
+def _route_lifespan_dep() -> Iterator[str]:
+    yield "route-life"
+
+
+def _included_lifespan_dep() -> Iterator[str]:
+    yield "included-life"
+
+
+def _app_lifespan_dep() -> Iterator[str]:
+    yield "app-life"
+
+
+def _router_lifespan_dep() -> Iterator[str]:
+    yield "router-life"
+
+
+def _nested_lifespan_dep() -> Iterator[str]:
+    yield "nested-life"
+
+
+def _shared_lifespan_dep() -> Iterator[str]:
+    yield "shared-life"
+
+
+def _function_dep() -> Iterator[str]:
+    yield "func"
+
+
+def _fake_lifespan_dep() -> Iterator[str]:
+    yield "fake-life"
+
+
+@pytest.mark.skipif("scope" not in inspect.signature(Depends).parameters, reason="older FastAPI Depends has no scope")
+def test_lifespan_scoped_dependencies_report_singleton_scope():
+    lifespan: Any = "lifespan"
+
+    def _uses_lifespan(nested: str = Depends(_nested_lifespan_dep, scope=lifespan)) -> str:
+        return nested
+
+    app = FastAPI(dependencies=[Depends(_app_lifespan_dep, scope=lifespan)])
+    router = APIRouter(dependencies=[Depends(_router_lifespan_dep, scope=lifespan)])
+
+    @router.get("/r")
+    def r() -> None: ...
+
+    app.include_router(router, dependencies=[Depends(_included_lifespan_dep, scope=lifespan)])
+
+    @app.get("/first")
+    def first(shared: str = Depends(_shared_lifespan_dep)) -> None: ...
+
+    @app.get("/a", dependencies=[Depends(_route_lifespan_dep, scope=lifespan)])
+    def a(
+        life: str = Depends(_lifespan_dep, scope=lifespan),
+        used: str = Depends(_uses_lifespan),
+        shared: str = Depends(_shared_lifespan_dep, scope=lifespan),
+        func: str = Depends(_function_dep, scope="function"),
+        req: str = Depends(get_db, scope="request"),
+    ) -> None: ...
+
+    app.dependency_overrides[_lifespan_dep] = _fake_lifespan_dep
+    beans = _by_name(app)
+
+    assert beans[f"{HERE}:_lifespan_dep"].scope == "singleton"
+    assert beans[f"{HERE}:_route_lifespan_dep"].scope == "singleton"
+    assert beans[f"{HERE}:_included_lifespan_dep"].scope == "singleton"
+    assert beans[f"{HERE}:_router_lifespan_dep"].scope == "singleton"
+    assert beans[f"{HERE}:_app_lifespan_dep"].scope == "singleton"
+    assert beans[f"{HERE}:_nested_lifespan_dep"].scope == "singleton"
+    assert beans[f"{HERE}:_shared_lifespan_dep"].scope == "singleton"
+    assert beans[f"{HERE}:_fake_lifespan_dep"].scope == "singleton"
+    assert beans[f"{HERE}:{_uses_lifespan.__qualname__}"].scope == "request"
+    assert beans[f"{HERE}:_function_dep"].scope == "request"
+    assert beans[f"{HERE}:get_db"].scope == "request"
+
+    report = beans_report(_ctx(app), "_lifespan_dep", None, None, None)
+    by_name = {bean["name"]: bean for bean in report["beans"]}
+    assert by_name[f"{HERE}:_lifespan_dep"]["scope"] == "singleton"
+    assert by_name[f"{HERE}:_fake_lifespan_dep"]["scope"] == "singleton"
