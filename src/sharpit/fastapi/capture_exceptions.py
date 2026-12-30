@@ -60,6 +60,16 @@ def record_exception(
     _record_binding_exception(store, exc, source, info, thread, ctx, host_app)
 
 
+def _binding_template(info: RequestInfo | None, host_app: object, masker: Masker) -> str | None:
+    if info is None:
+        return None
+    if info.template is not None:
+        return info.template()
+    if info.scope is None:
+        return None
+    return route_template(info.scope, str(info.scope.get("root_path", "")), host_app, masker)
+
+
 def _record_binding_exception(
     store: ExceptionStore,
     exc: Exception,
@@ -76,13 +86,9 @@ def _record_binding_exception(
         return
 
     full = ctx is not None and ctx.settings.expose_values.value == "FULL"
-    template = (
-        route_template(info.scope, str(info.scope.get("root_path", "")), host_app, store.masker)
-        if info is not None and info.scope is not None
-        else None
-    )
+    template = None if full else _binding_template(info, host_app, store.masker)
     record_info = info
-    if template is not None and info is not None and not full:
+    if template is not None and info is not None:
         record_info = replace(info, path=template)
     route = route_for_scope(info.scope if info is not None else None, host_app)
     message, diagnostics, truncated = validation_details(exc, route, full)
