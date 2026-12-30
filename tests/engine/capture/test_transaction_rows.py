@@ -409,3 +409,19 @@ def test_a_call_site_near_the_bottom_of_the_stack_is_the_caller() -> None:
     thread.start()
     thread.join()
     assert seen == [f"{__name__}:job:{job.__code__.co_firstlineno + 1}"]
+
+
+def test_open_journal_events_masks_secret_thread_name(clock: _Clock) -> None:
+    secret = "sk_" + "live_" + "a1B2" * 6
+    recorder, _journal = _recorder(recording=True)
+    recorder.begin(
+        parent=None,
+        method="orders:create",
+        thread=f"worker {secret}",
+        trace_id="req-secret",
+        connection_id="db-1",
+        request_id="req-secret",
+    )
+    (still_open,) = recorder.open_journal_events()
+    assert secret not in str(still_open["thread"])
+    assert still_open["thread"] == "******"

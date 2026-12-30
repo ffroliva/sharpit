@@ -23,6 +23,7 @@ from sharpit.engine.capture import outbound
 from sharpit.engine.collectors.insights import listing
 from sharpit.engine.collectors.insights.finding import Evaluation, Finding
 from sharpit.engine.collectors.insights.orm_totals import known, left_uncounted, no_orm_sessions
+from sharpit.engine.collectors.insights.remote_calls import outbound_complete
 from sharpit.engine.collectors.insights.requests import (
     Request,
     count,
@@ -141,13 +142,6 @@ def _worst_session(request: Request, events: _Events) -> tuple[_Reacquired, str 
             best = candidate
             best_thread = text_or_none(event.get("thread"))
     return None if best is None else (best, best_thread)
-
-
-def _outbound_complete(snapshot: Snapshot) -> bool:
-    """``outboundComplete``: every outbound call was recorded, so a request without one made none."""
-    if not snapshot.available(outbound.SOURCE) or snapshot.dropped(outbound.SOURCE):
-        return False
-    return not snapshot.journaled("ai") or (snapshot.available("ai") and snapshot.dropped("ai") == 0)
 
 
 def _lead_check(any_external_call: bool, outbound_complete: bool) -> str:
@@ -292,7 +286,7 @@ def _evaluate_route(
         reacquired.append(worst)
     if not reacquired:
         return None, measured, incomplete
-    lead_check = _lead_check(any_external_call, _outbound_complete(snapshot))
+    lead_check = _lead_check(any_external_call, outbound_complete(snapshot))
     return _finding(route, reacquired, measured, placeable, lead_check, incomplete), measured, incomplete
 
 

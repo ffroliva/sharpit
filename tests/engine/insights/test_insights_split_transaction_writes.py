@@ -699,3 +699,122 @@ def test_detached_read_then_write_skips_two_named_data_sources() -> None:
             sql("update customer set balance = ? where id = ?", 200, data_source="primary"),
         )
     assert run.observations() == []
+
+
+def test_single_transaction_requests_do_not_parse_shapes_or_tables(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sharpit.engine.collectors.insights import text as insights_text
+
+    calls = {"shape": 0, "tables": 0, "target": 0}
+    real_shape = split_transaction_writes.display_shape
+    real_tables = split_transaction_writes.sql_tables
+    real_target = split_transaction_writes.write_target
+
+    def count_shape(stmt: str) -> str:
+        calls["shape"] += 1
+        return real_shape(stmt)
+
+    def count_tables(stmt: str | None) -> list[str]:
+        calls["tables"] += 1
+        return real_tables(stmt)
+
+    def count_target(stmt: str | None) -> str | None:
+        calls["target"] += 1
+        return real_target(stmt)
+
+    monkeypatch.setattr(split_transaction_writes, "display_shape", count_shape)
+    monkeypatch.setattr(insights_text, "display_shape", count_shape)
+    monkeypatch.setattr(split_transaction_writes, "sql_tables", count_tables)
+    monkeypatch.setattr(split_transaction_writes, "write_target", count_target)
+
+    run = Run()
+    for _ in range(25):
+        run.request(
+            "POST",
+            "/api/single",
+            tx("Repo.save", start=100, end=200),
+            *(sql("select id, name from items where id = ?", 110 + i, data_source="db") for i in range(5)),
+            sql("update items set name = ? where id = ?", 180, data_source="db"),
+        )
+    evaluation = run.evaluate()
+    assert evaluation.eligible == 25
+    assert evaluation.findings == []
+    assert calls == {"shape": 0, "tables": 0, "target": 0}
+
+
+def test_equal_statements_are_parsed_once_per_report_in_detached_and_split_paths(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sharpit.engine.collectors.insights import text as insights_text
+
+    calls = {"shape": 0, "tables": 0, "target": 0}
+    real_shape = split_transaction_writes.display_shape
+    real_tables = split_transaction_writes.sql_tables
+    real_target = split_transaction_writes.write_target
+
+    def count_shape(stmt: str) -> str:
+        calls["shape"] += 1
+        return real_shape(stmt)
+
+    def count_tables(stmt: str | None) -> list[str]:
+        calls["tables"] += 1
+        return real_tables(stmt)
+
+    def count_target(stmt: str | None) -> str | None:
+        calls["target"] += 1
+        return real_target(stmt)
+
+    monkeypatch.setattr(split_transaction_writes, "display_shape", count_shape)
+    monkeypatch.setattr(insights_text, "display_shape", count_shape)
+    monkeypatch.setattr(split_transaction_writes, "sql_tables", count_tables)
+    monkeypatch.setattr(split_transaction_writes, "write_target", count_target)
+
+    run = Run()
+    for _ in range(20):
+        # 2-tx non-matching: 5 equal reads on orders, 1 update on accounts
+        run.request(
+            "POST",
+            "/api/miss",
+            tx("Repo.find", start=100, end=140),
+            *(sql("select id from orders where id = ?", 110 + i, data_source="db") for i in range(5)),
+            tx("Repo.save", start=160, end=220),
+            sql("update accounts set balance = ? where id = ?", 200, data_source="db"),
+        )
+    evaluation = run.evaluate()
+    assert evaluation.eligible == 20
+    assert evaluation.findings == []
+    assert calls["shape"] == 0
+    assert calls["tables"] == 1
+    assert calls["target"] == 1
+
+    calls["shape"] = calls["tables"] = calls["target"] = 0
+    match_run = Run()
+    for _ in range(20):
+        # 2-tx matching read-then-write on customer (same 2 statements 20 times)
+        match_run.request(
+            "POST",
+            "/api/hit",
+            tx("Repo.find", start=100, end=140),
+            sql("select id, balance from customer where id = ?", 120, data_source="db"),
+            tx("Repo.save", start=160, end=220),
+            sql("select id, balance from customer where id = ?", 175, data_source="db"),
+            sql("update customer set balance = ? where id = ?", 200, data_source="db"),
+        )
+    match_eval = match_run.evaluate()
+    assert len(match_eval.findings) == 1
+    assert calls["shape"] == 2
+    assert calls["tables"] == 1
+    assert calls["target"] == 1
+
+
+def test_stale_open_transaction_matching_a_committed_one_is_deduplicated() -> None:
+    run = Run()
+    committed = tx("OrderService.place", start=100, end=200)
+    run.request("POST", "/api/orders", committed, sql("update orders set total = ?", 150, data_source="db"))
+    stale_open = {**committed, "requestId": "r1", "durationNanos": -1, "boundaryKnown": False}
+    service = InsightsService(run.journal, open_transactions=lambda: (stale_open,))
+    report = service.report()
+    stw = next(c for c in report["checks"] if c["kind"] == KIND)
+    assert stw["eligibleRequests"] == 1
+    assert stw["reason"] is None
+    war = next(c for c in report["checks"] if c["kind"] == "work-after-response")
+    assert "has not ended or has no monotonic time" not in str(war["reason"] or "")

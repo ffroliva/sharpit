@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import functools
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from itertools import pairwise
 
@@ -71,6 +71,49 @@ LIMITATIONS = [
 
 # shortcut: past CACHED_TEXTS texts every report analyses them again, tie the caches to the journal if that shows
 _LIMIT_WORD = re.compile(r"\b(?:limit|fetch|top)\b", re.IGNORECASE)
+_SUBQUERY_HEAD = re.compile(r"^\s*\(*\s*(?:select|with)\b", re.IGNORECASE)
+
+
+def _skip_string(sql: str, index: int) -> int:
+    index += 1
+    while index < len(sql):
+        if sql[index] == "'":
+            if index + 1 < len(sql) and sql[index + 1] == "'":
+                index += 2
+                continue
+            return index + 1
+        index += 1
+    return index
+
+
+def _subqueries(sql: str) -> Iterator[str]:
+    """Each balanced parenthesized subquery or CTE body in ``sql``."""
+    opens: list[int] = []
+    index = 0
+    while index < len(sql):
+        ch = sql[index]
+        if ch == "'":
+            index = _skip_string(sql, index)
+            continue
+        if ch == "(":
+            opens.append(index)
+        elif ch == ")" and opens:
+            inner = sql[opens.pop() + 1 : index]
+            if _SUBQUERY_HEAD.match(inner):
+                yield inner
+        index += 1
+
+
+def _has_nested_limit(sql: str) -> bool:
+    """Whether a subquery or CTE inside ``sql`` holds a row-limit clause (or an unreadable query block)."""
+    if "(" not in sql or not _LIMIT_WORD.search(sql):
+        return False
+    for inner in _subqueries(sql):
+        if _LIMIT_WORD.search(inner):
+            facts = _analysis(inner)
+            if not facts.complete or facts.row_limit:
+                return True
+    return False
 
 
 @functools.lru_cache(maxsize=CACHED_TEXTS)
@@ -103,7 +146,7 @@ def _limited(sql: str) -> bool | None:
         return None
     if analysis.row_limit:
         return True
-    return None if _LIMIT_WORD.search(sql) else False  # a limit in a subquery may bound the whole read
+    return None if _has_nested_limit(sql) else False  # a limit in a subquery may bound the whole read
 
 
 @dataclass
@@ -173,7 +216,7 @@ def _request_runs(request: Request) -> tuple[list[_Run], int]:
             continue
         fingerprint = read_statement(sql).fingerprint
         runs.setdefault(fingerprint, _Run(request.request_id, sql, fingerprint)).add(event, rows)
-    scans = [r for r in runs.values() if r.max_rows >= MIN_COMPANION_SCAN_ROWS and not _LIMIT_WORD.search(r.sql)]
+    scans = [r for r in runs.values() if r.max_rows >= MIN_COMPANION_SCAN_ROWS]
     if scans:
         pages = _pages(runs.values())
         for run in scans:

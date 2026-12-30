@@ -453,3 +453,22 @@ def test_incomplete_orm_statements_leave_no_gap_to_report(monkeypatch: Any) -> N
         without_gap, rows = _orm_rows(monkeypatch, target, base)
         assert "outside recorded child calls" not in without_gap.sentence
         assert "unknown" in rows["ORM (flushes / auto-flushes)"]
+
+
+def test_after_a_clear_the_cleared_limitation_is_added() -> None:
+    run = Run()
+    try:
+        run.request("GET /work", 10, (2, 1))
+        run.journal.discard()
+        run.requests += 4_000_000_000
+        for _ in range(4):
+            run.request("GET /work", 10, (2, 1))
+        run.request("GET /work", 250, (2, 1), (4, 1), (6, 1))
+        row = _row(run)
+        assert row is not None
+        assert (
+            "Events were evicted or cleared, so the route's first retained request may not be its cold first "
+            "request in this run." in row["limitations"]
+        )
+    finally:
+        run.close()

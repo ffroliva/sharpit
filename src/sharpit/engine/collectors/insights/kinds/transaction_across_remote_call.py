@@ -255,9 +255,7 @@ class _Statements:
             else:
                 placed.setdefault(effect, []).append(span)
         self._wrote = _around_one_of(placed.pop("write", ()))
-        self._unknown = _around_one_of(
-            span for effect, spans in placed.items() if effect not in (None, "read") for span in spans
-        )
+        self._unknown = _around_one_of(span for effect, spans in placed.items() if effect != "read" for span in spans)
 
     def write_state(self, window: Window) -> _Write:
         if window.event.get("readOnly") is True:

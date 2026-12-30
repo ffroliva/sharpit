@@ -119,10 +119,42 @@ class RequestIndex:
         return projected
 
 
+def _tx_key(event: dict[str, object]) -> tuple[str, str, int, bool, bool] | None:
+    """Identity of one transaction across ``open_transactions`` and the retained ``transaction`` records."""
+    start = count(event.get("startNanos"))
+    if start is None or start < 0:
+        return None
+    if (request_id := text_or_none(event.get("requestId"))) is not None:
+        owner_kind, owner_id = "r", request_id
+    elif (trace_id := text_or_none(event.get("traceId"))) is not None:
+        owner_kind, owner_id = "t", trace_id
+    else:
+        return None
+    return (owner_kind, owner_id, start, event.get("savepoint") is True, event.get("nested") is True)
+
+
+def unrecorded_open_transactions(
+    records: tuple[dict[str, object], ...], open_transactions: tuple[dict[str, object], ...]
+) -> tuple[dict[str, object], ...]:
+    """Open transaction stubs not already represented among the retained ``transaction`` events."""
+    if not open_transactions:
+        return ()
+    seen = {key for event in records if (key := _tx_key(event)) is not None}
+    kept: list[dict[str, object]] = []
+    for event in open_transactions:
+        key = _tx_key(event)
+        if key is not None:
+            if key in seen:
+                continue
+            seen.add(key)
+        kept.append(event)
+    return tuple(kept)
+
+
 def _source_events(snapshot: Snapshot, source: str) -> tuple[dict[str, object], ...]:
     records = snapshot.records.get(source, ())
     if source == "transaction" and snapshot.available("transaction") and snapshot.open_transactions:
-        return records + snapshot.open_transactions
+        return records + unrecorded_open_transactions(records, snapshot.open_transactions)
     return records
 
 

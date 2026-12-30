@@ -152,3 +152,17 @@ def test_metadata_only_keeps_a_check_with_uncounted_work_from_reading_clean() ->
     kind = FakeKind(evaluate=lambda _s: Evaluation(1, [], "3 AI operations joined no retained request."))
     check = InsightsService(journal, [kind]).report()["checks"][0]
     assert check["reason"] == UNCOUNTED_WITHHELD
+
+
+def test_insight_evaluates_only_the_kind_named_in_the_id() -> None:
+    ran: list[str] = []
+
+    def make(name: str) -> FakeKind:
+        return FakeKind(kind=name, evaluate=lambda _s: ran.append(name) or Evaluation(1, [_finding()]))
+
+    journal = RuntimeJournal(sources=JOURNAL_SOURCES, masker=Masker(Exposure.MASKED, True))
+    journal.offer(AI)
+    service = InsightsService(journal, [make("first-kind"), make("second-kind")])
+    detail = service.insight(id_of("second-kind", "GET /x"))
+    assert detail["available"] is True
+    assert ran == ["second-kind"]

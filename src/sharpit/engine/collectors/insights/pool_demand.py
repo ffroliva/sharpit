@@ -299,7 +299,11 @@ def _measured(snapshot: Snapshot, demand: Demand, works: dict[str, _Work], windo
         completed=sum(not lease.reserved for lease in completed),
         in_flight=len(demand.held) - len(completed),
         connect_errors=demand.connect_errors,
-        hold=_hold_time(demand.source, completed, works) if snapshot.available("sql") else HoldTime(),
+        hold=(
+            _hold_time(demand.source, completed, works)
+            if snapshot.available("sql") and snapshot.sql_capture_complete
+            else HoldTime()
+        ),
         most_per_request=max((most_at_once(_spans(leases)) for leases in _by_request(demand.held).values()), default=1),
         leaked=snapshot.open_connections.leaked.get(demand.data_source, 0),
     )

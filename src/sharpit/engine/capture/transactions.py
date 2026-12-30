@@ -489,12 +489,28 @@ class TransactionRecorder:
     def open_journal_events(self) -> tuple[dict[str, object], ...]:
         """Incomplete stubs for journal-eligible transactions still open at snapshot read time."""
         with self._lock:
-            return tuple(
+            raw = tuple(
                 cast("dict[str, object]", transaction_journal.incomplete_packet(row)[0])
                 for row in self._open.values()
                 if bool(row.get("_journal", True))
                 and (row["_requestId"] is not None or row["_otelTraceId"] is not None)
             )
+        if not raw:
+            return ()
+        mask_events = getattr(self.journal, "masked_events", None)
+        if callable(mask_events):
+            return cast("tuple[dict[str, object], ...]", mask_events(transaction_journal.SOURCE, raw))
+        mask = self._masker.mask_text
+        return tuple(
+            {
+                **event,
+                "requestId": None if event["requestId"] is None else mask(str(event["requestId"])),
+                "traceId": None if event["traceId"] is None else mask(str(event["traceId"])),
+                "thread": mask(str(event["thread"])),
+                "method": mask(str(event["method"])),
+            }
+            for event in raw
+        )
 
     def set_recording(self, enabled: bool) -> None:
         if self.recording != enabled:

@@ -412,9 +412,10 @@ class SideEffectsStore:
             if _stands_alone(row):
                 self._fold_other(row, sensor, kind, count)
                 return
-            if not self._evict_unconfirmed() or len(self._store_rows) >= self._max_rows:
-                self._unconfirmed_past_cap += count
-                return
+            while self._at_cap(sensor):
+                if not self._evict_unconfirmed():
+                    self._unconfirmed_past_cap += count
+                    return
 
         new_row = Row(key)
         new_row.add(row, req_id_str, clock=self._clock)

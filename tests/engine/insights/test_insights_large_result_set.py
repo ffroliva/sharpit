@@ -313,3 +313,21 @@ def test_a_select_in_parentheses_and_a_shortened_with_are_skipped_without_a_reas
     assert run.observations() == []
     assert check["eligibleRequests"] == 0
     assert "had no exact row count" not in str(check["reason"])
+
+
+def test_limit_fetch_or_top_column_names_do_not_hide_unbounded_reads_or_companion_scans() -> None:
+    run = Run()
+    for _ in range(2):
+        run.request("/api/widgets", _select("SELECT id, top, name FROM widgets WHERE active = ?", 600))
+        run.request(
+            "/api/quotas",
+            _select("SELECT quotas.id, quotas.limit FROM quotas WHERE org_id = ? LIMIT ?", 20),
+            _select("SELECT quotas.id, quotas.limit FROM quotas WHERE org_id = ?", 200),
+        )
+        run.request("/api/inlist", _select("SELECT id, top, fetch FROM alerts WHERE org_id IN (?, ?)", 600))
+    by_route = {obs["subject"]: obs for obs in run.observations()}
+    assert sorted(by_route) == ["GET /api/inlist", "GET /api/quotas", "GET /api/widgets"]
+    assert "without a row limit" in by_route["GET /api/widgets"]["sentence"]
+    assert "paginate with `limit()`" in by_route["GET /api/widgets"]["whatToCheck"][0]
+    assert "alongside a bounded 20-row page query on the same table" in by_route["GET /api/quotas"]["sentence"]
+    assert "without a row limit" in by_route["GET /api/inlist"]["sentence"]
