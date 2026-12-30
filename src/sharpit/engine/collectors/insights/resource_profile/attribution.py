@@ -5,7 +5,7 @@ stack, or the context an AnyIO worker runs its function in. Everything else coun
 those of running threads, so a second reading confirms each sample: its innermost frame was on the stack all the time.
 
 Only code names leave a frame: module, function, line and the base name of the file. No frame is kept after a reading,
-since a frame keeps the host's objects alive. One local variable is read, ``context`` of AnyIO's ``WorkerThread.run``:
+since a frame keeps the host's objects alive. One local variable is read, ``context`` of AnyIO's ``WorkerThread``:
 the context of a function that runs on a worker thread is reachable from another thread in no other way.
 """
 
@@ -103,9 +103,10 @@ def _application_label(stack: list[FrameType]) -> Label:
 
 
 def _worker_code() -> CodeType | None:
-    """The code of AnyIO's worker thread, once the host has loaded it."""
-    backend = sys.modules.get("anyio._backends._asyncio")
-    code = getattr(getattr(getattr(backend, "WorkerThread", None), "run", None), "__code__", None)
+    """The code of AnyIO's worker thread that runs a request's function, once the host has loaded it: ``_run_job``
+    since AnyIO 4.17, ``run`` before."""
+    worker = getattr(sys.modules.get("anyio._backends._asyncio"), "WorkerThread", None)
+    code = getattr(getattr(worker, "_run_job", getattr(worker, "run", None)), "__code__", None)
     return code if isinstance(code, CodeType) else None
 
 

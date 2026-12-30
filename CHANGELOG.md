@@ -9,7 +9,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 - Profile resources in Runtime Insights, ported from BootUI and adapted for Python:
   `POST /sharpit/api/runtime-insights/resource-profile` starts a session that reads the stacks of the application's
-  threads every 50 ms, `POST .../stop` ends it, and `GET` returns its state or its results. The report lists, for each
+  threads every 50 ms, less often once that takes more than 3 % of one processor, `POST .../stop` ends it, and `GET` returns its state or its results. The report lists, for each
   route, the samples of threads that were not waiting and the frames that had most of them. It covers `async` and `def`
   endpoints, background tasks and tasks that a request starts; work whose request cannot be read counts as outside
   requests. A session lasts `SHARPIT_RESOURCES_JFR_MAX_DURATION` (30 seconds by default, 1 to 600), one runs in the
