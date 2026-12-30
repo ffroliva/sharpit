@@ -18,7 +18,7 @@ import time
 from array import array
 from collections.abc import Callable, Iterator
 from time import perf_counter_ns
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from sharpit.engine.capture.journal import RuntimeJournal
@@ -44,10 +44,20 @@ _recorded = 0  # pauses ever written; the next one goes to ``_recorded % _SLOTS`
 _shorter = 0  # collections under the threshold since the last pause
 _started = 0  # the running collection's start, 0 for none
 _ended = 0  # the end of the last pause written: most requests start after it and need not read the ring
+DETACH_WAIT_SECONDS = 1.0
 _armed: set[GcPauses] = set()  # one callback serves every application of the process
 _lock = threading.RLock()  # guards ``_armed`` and the callback's registration; the callback never takes it
-if sys.platform != "win32":  # a child forked while another thread holds the lock would wait for ever, so a fork waits
-    os.register_at_fork(before=_lock.acquire, after_in_parent=_lock.release, after_in_child=_lock.release)
+
+
+def _after_fork_child() -> None:
+    for pauses in _armed:
+        pauses._publishing = threading.Lock()  # pyright: ignore[reportPrivateUsage]
+    _lock.release()
+
+
+if hasattr(os, "register_at_fork"):  # a child forked while another thread holds a lock would wait for ever
+    _register_at_fork = cast("Callable[..., None]", getattr(os, "register_at_fork", None))
+    _register_at_fork(before=_lock.acquire, after_in_parent=_lock.release, after_in_child=_after_fork_child)
 
 
 def _on_collection(phase: str, info: dict[str, int]) -> None:
@@ -119,9 +129,14 @@ class GcPauses:
     def detach(self) -> None:
         with _lock:
             self._since = None
-            _armed.discard(self)
-            if not _armed and installed():
-                gc.callbacks.remove(_on_collection)
+        # Let a running publish end; not for ever: a signal handler can detach on the publishing thread itself.
+        if self._publishing.acquire(timeout=DETACH_WAIT_SECONDS):
+            self._publishing.release()
+        with _lock:
+            if self._since is None:
+                _armed.discard(self)
+                if not _armed and installed():
+                    gc.callbacks.remove(_on_collection)
 
     def measuring(self) -> bool:
         return self._since is not None and installed()
@@ -154,17 +169,24 @@ class GcPauses:
             event[PAUSE_NANOS] = nanos
             event[OLDEST_GENERATION] = oldest
 
+    def _is_armed(self) -> bool:
+        return self._since is not None
+
     def publish(self, journal: RuntimeJournal) -> None:
         """Hand the pauses since the last call to ``journal``, oldest first. They belong to no request."""
         if self._since is None or self._next == _recorded or not self._publishing.acquire(blocking=False):
             return
         try:
+            if not self._is_armed():
+                return
             first, self._next = self._next, _recorded
             pending = [pause for pause in _latest() if first <= pause[0] < self._next]
             if lost := self._next - first - len(pending):
                 journal.count_dropped(SOURCE, lost)
             offset = time.time_ns() - perf_counter_ns()
             for _, generation, started, duration, shorter in reversed(pending):
+                if not self._is_armed():
+                    return
                 journal.offer_flat(
                     {
                         "source": SOURCE,

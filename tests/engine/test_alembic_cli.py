@@ -41,22 +41,22 @@ def _timed_out(
     """The run of ``code`` past its timeout, the connection ``{port}`` got from it, and the seconds the run took.
 
     The system closes the connection of a process that dies, so its end shows the kill without a wait for an effect that
-    must not come. A busy machine may not start the program in time: then the run has a longer timeout. When
-    ``monkeypatch`` is given, the wall time of ``_kill_tree`` (Windows ``taskkill.exe``) is excluded from ``took`` so
-    only the runner's own wait and reaping are measured.
+    must not come. A busy machine may not start the program in time: then the run has a longer timeout. On Windows, when
+    ``monkeypatch`` is given, only the external ``taskkill.exe`` ``subprocess.run`` call is excluded from ``took`` so
+    the runner's own wait, kill, and reaping are still held to the 2 s limit.
     """
     kill_span = [0.0]
-    if monkeypatch is not None:
-        real_kill = alembic_cli._kill_tree  # noqa: SLF001
+    if monkeypatch is not None and sys.platform == "win32":
+        real_run = alembic_cli.subprocess.run
 
-        def timed_kill(proc: Any) -> None:
+        def timed_run(*args: Any, **kwargs: Any) -> Any:
             kill_started = time.monotonic()
             try:
-                real_kill(proc)
+                return real_run(*args, **kwargs)
             finally:
                 kill_span[0] += time.monotonic() - kill_started
 
-        monkeypatch.setattr(alembic_cli, "_kill_tree", timed_kill)
+        monkeypatch.setattr(alembic_cli.subprocess, "run", timed_run)
     with socket.create_server(("127.0.0.1", 0)) as server:
         server.settimeout(0.2)
         while True:

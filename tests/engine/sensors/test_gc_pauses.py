@@ -378,3 +378,133 @@ def test_a_free_threaded_interpreter_is_not_assessed(
     assert pauses.attach() is None
     assert not gc_pauses.installed()
     assert not pauses.measuring()
+
+
+def _load_fresh_gc_pauses(name: str) -> Any:
+    spec = importlib.util.spec_from_file_location(name, gc_pauses.__file__)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_fork_guard_checks_register_at_fork_attribute_and_resets_publishing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+
+    registered: list[dict[str, Any]] = []
+
+    def fake_register(**kwargs: Any) -> None:
+        registered.append(kwargs)
+
+    # Platform says win32, attribute exists: must register fork hooks.
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(os, "register_at_fork", fake_register, raising=False)
+    with_hook = _load_fresh_gc_pauses("gc_pauses_with_fork")
+    assert len(registered) == 1
+
+    # Child forked while another thread holds _publishing can still publish.
+    pauses = with_hook.GcPauses()
+    pauses._since = 1
+    with_hook._armed.add(pauses)
+    with_hook._recorded = 1
+    with_hook._ring[0], with_hook._ring[1], with_hook._ring[2], with_hook._ring[3] = 2, 10, MS, 0
+    assert pauses._publishing.acquire(blocking=False)
+    registered[0]["before"]()
+    registered[0]["after_in_child"]()
+    journal = RuntimeJournal(sources=("gc",))
+    pauses.publish(journal)
+    assert len(journal.records("gc")) == 1
+
+    # Platform says linux, attribute absent: must import cleanly without registering.
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delattr(os, "register_at_fork")
+    _load_fresh_gc_pauses("gc_pauses_without_fork")
+    assert len(registered) == 1
+
+
+def test_publish_does_not_write_when_detach_completes_before_lock(clock: Clock, make: Callable[[], GcPauses]) -> None:
+    pauses = make()
+    clock.collection(5 * MS)
+
+    class _DetachOnAcquire:
+        def __init__(self) -> None:
+            self._real = threading.Lock()
+            self._triggered = False
+
+        def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+            if not blocking and not self._triggered:
+                self._triggered = True
+                pauses.detach()
+            return self._real.acquire(blocking, timeout)
+
+        def release(self) -> None:
+            self._real.release()
+
+        def __enter__(self) -> bool:
+            return self._real.acquire()
+
+        def __exit__(self, *args: object) -> None:
+            self._real.release()
+
+    pauses._publishing = _DetachOnAcquire()  # type: ignore[assignment]
+    journal = RuntimeJournal(sources=("gc",))
+    pauses.publish(journal)
+    assert journal.records("gc") == ()
+
+
+def test_detach_waits_for_in_flight_publish_before_returning(
+    clock: Clock, make: Callable[[], GcPauses], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pauses = make()
+    clock.collection(5 * MS)
+    clock.collection(6 * MS)
+    journal = RuntimeJournal(sources=("gc",))
+    entered = threading.Event()
+    proceed = threading.Event()
+    detached = threading.Event()
+    real_offer = journal.offer_flat
+
+    def slow_offer(*args: Any, **kwargs: Any) -> bool:
+        entered.set()
+        proceed.wait(5)
+        return real_offer(*args, **kwargs)
+
+    monkeypatch.setattr(journal, "offer_flat", slow_offer)
+    publisher = threading.Thread(target=pauses.publish, args=(journal,), daemon=True)
+    publisher.start()
+    assert entered.wait(5)
+
+    after_detach: list[int] = []
+
+    def do_detach() -> None:
+        pauses.detach()
+        after_detach.append(len(journal.records("gc")))
+        detached.set()
+
+    detacher = threading.Thread(target=do_detach, daemon=True)
+    detacher.start()
+    returned_early = detached.wait(0.2)
+    proceed.set()
+    publisher.join(5)
+    detacher.join(5)
+    assert not returned_early
+    assert detached.is_set()
+    assert after_detach == [len(journal.records("gc"))]
+
+
+def test_detach_on_the_publishing_thread_returns(make: Callable[[], GcPauses]) -> None:
+    """A signal handler can run ``detach`` in the middle of ``publish``, on the same thread."""
+    pauses = make()
+    returned = threading.Event()
+
+    def publishing() -> None:
+        with pauses._publishing:
+            pauses.detach()
+        returned.set()
+
+    threading.Thread(target=publishing, daemon=True).start()
+    assert returned.wait(10)
+    assert not pauses.measuring()

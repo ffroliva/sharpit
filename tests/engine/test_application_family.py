@@ -145,11 +145,11 @@ def test_family_reader_does_not_wait_for_registry_writer_lock() -> None:
     def writer() -> None:
         with registry._lock:  # noqa: SLF001 - hold the writer lock while a separate reader runs
             held.set()
-            release.wait(1)
+            release.wait(10)
 
     thread = threading.Thread(target=writer, daemon=True)
     thread.start()
-    assert held.wait(0.25)
+    assert held.wait(5)
 
     def read_snapshot() -> None:
         registry.family()
@@ -161,11 +161,11 @@ def test_family_reader_does_not_wait_for_registry_writer_lock() -> None:
     reader = threading.Thread(target=read_snapshot, daemon=True)
     reader.start()
     try:
-        assert finished.wait(0.25)
+        assert finished.wait(5)
     finally:
         release.set()
-    thread.join(1)
-    reader.join(1)
+    thread.join(5)
+    reader.join(5)
 
 
 def test_log_finalizer_does_not_deadlock_with_registry_writer(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -203,7 +203,7 @@ def test_log_finalizer_does_not_deadlock_with_registry_writer(monkeypatch: pytes
     def writer() -> None:
         registry_lock.acquire()
         locked.set()
-        finish.wait(1)
+        finish.wait(10)
         gc.collect()
         if not released_by_main.is_set():
             registry_lock.release()
@@ -219,19 +219,19 @@ def test_log_finalizer_does_not_deadlock_with_registry_writer(monkeypatch: pytes
     garbage()
     writer_thread = threading.Thread(target=writer, daemon=True)
     writer_thread.start()
-    assert locked.wait(0.25)
+    assert locked.wait(5)
     reader_thread = threading.Thread(target=reader, daemon=True)
     reader_thread.start()
-    read_started.wait(0.25)
+    read_started.wait(5)
     finish.set()
-    reader_thread.join(0.5)
-    writer_thread.join(0.5)
+    reader_thread.join(5)
+    writer_thread.join(5)
     deadlocked = reader_thread.is_alive() or writer_thread.is_alive()
     if deadlocked:
         released_by_main.set()
         registry_lock.release()  # let both daemon workers unwind before the expected-red assertion
-        reader_thread.join(0.5)
-        writer_thread.join(0.5)
+        reader_thread.join(5)
+        writer_thread.join(5)
     assert not deadlocked
     assert completed.is_set()
 

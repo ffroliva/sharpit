@@ -203,6 +203,39 @@ def test_savepoint_is_a_child_entry(monkeypatch) -> None:
     assert outer["status"] == "COMMITTED", "releasing a savepoint must not close its outer transaction"
 
 
+def test_kept_savepoint_clears_parent_id_when_outer_was_left_out_by_sampling() -> None:
+    recorder = _recorder()
+    outer_id = recorder.begin(
+        parent=None,
+        method="outer",
+        thread="worker",
+        trace_id="req-unsampled",
+        connection_id=None,
+        request_id="req-unsampled",
+        sampled=False,
+    )
+    savepoint_id = recorder.begin(
+        parent=outer_id,
+        method="inner",
+        thread="worker",
+        trace_id="req-unsampled",
+        connection_id=None,
+        request_id="req-unsampled",
+        savepoint=True,
+        sampled=False,
+    )
+    recorder.end(savepoint_id, "ROLLED_BACK", error=ValueError("savepoint failed"), settle=False)
+    recorder.end(outer_id, "COMMITTED", settle=True)
+    recorder.settle(outer_id)
+
+    report = recorder.report()
+    entries = report["entries"]
+    assert [entry["id"] for entry in entries] == [savepoint_id]
+    assert entries[0]["parentId"] is None
+    assert entries[0]["propagation"] == "NEW"
+    assert report["stats"]["nestedCount"] == 0
+
+
 def test_connection_event_slot_records_real_sqlite_transaction(monkeypatch) -> None:
     from types import SimpleNamespace
 

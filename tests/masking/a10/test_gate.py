@@ -373,3 +373,51 @@ def test_a_plant_that_stays_in_the_shared_copy_fails_the_folder(tmp_path: Path, 
             shared.__exit__(None, None, None)
     else:
         shared.__exit__(None, None, None)
+
+
+@pytest.mark.parametrize(
+    ("output", "accepted"),
+    [
+        (
+            "tests/masking/a10/test_gate.py:10: AssertionError\n"
+            "FAILED tests/masking/a10/test_gate.py::test_planted\n"
+            "1 failed in 0.1s\n",
+            True,
+        ),
+        (
+            "tests/masking/a10/test_gate.py:10: AssertionError\n"
+            "FAILED tests/masking/a10/test_gate.py::test_unrelated\n"
+            "1 failed in 0.1s\n",
+            False,
+        ),
+        (
+            "tests/masking/a10/test_gate.py:10: AssertionError\n"
+            "FAILED tests/masking/a10/test_gate.py::test_planted_extra\n"
+            "1 failed in 0.1s\n",
+            False,
+        ),
+        (
+            "E   RuntimeError: expected AssertionError\n"
+            "tests/masking/a10/test_gate.py:10: RuntimeError\n"
+            "FAILED tests/masking/a10/test_gate.py::test_planted\n"
+            "1 failed in 0.1s\n",
+            False,
+        ),
+    ],
+    ids=["matching", "wrong-node", "prefix-node", "non-assertion-error"],
+)
+def test_plant_fails_requires_the_planted_node_assertion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str, accepted: bool
+) -> None:
+    from tests.masking import scratch_tree
+
+    copy = tmp_path / "sharpit"
+    copy.mkdir()
+    (copy / "mod.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.setattr(scratch_tree, "run_node", lambda _copy, _node: (1, output))
+    node = "tests/masking/a10/test_gate.py::test_planted"
+    if accepted:
+        plant_fails(copy, node, "mod.py", "x = 1", "x = 2")
+    else:
+        with pytest.raises(AssertionError):
+            plant_fails(copy, node, "mod.py", "x = 1", "x = 2")
