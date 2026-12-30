@@ -14,9 +14,9 @@ from typing import cast
 
 from sharpit.engine import sqltext
 from sharpit.engine.masking import MASK, Exposure, Masker, Tracked
-from sharpit.engine.sqltext import Dialect, is_database_exception, statement_text
+from sharpit.engine.sqltext import Dialect, host_error_text, is_database_exception, statement_text
 from sharpit.engine.sqltext.constants import UNSUPPORTED_STATEMENT
-from sharpit.engine.sqltext.dialect import _class_value  # pyright: ignore[reportPrivateUsage]
+from sharpit.engine.sqltext.dialect import _class_value, is_driver_class  # pyright: ignore[reportPrivateUsage]
 
 _BREAKS = r"\n\r\x0b\x0c\x1c\x1d\x1e\x85  "  # every separator ``str.splitlines`` knows
 _LINE_START = rf"(?<![^{_BREAKS}])"
@@ -68,6 +68,19 @@ _UNSET = object()
 _CLASS = re.compile(r"\A\(((?:[A-Za-z_]\w{0,99}\.){1,9}[A-Za-z_]\w{0,99})\)")
 _HEAD_CHECK = Masker(Exposure.MASKED, True)
 _BLOCK_UNSUPPORTED = f"{_BLOCK}{UNSUPPORTED_STATEMENT}]"
+# ``(package.Class) `` as SQLAlchemy writes the error it wraps, and the class that a traceback or a repr puts before it
+_WRAPPED = re.compile(r"(StatementError(?:: |\(['\"]))?(?<!\w)\(([\w.\-]++)\) ")
+_NAMED_WRAPPER = re.compile(r"StatementError(?:: |\(['\"])\(")
+_ERROR_CLASS = re.compile(r"[\w.]++(?=: |$)")
+
+
+def _host_class_end(line: str, before_block: bool) -> int:
+    """Where the class of a host error that SQLAlchemy wrapped ends in ``line``, or -1. Its message follows and can
+    hold a bound value. The first class on the line decides, so a driver's message is never read for one."""
+    found = _WRAPPED.search(line)
+    if found is None or not (found[1] or before_block):
+        return -1
+    return found.end() - 1 if "." in found[2] and not is_driver_class(found[2]) else -1
 
 
 def _merged(spans: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -167,6 +180,9 @@ class _Lines:
         self.shown: list[str] = []
         self.named: Dialect | None = None  # the family the driver line names: a mark that can only hide
         self.open_quote = False
+        self.last_block = region.rfind(_BLOCK)
+        self._raised: list[tuple[int, str]] = []  # the error lines of earlier tracebacks, and their class
+        self.host_line = ""  # the line a wrapped host error has in a traceback of its own
 
     @functools.cached_property
     def _hits(self) -> _Hits:
@@ -199,15 +215,17 @@ class _Lines:
         elif self._state == _FRAMES and line.startswith("  "):
             self._kept(start, end, quotes=not line.startswith("  File "))
         elif self._state in (_FRAMES, _DRIVER):
-            self._driver(line)
+            self._driver(line, _host_class_end(line, start <= self.last_block))
+        elif self._state == _TRAILER and (host := _host_class_end(line, start <= self.last_block)) >= 0:
+            self._driver(line, host)
         elif self._state == _TRAILER:
             self._kept(start, end, quotes=True)
         elif line in _CHAINS and self._keep_frames and not self.open_quote:
             self._state = _TRAILER
             self.shown.append(line)
 
-    def _driver(self, line: str) -> None:
-        self._state = _TAIL
+    def _driver(self, line: str, host: int) -> None:
+        framed, self._state = self._state == _FRAMES, _TAIL
         cut = line.find(_BLOCK)
         text = line if cut < 0 else line[:cut]
         quote = _QUOTE.search(text)
@@ -215,6 +233,16 @@ class _Lines:
         self.named = self.named or (Dialect.MYSQL_FAMILY if named else None)
         # a quote the driver line leaves open runs on into the lines below it: a chain line there is the value's
         self.open_quote = _left_open(line)
+        if host >= 0:  # the tracebacks above it are its causes: the same value, and what the host raised it from
+            for at, name in self._raised:
+                self.shown[at] = name
+            opened = line.rindex("(", 0, host)
+            self.host_line = f"{line[opened + 1 : host - 1].removeprefix('builtins.')}: {line[host + 1 :]}"
+            shown_class = self._masker.mask_text(line[opened:host]) or MASK
+            self.shown.append(_driver_line(self._masker, line[:opened]) + shown_class)
+            return
+        if framed and (error := _ERROR_CLASS.match(line)) and not is_driver_class(error[0]):
+            self._raised.append((len(self.shown), error[0]))
         self.shown.append(_driver_line(self._masker, text) + ("" if cut < 0 else _BLOCK_HIDDEN))
 
     def _kept(self, start: int, end: int, quotes: bool) -> None:
@@ -307,11 +335,14 @@ def _render(masker: Masker, text: str, dialect: Dialect, keep_frames: bool) -> s
     end = link.start() if link else len(text)
     block = _BLOCK_LINE.search(text, 0, end)
     head = _Lines(masker, text[: block.start() if block else end], _DRIVER, keep_frames)
+    head.last_block = end if block else -1  # the region ends where the block starts
     shown = head.walk()
     resume = end
     # text that cannot be read is not shown: a driver named with another family, or a quote left open with two
     # block lines after it, hides the block and everything to the link
-    ambiguous = block is not None and head.open_quote and _value_holds_block(text, block, end)
+    ambiguous = block is not None and bool(head.open_quote or head.host_line) and _value_holds_block(text, block, end)
+    if block is not None and head.host_line:  # the message again after a block that may have no closer to trust
+        ambiguous = ambiguous or head.host_line in text[block.end() :]
     if block is not None and (ambiguous or (head.named is not None and head.named is not dialect)):
         shown.append(_BLOCK_HIDDEN)
         resume, link = _closing_link(text, block.end())
@@ -371,7 +402,7 @@ def mask_error(
         return None
     if dialect is Dialect.UNSUPPORTED and (known or _AN_ERROR.search(text)):  # capture on does not lift the hide
         return render_error(masker, text, dialect, keep_frames) or None  # (owner, item 7); METADATA_ONLY gives ""
-    if masker.capture_parameters or not (known or _AN_ERROR.search(text)):
+    if masker.capture_parameters or not (known or _AN_ERROR.search(text) or _NAMED_WRAPPER.search(text)):
         return masker.mask_text(text)
     return render_error(masker, text, dialect, keep_frames) or masker.mask_text("")
 
@@ -468,6 +499,8 @@ def error_text(
         return mask_error(masker, source, dialect, known, keep_frames)
     exc = cast(BaseException, source)
     try:
+        if host := host_error_text(masker, exc, exc):
+            return host
         raw_fields = _FIELDS.__get__(exc)
         fields = cast(dict[str, object], raw_fields) if type(raw_fields) is dict else {}
         if is_database_exception(exc):

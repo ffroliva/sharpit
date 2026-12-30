@@ -26,7 +26,7 @@ from sharpit.engine.capture.journal import JournalSink
 from sharpit.engine.capture.streams import ChangeStream
 from sharpit.engine.masking import MASK, Masker
 from sharpit.engine.sqla.dialect_source import exception_dialect
-from sharpit.engine.sqltext import Dialect, error_text, exception_leaves, is_database_exception
+from sharpit.engine.sqltext import Dialect, error_text, exception_leaves, host_error_text, is_database_exception
 
 MAX_MESSAGE = 2000
 MAX_CAUSE_DEPTH = 8  # ExceptionStore.MAX_CAUSE_DEPTH: the panel's causes and the journal event's types walk this deep
@@ -317,9 +317,9 @@ class ExceptionStore:
             masked = masked[: MAX_MESSAGE - 1] + "…"
         return masked
 
-    def _text(self, exc: BaseException) -> str | None:
+    def _text(self, exc: BaseException, recorded: BaseException) -> str | None:
         dialect = exception_dialect(exc, self.application)
-        rendered = error_text(self.masker, exc, dialect)
+        rendered = host_error_text(self.masker, exc, recorded) or error_text(self.masker, exc, dialect)
         if rendered and len(rendered) > MAX_MESSAGE:
             return rendered[: MAX_MESSAGE - 1] + "…"
         return rendered
@@ -398,7 +398,7 @@ class ExceptionStore:
             causes.append(
                 {
                     "exceptionClassName": class_name(type(cause)),
-                    "message": None if message_override_always else self._text(cause),
+                    "message": None if message_override_always else self._text(cause, exc),
                     "frames": cause_frames,
                     "commonFrames": _common(cause_frames, frames),
                 }
@@ -408,7 +408,7 @@ class ExceptionStore:
     def _recorded_message(
         self, exc: BaseException, message_override: str | None, message_override_always: bool
     ) -> str | None:
-        message = None if message_override_always else self._text(exc)
+        message = None if message_override_always else self._text(exc, exc)
         if message_override and (message_override_always or message is None) and not is_database_exception(exc):
             return self._message(message_override)
         return message
