@@ -536,6 +536,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
   `?` or `#`, are masked in HTTP exchanges, traces, logs and the runtime journal.
 - Data values in the error message of a failed Alembic upgrade or downgrade, including SQL statements and PostgreSQL
   `DETAIL:` lines, are hidden while keeping migration log lines readable.
+- An outbound URL row of the `security-sinks` sensor names its target when the URL ends in `?` with nothing after it, as
+  `https://api.example.com/items?`. The row had no target.
 
 ## [0.12.0] - 2026-12-14
 

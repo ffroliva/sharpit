@@ -450,7 +450,7 @@ def url_match_text(raw_url: str) -> str | None:
     q = bounded.find("?", scheme_len)
     if (
         slash > scheme_len
-        and q > slash
+        and slash < q < len(bounded) - 1  # an empty query adds no part, so it is split below
         and "\t" not in bounded
         and "\r" not in bounded
         and "\n" not in bounded
