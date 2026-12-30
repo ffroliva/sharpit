@@ -31,7 +31,6 @@ def _fresh_scan(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     sqlite.detach_all()
     yield
     sqlite.detach_all()
-    sqlite3.connect = sqlite3.dbapi2.connect
 
 
 def _class_attribute(connect: Any) -> Any:
@@ -112,9 +111,17 @@ def _closing_over(real: Any) -> Any:
     return connect
 
 
-def test_a_library_that_replaced_connect_before_keeps_it_and_is_no_limitation():
+def _replace_connect(monkeypatch: pytest.MonkeyPatch, wrap: Callable[[Any], Any]) -> None:
+    real = sqlite3.connect
+    monkeypatch.setattr(sqlite3, "connect", None)
+    # Snapshot after monkeypatch stores the original for undo, before creating the wrapper under test.
+    monkeypatch.setattr(sqlite, "gc", WithoutEarlier())
+    monkeypatch.setattr(sqlite3, "connect", wrap(real))
+
+
+def test_a_library_that_replaced_connect_before_keeps_it_and_is_no_limitation(monkeypatch: pytest.MonkeyPatch):
     """What it opens comes through the tracing function first, which hands it the traced class."""
-    sqlite3.connect = _closing_over(sqlite3.connect)
+    _replace_connect(monkeypatch, _closing_over)
     sqlite.attach(HOLDER)
     assert type(sqlite3.connect(":memory:")) is sqlite.TracedConnection
     assert sqlite.limitations() == []
