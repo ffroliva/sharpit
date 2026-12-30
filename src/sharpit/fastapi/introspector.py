@@ -58,6 +58,12 @@ from sharpit.fastapi.introspection_common import (
 )
 from sharpit.fastapi.introspection_errors import error_handler_infos, handler_name
 from sharpit.fastapi.introspection_security import (
+    dependency_node as _dependency_node,
+)
+from sharpit.fastapi.introspection_security import (
+    inherited_scheme_objects as _inherited_scheme_objects,
+)
+from sharpit.fastapi.introspection_security import (
     may_be_replaced,
     overridden_calls,
     stack_middleware,
@@ -234,11 +240,9 @@ def _dependant_of(call: object) -> object | None:
     return get_dependant(path="", call=call)  # pyright: ignore[reportArgumentType]
 
 
-def _dependency_node(dependency: object) -> object:
-    """The tree of a ``dependencies=[...]`` item with its scopes; FastAPI >= 0.167 also takes ``Annotated`` items."""
-    from fastapi.dependencies.utils import get_parameterless_sub_dependant  # noqa: PLC0415 - FastAPI is optional
-
-    return get_parameterless_sub_dependant(depends=dependency, path="")  # pyright: ignore[reportArgumentType]
+def _router_dependencies(app: object) -> tuple[object, ...]:
+    router: object | None = _attrs(app).get("router")
+    return _as_objects(_attrs(router).get("dependencies", ())) if router is not None else ()
 
 
 def _produces(route: object) -> str | None:
@@ -499,7 +503,10 @@ class FastApiIntrospector:
                     base = info.path.removesuffix(_MOUNT_SUFFIX) or "/"
                     limitations.append(opaque_mount_limitation(base))
             elif not issubclass(type(route), WebSocketRoute) and _attrs(route).get("endpoint") is not None:
-                api_info = _api_route(info, route, overridden)
+                inherited = (
+                    self._included_dependencies_by_route.get(id(info), ()) if id(info) in self._fastapi_routes else ()
+                )
+                api_info = _api_route(info, route, overridden, inherited)
                 documented, available, listed = self._documentation_of(info, api_info, root_schema)
                 routes.append(
                     replace(
@@ -525,8 +532,6 @@ class FastApiIntrospector:
         self._fastapi_routes: set[int] = set()  # routes whose enclosing app is FastAPI: dependencies classify
         # opaque mount rows by id(RouteInfo), as each row is made: (enclosing mounts, own mount, served as is)
         self._opaque_rows: dict[int, tuple[tuple[tuple[int, str | None], ...], int | None, bool]] = {}
-        router: object | None = _attrs(self.app).get("router")
-        app_dependencies = _as_objects(_attrs(router).get("dependencies", ())) if router is not None else ()
         return self._walk(
             routes,
             "",
@@ -534,7 +539,7 @@ class FastApiIntrospector:
             frozenset(),
             0,
             top=True,
-            included_dependencies=app_dependencies,
+            included_dependencies=_router_dependencies(self.app),
             in_fastapi=issubclass(type(self.app), _fastapi_classes().apps),
         )
 
@@ -573,13 +578,14 @@ class FastApiIntrospector:
                 # Unknown BaseRoute implementations are opaque; do not inspect even their descriptors.
                 yield self._row(RouteInfo((), prefix or _ANY_PATH, "custom route", host, None, None, None)), None
                 continue
-            self._mounts_by_route[id(route)] = mounts
-            self._included_dependencies_by_route[id(route)] = included_dependencies
-            if in_fastapi:
-                self._fastapi_routes.add(id(route))
             info = self._row(self._leaf(cast(BaseRoute, route), prefix, host))
             # Plain Starlette templates are absent on FastAPI and on older Starlette versions.
-            yield replace(info, exercise_supported=issubclass(route_type, _fastapi_classes().routes)), route
+            row = replace(info, exercise_supported=issubclass(route_type, _fastapi_classes().routes))
+            self._mounts_by_route[id(row)] = mounts
+            self._included_dependencies_by_route[id(row)] = included_dependencies
+            if in_fastapi:
+                self._fastapi_routes.add(id(row))
+            yield row, route
 
     def _walk_included(
         self,
@@ -665,6 +671,7 @@ class FastApiIntrospector:
                 path_apps | {app_id},
                 depth + 1,
                 mounts=nested_mounts,
+                included_dependencies=_router_dependencies(base_app) if child_fastapi else (),
                 in_fastapi=child_fastapi,
             )
             yield from self._owned(rows, (base_app, base))
@@ -728,7 +735,7 @@ class FastApiIntrospector:
             if route is None:  # an opaque mount row: its own mount picks the chain, its path_regex matches it
                 mounts, own, served = self._opaque_rows.get(id(info), ((), None, False))
             else:
-                mounts, served = self._mounts_by_route.get(id(route), ()), False
+                mounts, served = self._mounts_by_route.get(id(info), ()), False
                 own = mounts[-1][0] if mounts else None
             chain = self._chain_by_mount.get(own, 0) if own is not None else 0
             row = self._security_row(info, route, chain, SecurityBase, limitations, served)
@@ -748,9 +755,9 @@ class FastApiIntrospector:
     def _websocket_schemes(
         self, info: RouteInfo, route: object | None, security_base: type, limitations: list[str]
     ) -> list[str]:
-        if not issubclass(type(route), _fastapi_classes().websocket_routes) or id(route) not in self._fastapi_routes:
+        if not issubclass(type(route), _fastapi_classes().websocket_routes) or id(info) not in self._fastapi_routes:
             return []
-        inherited = self._included_dependencies_by_route.get(id(route), ())
+        inherited = self._included_dependencies_by_route.get(id(info), ())
         row = _secured_route(info, route, 0, security_base, limitations, self._overridden, inherited)
         return [s.type_name for s in row.schemes]
 
@@ -770,7 +777,7 @@ class FastApiIntrospector:
             return self._opaque_route(info, chain, limitations, served)
         if _framework(info.handler):
             return None
-        if issubclass(type(route), _fastapi_classes().routes) and id(route) in self._fastapi_routes:
+        if issubclass(type(route), _fastapi_classes().routes) and id(info) in self._fastapi_routes:
             return _secured_route(
                 info,
                 route,
@@ -778,7 +785,7 @@ class FastApiIntrospector:
                 security_base,
                 limitations,
                 self._overridden,
-                self._included_dependencies_by_route.get(id(route), ()),
+                self._included_dependencies_by_route.get(id(info), ()),
             )
         if issubclass(type(route), Route):  # a Starlette route, or an APIRoute outside FastAPI: unknown
             return SecuredRoute(
@@ -856,10 +863,10 @@ class FastApiIntrospector:
         )
 
     def _collect_route_providers(self, graph: _ProviderGraph) -> None:
-        for _, route in self._entries():
+        for info, route in self._entries():
             try:
                 graph.visit(_attrs(route).get("dependant") if route is not None else None, None, 0)
-                for dependency in self._included_dependencies_by_route.get(id(route), ()):
+                for dependency in self._included_dependencies_by_route.get(id(info), ()):
                     node = _dependency_node(dependency)
                     key, new = graph.add(getattr(node, "call", None), "request")
                     if new:
@@ -936,8 +943,13 @@ class FastApiIntrospector:
         websocket_routes_present = False
         for info, route in self._entries():
             websocket_routes_present |= "WS" in info.methods
-            if route is not None and issubclass(type(route), _fastapi_classes().routes):
+            if (
+                route is not None
+                and issubclass(type(route), _fastapi_classes().routes)
+                and id(info) in self._fastapi_routes
+            ):
                 _scheme_objects(_attrs(route).get("dependant"), 0, SecurityBase, schemes)
+                _inherited_scheme_objects(self._included_dependencies_by_route.get(id(info), ()), SecurityBase, schemes)
         urls = tuple(url for scheme in schemes.values() for url in _scheme_urls(scheme))
         debug = values.get("debug") is True
         return SecurityFacts(

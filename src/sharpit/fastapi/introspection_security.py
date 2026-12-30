@@ -5,7 +5,7 @@ from __future__ import annotations
 import functools
 import inspect
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from types import MethodType
 from typing import Any, cast
 from urllib.parse import urlsplit
@@ -284,6 +284,13 @@ def stack_middleware(app: object) -> tuple[tuple[str, ...], tuple[str, ...], tup
     return tuple(names), tuple(backends), tuple(dispatches)
 
 
+def dependency_node(dependency: object) -> object:
+    """The tree of a ``dependencies=[...]`` item with its scopes; FastAPI >= 0.167 also takes ``Annotated`` items."""
+    from fastapi.dependencies.utils import get_parameterless_sub_dependant  # noqa: PLC0415 - FastAPI is optional
+
+    return get_parameterless_sub_dependant(depends=dependency, path="")  # pyright: ignore[reportArgumentType]
+
+
 def scheme_objects(node: object, depth: int, base: type, out: dict[int, object]) -> None:
     call: object = getattr(node, "call", None)  # FastAPI's slotted ``Dependant``, as ``_schemes_in`` reads it
     if issubclass(type(call), base):
@@ -292,6 +299,16 @@ def scheme_objects(node: object, depth: int, base: type, out: dict[int, object])
     if depth < MAX_DEPTH:
         for sub in as_objects(getattr(node, "dependencies", None)):
             scheme_objects(sub, depth + 1, base, out)
+
+
+def inherited_scheme_objects(dependencies: Iterable[object], base: type, out: dict[int, object]) -> None:
+    """Collect security schemes from inherited ``dependencies=[...]`` items; malformed items are skipped."""
+    for dependency in dependencies:
+        try:
+            node = dependency_node(dependency)
+        except Exception:  # noqa: S112 - framework drift on one dependency item must not drop the others
+            continue
+        scheme_objects(node, 0, base, out)
 
 
 def _identity(call: object) -> tuple[int, int]:
@@ -341,12 +358,28 @@ def _rejects_without_credentials(call: object) -> bool:
     return str(getattr(method, "__module__", "")).startswith("fastapi.security.")
 
 
-def authentication_auto_error(dependant: object, overridden: frozenset[tuple[int, int]] | None) -> bool | None:
+def _inherited_nodes(dependencies: Sequence[object]) -> list[tuple[object, int]]:
+    nodes: list[tuple[object, int]] = []
+    for dependency in dependencies:
+        try:
+            nodes.append((dependency_node(dependency), 0))
+        except Exception:  # noqa: S112 - framework drift on one dependency item is unknown evidence
+            continue
+    return nodes
+
+
+def authentication_auto_error(
+    dependant: object,
+    overridden: frozenset[tuple[int, int]] | None,
+    inherited: Sequence[object] = (),
+) -> bool | None:
     """Required authentication only when an existing FastAPI dependency node proves ``auto_error=True``."""
     if overridden is None:
         return None
     try:
-        pending = [(dependant, 0)]
+        pending: list[tuple[object, int]] = _inherited_nodes(inherited)
+        if dependant is not None:
+            pending.append((dependant, 0))
         visited: set[int] = set()
         while pending and len(visited) < 10000:
             node, depth = pending.pop()

@@ -377,6 +377,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Security dependencies attached to `include_router(...)`, `APIRouter(...)` or `FastAPI(...)` are now inspected for
+  OAuth2/OpenID Connect scheme URLs in the Security advisor and for required authentication in the REST API exposure
+  inventory, and including the same router twice with different dependencies keeps each route's guards separate.
 - With anyio 4.17.0, a synchronous route or an awaitable health check whose worker thread hangs no longer holds the
   pentest scan or the health answer past its time limit.
 - The SARIF log of a run whose baseline could not be read says `executionSuccessful: false` and names the reason in a
