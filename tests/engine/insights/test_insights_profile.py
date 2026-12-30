@@ -245,7 +245,7 @@ def test_the_comparison_reads_whole_reports_and_not_the_twenty_listed_routes(
     assert changed["baselineCpuSamples"] == 16  # its baseline is beyond the twenty listed routes
 
 
-# ported: ResourceProfileService.report(snapshot, query), matchesRoute and matchesRouteDiff
+# BootUI code: ResourceProfileService.report(snapshot, query), matchesRoute and matchesRouteDiff
 def test_a_query_filters_routes_and_comparison_rows(own: StackSampler, monkeypatch: pytest.MonkeyPatch) -> None:
     service = _service(own)
     base = {f"GET /item{number:02}": ("load", 30) for number in range(22)}
