@@ -108,11 +108,18 @@ def test_timed_out_read_is_cancelled_and_releases_its_lock(
         finally:
             release()
 
+    submit = asyncio.run_coroutine_threadsafe
+
+    def submit_and_start(coro: Any, loop: asyncio.AbstractEventLoop) -> Any:
+        future = submit(coro, loop)
+        assert started.wait(30)  # a slow machine may start the read long after its time limit
+        return future
+
+    monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", submit_and_start)
     monkeypatch.setattr(module, refresh, blocking)
     monkeypatch.setattr(module, "TOOL_WAIT_TIMEOUT", 0.2)
     with pytest.raises(Exception) as caught:
         call_tool(CallContext(ctx, {}), tool, {}, via="cli")
-    assert started.wait(1)
     assert isinstance(caught.value, ToolCallError)
     assert caught.value.status == 504
     assert str(caught.value) == message
