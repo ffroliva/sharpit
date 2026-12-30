@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import inspect
 import json
 import logging
 import re
+import sys
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from pathlib import Path
@@ -917,3 +919,72 @@ def test_metrics_detail_400_for_another_reason_fails_the_sweep() -> None:
     resp = httpx.Response(400, json={"error": "Metric name is invalid"})
 
     assert _get_problem(METRICS_DETAIL, resp) is not None
+
+
+def test_sweeps_reuse_apps_and_entered_clients(
+    request: pytest.FixtureRequest, no_side_effects: SideEffectGuard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cost pin (TS-003): GET, MCP and read-only sweeps reuse module-scoped apps and entered TestClients."""
+    entered = 0
+    orig_enter = TestClient.__enter__
+
+    def count_enter(self: TestClient) -> TestClient:
+        nonlocal entered
+        entered += 1
+        return orig_enter(self)
+
+    monkeypatch.setattr(TestClient, "__enter__", count_enter)
+    no_side_effects.unblock_network()
+    test_disabled_panel_denies_its_endpoints("vulnerabilities", "/vulnerabilities")
+    disabled_entries = entered
+    no_side_effects.rebaseline(files=False)
+    no_side_effects.block_network()
+
+    sweep_builds = 0
+    orig_sweep = _sweep_app
+
+    def count_sweep(*args: Any, **kwargs: Any) -> Any:
+        nonlocal sweep_builds
+        sweep_builds += 1
+        return orig_sweep(*args, **kwargs)
+
+    install_calls = 0
+    orig_install = install
+
+    def count_install(*args: Any, **kwargs: Any) -> Any:
+        nonlocal install_calls
+        install_calls += 1
+        return orig_install(*args, **kwargs)
+
+    monkeypatch.setattr(sys.modules[__name__], "_sweep_app", count_sweep)
+    monkeypatch.setattr(sys.modules[__name__], "install", count_install)
+
+    get_extra = [
+        request.getfixturevalue(name) for name in list(inspect.signature(test_every_get_no_side_effects).parameters)[3:]
+    ]
+    for path in ("/sharpit/api/overview", "/sharpit/api/panels"):
+        test_every_get_no_side_effects(no_side_effects, path, "plain", *get_extra)
+        no_side_effects.unwatch_sources()
+    get_builds = sweep_builds
+
+    mcp_extra = [
+        request.getfixturevalue(name)
+        for name in list(inspect.signature(test_every_mcp_tool_no_side_effects).parameters)[3:]
+    ]
+    for tool in MCP_TOOLS[:2]:
+        test_every_mcp_tool_no_side_effects(no_side_effects, tool, "plain", *mcp_extra)
+        no_side_effects.unwatch_sources()
+    mcp_builds = sweep_builds - get_builds
+
+    ro_extra = [
+        request.getfixturevalue(name)
+        for name in list(inspect.signature(test_read_only_denies_panel_actions).parameters)[6:]
+    ]
+    for panel, method, path, body in ALL_WRITES[:2]:
+        test_read_only_denies_panel_actions(no_side_effects, panel, method, path, body, "global", *ro_extra)
+    ro_installs = install_calls
+
+    assert disabled_entries == 1
+    assert get_builds <= 1
+    assert mcp_builds <= 1
+    assert ro_installs <= 1
