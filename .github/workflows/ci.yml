@@ -100,7 +100,7 @@ jobs:
       - if: steps.push-coverage.outputs.run != ''
         shell: bash
         run: |
-          test "$(ls coverage-*.data | wc -l)" -eq 5
+          data=(coverage-*.data); test "${#data[@]}" -eq 5
           uv run --no-sync coverage combine coverage-*.data && uv run --no-sync coverage xml
       - name: Read project version
         id: version

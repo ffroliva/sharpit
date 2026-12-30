@@ -674,7 +674,7 @@ def test_the_two_copies_of_the_sonar_analysis_never_drift_apart() -> None:
 def test_the_analysis_in_changes_refuses_incomplete_coverage(tmp_path: Path) -> None:
     """The download passes when it finds fewer files than there are shards, and so does ``coverage combine``."""
     step = next((step for step in _split_steps(JOBS["changes"]) if "coverage combine" in step), "")
-    count = re.search(r'test "\$\(ls coverage-\*\.data \| wc -l\)" -eq (\d+)$', step, re.MULTILINE)
+    count = re.search(r'data=\(coverage-\*\.data\); test "\$\{#data\[@\]\}" -eq (\d+)$', step, re.MULTILINE)
     assert count, "nothing counts the coverage files"
     assert int(count[1]) == len(_legs("coverage-shard")["ubuntu-latest3.13"])
     for files, code in ((int(count[1]) - 1, 1), (int(count[1]), 0)):
