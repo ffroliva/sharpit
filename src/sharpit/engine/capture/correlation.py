@@ -26,9 +26,9 @@ class PagingContext:
 
 def query_text(raw: object) -> str:
     """The raw query string; another type than the bytes ASGI names is the host's object, and none of it runs."""
-    if type(raw) is bytes:
-        return raw.decode("latin-1")
-    return raw if type(raw) is str else ""
+    if isinstance(raw, bytes):
+        return bytes.decode(raw, "latin-1")
+    return str.__str__(raw) if isinstance(raw, str) else ""
 
 
 def paging_of(scope: Mapping[str, Any]) -> PagingContext | None:

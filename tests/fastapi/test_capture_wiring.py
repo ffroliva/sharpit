@@ -1418,7 +1418,15 @@ class _QueryOfTheHost:
         pytest.fail("the host's query was converted")
 
 
-@pytest.mark.parametrize(("raw", "shown"), [("page=2", "page=2"), (_QueryOfTheHost(), None), (None, None)])
+class _BytesOfTheHost(bytes):
+    def decode(self, *_: object) -> str:
+        pytest.fail("a method of the host's query was called")
+
+
+@pytest.mark.parametrize(
+    ("raw", "shown"),
+    [("page=2", "page=2"), (_BytesOfTheHost(b"page=2"), "page=2"), (_QueryOfTheHost(), None), (None, None)],
+)
 def test_a_query_that_is_not_bytes_keeps_its_row_and_runs_nothing(raw: object, shown: str | None):
     handle = _handle()
 
