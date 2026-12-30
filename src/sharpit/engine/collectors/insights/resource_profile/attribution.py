@@ -172,7 +172,7 @@ class StackSamples:
         stacks = sys._current_frames()  # pyright: ignore[reportPrivateUsage]
         again: dict[int, FrameType] = {}
         root: FrameType | None = None
-        found: list[tuple[int, str | None, Label | None]] = []
+        found: list[tuple[int, RequestInfo | None, Label | None]] = []
         try:
             del stacks[threading.get_ident()]  # this frame: the dictionary and it would keep each other alive
             root, info = _current_task(self._loop())
@@ -180,9 +180,9 @@ class StackSamples:
                 if not waits(innermost):
                     self._read(ident, innermost, root, info, found)
             again = sys._current_frames()  # pyright: ignore[reportPrivateUsage]
-            for ident, request_id, label in found:
-                still = request_id is not None and stacks[ident] in _stack(again.get(ident))
-                self.add(request_id if still else None, label)
+            for ident, request, label in found:
+                still = request is not None and not request.call_returned and stacks[ident] in _stack(again.get(ident))
+                self.add(request.id if request is not None and still else None, label)
         finally:
             stacks.clear()
             again.clear()
@@ -193,7 +193,7 @@ class StackSamples:
         innermost: FrameType,
         root: FrameType | None,
         info: RequestInfo | None,
-        found: list[tuple[int, str | None, Label | None]],
+        found: list[tuple[int, RequestInfo | None, Label | None]],
     ) -> None:
         stack = _stack(innermost)
         if _is_sharpits_own(stack):
@@ -210,7 +210,7 @@ class StackSamples:
         # a request of another application is not this one's, and what runs on after a request is no longer its work
         own = info is not None and info.context_id == self.context_id and not info.call_returned
         label = _application_label(stack) if self._frames else None
-        found.append((ident, info.id if own and info is not None else None, label))
+        found.append((ident, info if own else None, label))
 
     def add(self, request_id: str | None, label: Label | None) -> None:
         """Count one sample (``JfrProfiler.Jfr.analyze``)."""

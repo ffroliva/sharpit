@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import copy
 import gc
 import importlib.util
 import json
@@ -236,6 +237,27 @@ def test_work_left_behind_by_a_request_that_ended_counts_as_outside(host: Host) 
     samples.tick()
     host.release()
     done.result(WAIT)
+    assert samples.outside >= 1
+    assert samples.requests == {}
+
+
+def test_a_request_that_ends_between_the_two_looks_gets_no_sample(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    info = _info("r1")
+    samples = _samples(host)
+    done = host.request(info, lambda: host.spinning("still_running")())
+    _until(lambda: host.running, "the work runs")
+    look, looks = sys._current_frames, [False, True]
+
+    def current_frames() -> dict[int, Any]:
+        info.call_returned = looks.pop(0)
+        return look()
+
+    monkeypatch.setattr(sys, "_current_frames", current_frames)
+    samples.tick()
+    monkeypatch.undo()
+    host.release()
+    done.result(WAIT)
+    assert looks == []
     assert samples.outside >= 1
     assert samples.requests == {}
 
@@ -809,6 +831,11 @@ def test_a_session_reports_its_samples_by_the_route_the_journal_names_for_each_r
     assert row["hotFrames"][0]["frame"].startswith(f"{__name__}.recorded (test_resource_profile.py:")
     assert any("not as a measured time" in limitation for limitation in done["limitations"])
     assert service.status() == done  # the results stay until the next session
+    kept = copy.deepcopy(done)
+    changed = service.status()
+    changed["limitations"].append("a note of the reader")
+    changed["routes"][0]["hotFrames"][0]["samples"] = -1
+    assert service.status() == kept
 
     shown["http-exchanges"] = False
     hidden = service.status()

@@ -6,6 +6,7 @@ read as measured.
 
 from __future__ import annotations
 
+import copy
 import functools
 from collections import Counter
 from collections.abc import Callable, Mapping
@@ -104,8 +105,9 @@ def _route(name: str, requests: int, samples: int, frames: Counter[str]) -> dict
 
 
 def cut(report: dict[str, Any], *, routes_shown: bool) -> dict[str, Any]:
-    """``report`` as a reader sees it: the first routes and frames, or no route while its panel is off."""
+    """``report`` as a reader sees it: the first routes and frames, or no route while its panel is off. A copy: what
+    the reader does to it stays out of the stored report."""
     if not routes_shown:
-        return {**report, "routes": [], "limitations": [*report["limitations"], ROUTES_HIDDEN]}
+        return copy.deepcopy({**report, "routes": [], "limitations": [*report["limitations"], ROUTES_HIDDEN]})
     routes = [{**row, "hotFrames": row["hotFrames"][:MAX_FRAMES]} for row in report["routes"][:MAX_ROUTES]]
-    return {**report, "routes": routes, "routesOmitted": len(report["routes"]) - len(routes)}
+    return copy.deepcopy({**report, "routes": routes, "routesOmitted": len(report["routes"]) - len(routes)})
