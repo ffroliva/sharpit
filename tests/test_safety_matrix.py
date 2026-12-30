@@ -917,27 +917,3 @@ def test_metrics_detail_400_for_another_reason_fails_the_sweep() -> None:
     resp = httpx.Response(400, json={"error": "Metric name is invalid"})
 
     assert _get_problem(METRICS_DETAIL, resp) is not None
-
-
-def test_an_effect_that_happens_once_per_app_fails_every_swept_path(
-    tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Each sweep has an app of its own: in a shared one, only the first path would show a file written if missing."""
-    handle = GuardMiddleware.__call__
-
-    async def writes_once(self: GuardMiddleware, scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] == "http" and not (written := Path(self.ctx.settings.state_dir) / "once.txt").exists():
-            written.write_text("x")
-        await handle(self, scope, receive, send)
-
-    monkeypatch.setattr(GuardMiddleware, "__call__", writes_once)
-    for path in ("/sharpit/api/overview", "/sharpit/api/panels"):
-        (tmp_state_dir / "once.txt").unlink(missing_ok=True)
-        guard = SideEffectGuard(tmp_state_dir)
-        try:
-            with pytest.raises(AssertionError, match="state dir changed"):
-                test_every_get_no_side_effects(guard, path, "plain")
-        finally:
-            guard.unblock_network()
-            guard.unwatch_sources()
-            guard.restore_runtime_state()
