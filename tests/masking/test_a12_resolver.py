@@ -126,3 +126,31 @@ def test_a_planted_build_keeps_its_state_out_of_the_checkout(scratch_sharpit: Pa
     )
     assert code == 0, output[-2000:]
     assert (scratch_sharpit.parent.parent / "state" / "identity.key").is_file()
+
+
+def test_importing_a12_resolver_does_not_load_fastapi_adapter_or_corpus_gates() -> None:
+    """Cost pin (PS-007): importing test_a12_resolver in node_worker skips sharpit.fastapi and gate modules."""
+    import json
+    import os
+    import subprocess
+    import sys
+
+    root = Path(__file__).resolve().parents[2]
+    probe = (
+        "import json, sys; import tests.masking.test_a12_resolver; "
+        "print(json.dumps({"
+        "'fastapi_adapter': 'sharpit.fastapi' in sys.modules, "
+        "'gates_bite': 'tests.masking.test_gates_bite' in sys.modules, "
+        "'statement_surfaces': 'tests.masking.test_statement_surfaces' in sys.modules, "
+        "'sharpit_count': sum(k == 'sharpit' or k.startswith('sharpit.') for k in sys.modules)"
+        "}))"
+    )
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join((str(root / "src"), str(root)))}
+    done = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, env=env, timeout=60, check=False
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    loaded = json.loads(done.stdout.strip().splitlines()[-1])
+    assert loaded["fastapi_adapter"] is False, loaded
+    assert loaded["gates_bite"] is False, loaded
+    assert loaded["statement_surfaces"] is False, loaded
