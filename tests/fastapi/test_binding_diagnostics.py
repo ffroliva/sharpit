@@ -11,8 +11,9 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel, ConfigDict, Field, create_model
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+from starlette.routing import Mount
 
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from sharpit import install
 from sharpit.fastapi.binding_diagnostics import validation_details
 
@@ -526,3 +527,153 @@ def test_invalid_path_parameter_exception_path_follows_exposure(
     assert occurrence["requestPath"] == expected
     if exposure != "FULL":
         assert "/items/S3NT1NEL9f3c" in recorded_request_paths
+
+
+def _mounted_items_app(*, root_path: str = "", secret_prefix: str | None = None) -> FastAPI:
+    app = FastAPI(root_path=root_path)
+
+    @app.get("/items/{item_id}")
+    def direct(item_id: int) -> dict[str, int]:  # pyright: ignore[reportUnusedFunction]
+        return {"item_id": item_id}
+
+    leaf = APIRouter()
+
+    @leaf.get("/items/{item_id}")
+    def mounted(item_id: int) -> dict[str, int]:  # pyright: ignore[reportUnusedFunction]
+        return {"item_id": item_id}
+
+    included = APIRouter()
+    included.include_router(leaf, prefix="/v1")
+
+    app.mount("/sub", leaf)
+    app.mount("/share/{tok}", leaf)
+    app.mount("/inc", included)
+    app.router.routes.append(Mount("/outer/{o}", routes=[Mount("/inner/{i}", app=leaf)]))
+    if secret_prefix is not None:
+        app.mount(f"/k/{secret_prefix}", leaf)
+    return app
+
+
+@pytest.mark.parametrize("exposure", ("MASKED", "METADATA_ONLY", "FULL"))
+@pytest.mark.parametrize(
+    ("request_path", "template"),
+    [
+        ("/sub/items/S3NT1NEL9f3c", "/sub/items/{item_id}"),
+        ("/share/S3NT1NELtok/items/bad", "/share/{tok}/items/{item_id}"),
+        ("/inc/v1/items/S3NT1NEL9f3c", "/inc/v1/items/{item_id}"),
+        ("/outer/S3NT1NELo/inner/S3NT1NELi/items/bad", "/outer/{o}/inner/{i}/items/{item_id}"),
+    ],
+    ids=["literal-mount", "param-mount", "include-under-mount", "nested-mount"],
+)
+def test_mounted_validation_error_keeps_mount_template(
+    tmp_path: Any, exposure: str, request_path: str, template: str
+) -> None:
+    app = _mounted_items_app()
+    handle = install(
+        app,
+        enabled="ON",
+        show_banner=False,
+        state_dir=str(tmp_path / exposure),
+        expose_values=exposure,
+        panels={"exceptions": {"enabled": True}},
+    )
+    try:
+        with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+            response = client.get(request_path)
+            groups = client.get("/sharpit/api/exceptions").json()["groups"]
+            occurrence = client.get(f"/sharpit/api/exceptions/{groups[0]['id']}").json()["occurrences"][0]
+            exchange = client.get("/sharpit/api/http-exchanges").json()["exchanges"][0]
+    finally:
+        handle.uninstall_capture()
+
+    assert response.status_code == 422
+    expected = request_path if exposure == "FULL" else template
+    assert groups[0]["lastRequestPath"] == expected
+    assert occurrence["requestPath"] == expected
+    assert exchange["route"] == template
+    if exposure != "FULL":
+        assert "S3NT1NEL" not in occurrence["requestPath"]
+
+
+@pytest.mark.parametrize("exposure", ("MASKED", "METADATA_ONLY"))
+def test_validation_error_under_server_root_path_and_mount_keeps_mount_template(tmp_path: Any, exposure: str) -> None:
+    app = _mounted_items_app()
+    handle = install(
+        app,
+        enabled="ON",
+        show_banner=False,
+        state_dir=str(tmp_path / exposure),
+        expose_values=exposure,
+        panels={"exceptions": {"enabled": True}},
+    )
+    try:
+        with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000), root_path="/proxy") as client:
+            mounted_resp = client.get("/proxy/share/S3NT1NELtok/items/bad")
+            direct_resp = client.get("/proxy/items/S3NT1NEL9f3c")
+            groups = client.get("/proxy/sharpit/api/exceptions").json()["groups"]
+            occurrences = [
+                occ
+                for group in groups
+                for occ in client.get(f"/proxy/sharpit/api/exceptions/{group['id']}").json()["occurrences"]
+            ]
+            exchanges = client.get("/proxy/sharpit/api/http-exchanges").json()["exchanges"]
+    finally:
+        handle.uninstall_capture()
+
+    assert mounted_resp.status_code == 422
+    assert direct_resp.status_code == 422
+    assert {occ["requestPath"] for occ in occurrences} == {"/share/{tok}/items/{item_id}", "/items/{item_id}"}
+    assert {ex["route"] for ex in exchanges} == {"/share/{tok}/items/{item_id}", "/items/{item_id}"}
+    assert all("S3NT1NEL" not in occ["requestPath"] for occ in occurrences)
+
+
+@pytest.mark.parametrize("exposure", ("MASKED", "METADATA_ONLY"))
+def test_validation_error_under_app_root_path_and_mount_keeps_mount_template(tmp_path: Any, exposure: str) -> None:
+    app = _mounted_items_app(root_path="/behind-proxy")
+    handle = install(
+        app,
+        enabled="ON",
+        show_banner=False,
+        state_dir=str(tmp_path / exposure),
+        expose_values=exposure,
+        panels={"exceptions": {"enabled": True}},
+    )
+    try:
+        with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+            response = client.get("/behind-proxy/sub/items/S3NT1NEL9f3c")
+            groups = client.get("/behind-proxy/sharpit/api/exceptions").json()["groups"]
+            occurrence = client.get(f"/behind-proxy/sharpit/api/exceptions/{groups[0]['id']}").json()["occurrences"][0]
+            exchange = client.get("/behind-proxy/sharpit/api/http-exchanges").json()["exchanges"][0]
+    finally:
+        handle.uninstall_capture()
+
+    assert response.status_code == 422
+    assert groups[0]["lastRequestPath"] == "/sub/items/{item_id}"
+    assert occurrence["requestPath"] == "/sub/items/{item_id}"
+    assert exchange["route"] == "/sub/items/{item_id}"
+
+
+@pytest.mark.parametrize("exposure", ("MASKED", "METADATA_ONLY"))
+def test_mounted_validation_error_masks_secret_in_mount_prefix(tmp_path: Any, exposure: str) -> None:
+    secret = "AKIA" + "0123456789ABCDEF"
+    app = _mounted_items_app(secret_prefix=secret)
+    handle = install(
+        app,
+        enabled="ON",
+        show_banner=False,
+        state_dir=str(tmp_path / exposure),
+        expose_values=exposure,
+        panels={"exceptions": {"enabled": True}},
+    )
+    try:
+        with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+            response = client.get(f"/k/{secret}/items/bad")
+            groups = client.get("/sharpit/api/exceptions").json()["groups"]
+            occurrence = client.get(f"/sharpit/api/exceptions/{groups[0]['id']}").json()["occurrences"][0]
+    finally:
+        handle.uninstall_capture()
+
+    assert response.status_code == 422
+    assert groups[0]["lastRequestPath"] == "/k/******/items/{item_id}"
+    assert occurrence["requestPath"] == "/k/******/items/{item_id}"
+    assert secret not in occurrence["requestPath"]

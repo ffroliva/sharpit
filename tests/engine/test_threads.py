@@ -349,6 +349,62 @@ def test_task_names_masked(loop_thread: LoopThread, monkeypatch: pytest.MonkeyPa
     assert JWT not in json.dumps(report)
 
 
+@pytest.mark.parametrize("exposure", ["MASKED", "METADATA_ONLY", "FULL"])
+def test_tasks_sorted_by_shown_name(loop_thread: LoopThread, exposure: str):
+    ctx = _ctx(expose_values=exposure)
+    ctx.capture.loop = loop_thread.loop
+    for name in ("z-last", "worker a", f"worker {JWT}", JWT, "a-first"):
+        loop_thread.spawn(_forever, name)
+    report = threads_report(ctx, None, None, None, None)
+    expected = (
+        ["a-first", JWT, "worker a", f"worker {JWT}", "z-last"]
+        if exposure == "FULL"
+        else ["******", "a-first", "worker ******", "worker a", "z-last"]
+    )
+    assert _names(report) == expected
+
+
+@pytest.mark.parametrize("exposure", ["MASKED", "FULL"])
+def test_task_cap_uses_shown_name_order(loop_thread: LoopThread, exposure: str):
+    ctx = _ctx(expose_values=exposure)
+    ctx.capture.loop = loop_thread.loop
+    loop_thread.spawn(_forever, "a-first")
+    loop_thread.spawn(_forever, JWT)
+    report = threads_report(ctx, None, None, None, 1)
+    assert _names(report) == (["a-first"] if exposure == "FULL" else ["******"])
+
+
+def test_tasks_with_colliding_masked_names_sort_without_error(loop_thread: LoopThread):
+    ctx = _ctx()
+    ctx.capture.loop = loop_thread.loop
+    aws_key = "AKIA" + "IOSFODNN7EXAMPLE"
+    for name in ("a-first", JWT, aws_key):
+        loop_thread.spawn(_forever, name)
+    report = threads_report(ctx, None, None, None, None)
+    assert _names(report) == ["******", "******", "a-first"]
+    assert JWT not in json.dumps(report)
+    assert aws_key not in json.dumps(report)
+
+
+def test_task_names_beyond_the_cap_are_not_masked_on_the_loop(loop_thread: LoopThread, monkeypatch: pytest.MonkeyPatch):
+    """Masking runs on the host's event loop, so its work must not grow with the number of the host's tasks."""
+    ctx = _ctx()
+    ctx.capture.loop = loop_thread.loop
+    masked: list[str] = []
+    mask_name = ctx.masker.mask_name
+
+    def counted(name: str) -> str:
+        masked.append(name)
+        return mask_name(name)
+
+    monkeypatch.setattr(ctx.masker, "mask_name", counted)
+    for n in range(MAX_TASKS + 10):
+        loop_thread.spawn(_forever, f"job-{n:04}")
+    report = threads_report(ctx, None, None, None, 5)
+    assert _names(report) == [f"job-{n:04}" for n in range(5)]
+    assert len([name for name in masked if name.startswith("job-")]) == MAX_TASKS
+
+
 def test_task_cap_follows_clamped_limit(loop_thread: LoopThread):
     ctx = _ctx()
     ctx.capture.loop = loop_thread.loop
