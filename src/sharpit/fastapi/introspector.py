@@ -453,7 +453,7 @@ class FastApiIntrospector:
         routes: list[ApiRouteInfo] = []
         limitations: list[str] = []
         root_schema = _schema_of(self.app)
-        entries = list(self._entries())  # the walk is complete before any route's overrides are judged
+        entries = self._entries()  # the walk is complete before any route's overrides are judged
         overridden = overridden_calls(self._walked_apps)
         for info, route in entries:
             if route is None:
@@ -483,7 +483,8 @@ class FastApiIntrospector:
         error_handlers, error_limitations = error_handler_infos(self.app, self.exclude_mount, self.shown)
         return ApiModel(tuple(routes), names, (*limitations, *error_limitations), error_handlers, root_schema[1], True)
 
-    def _entries(self) -> Iterator[tuple[RouteInfo, object | None]]:
+    def _entries(self) -> list[tuple[RouteInfo, object | None]]:
+        """Every row, as a list: facts are kept by ``id(row)``, and a dropped row's id can pass to the next row."""
         self._mounts_by_route: dict[int, tuple[tuple[int, str | None], ...]] = {}
         self._mount_owners: dict[int, tuple[object, str]] = {}  # row id to (innermost mounted app, its prefix)
         self._walked_apps: list[object] = [self.app]  # whose dependency_overrides can replace a route's
@@ -492,12 +493,12 @@ class FastApiIntrospector:
         self._frontend_routes: set[int] = set()  # low-priority ``app.frontend()`` rows: prefix-matched static routes
         # opaque mount rows by id(RouteInfo), as each row is made: (enclosing mounts, own mount, served as is)
         self._opaque_rows: dict[int, tuple[tuple[tuple[int, str | None], ...], int | None, bool]] = {}
-        return self._walk(
+        return list(self._walk(
             _route_list(self.app), "", None, frozenset(), 0,
             top=True,
             included_dependencies=_router_dependencies(self.app),
             in_fastapi=issubclass(type(self.app), _fastapi_classes().apps),
-        )  # fmt: skip
+        ))  # fmt: skip
 
     def _walk(
         self,
@@ -706,7 +707,7 @@ class FastApiIntrospector:
         routes: list[SecuredRoute] = []
         limitations: list[str] = []
         websocket_schemes: list[str] = []
-        entries = list(self._entries())  # the walk is complete before any route's overrides are judged
+        entries = self._entries()  # the walk is complete before any route's overrides are judged
         self._overridden = overridden_calls(self._walked_apps)
         for info, route in entries:
             if route is None:  # an opaque mount row: its own mount picks the chain, its path_regex matches it

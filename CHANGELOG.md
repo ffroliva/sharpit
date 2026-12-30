@@ -382,6 +382,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - `RequestValidationError` occurrences under a mounted router (including parameterized mounts, nested mounts and
   applications behind a `root_path`) now keep their mount route template prefix instead of dropping it to the
   inner route's path.
+- The Security Advisor no longer counts security schemes of routes whose enclosing application is not FastAPI: such a
+  route could take over the facts of a route read before it.
 - A route whose `methods` hold a value that is not text no longer empties the routes in the console.
 - FastAPI dependency providers declared with `Depends(..., scope="lifespan")` (including router-, app-, route-level,
   nested and overridden providers) are now reported with scope `singleton` instead of `request` in Beans A provider
