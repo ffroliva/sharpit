@@ -13,8 +13,10 @@ from sharpit.engine.sqltext import MASK
 
 PATH_URL_HINT = re.compile(r"(?::|%3a)(?:/|%2f)|jdbc(?::|%3a)", re.IGNORECASE | re.ASCII)
 _PATH_URL_AUTH = re.compile(r"://((?:(?!['\"](?:[,:}]|\](?!/)))[^/?#\s])++)", re.ASCII)
-# a proxy may merge ``//`` into ``/``: then only a user name with a password marks a URL
-_MERGED_URL_AUTH = re.compile(r"[a-z0-9+.-]{2}:/(?!/)((?=[^/?#\s:@]*:)[^/?#\s]++)", re.IGNORECASE | re.ASCII)
+# a proxy may merge ``//`` into ``/``: then ``http`` or a user name with a password marks a URL
+_MERGED_URL_AUTH = re.compile(
+    r"(?:https?:/(?!/)|[a-z0-9+.-]{2}:/(?!/)(?=[^/?#\s:@]*:))([^/?#\s]++)", re.IGNORECASE | re.ASCII
+)
 _ENCODED_URL_AUTH = re.compile(
     r"(?:%3a(?:/|%2f){2}|:(?:/%2f|%2f(?:/|%2f)))([^/?#\s'\"]++)",
     re.IGNORECASE | re.ASCII,

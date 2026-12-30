@@ -412,7 +412,7 @@ def test_a_semicolon_in_the_password_of_a_url_does_not_show_it(path: str, exposu
 
 @pytest.mark.parametrize("path", [
     f"/a/https:/{USER}:{SECRET}@host/x", f"/a/https%3A%2F{USER}%3A{SECRET}%40host/x",
-    f"/a/postgresql:/{USER}:p@{SECRET}@host/x",
+    f"/a/postgresql:/{USER}:p@{SECRET}@host/x", f"/a/https:/{SECRET}@host/x", f"/a/http%3A%2F{SECRET}%40host/x",
 ])  # fmt: skip
 def test_a_url_whose_slashes_a_proxy_merged_hides_its_credentials(path: str) -> None:
     shown = MASKER.mask_request_path(path)
