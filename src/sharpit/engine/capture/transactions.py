@@ -508,7 +508,10 @@ class TransactionRecorder:
             rows = [dict(row) for row in live]
             total, evicted, evicted_open = self._total, self._evicted, self._evicted_open
         warnings = [] if self._sql_trace is not None else [NO_SQL_TRACE]
+        present = {row["id"] for row in rows}
         for row, source in zip(rows, live, strict=True):
+            if row["parentId"] not in present:
+                row["parentId"] = None
             row["thread"] = self._masker.mask_name(row["thread"])
             if row["endTimestamp"] is None:
                 row["sqlStatementCount"] = self._count_statements(row)
