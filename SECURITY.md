@@ -63,7 +63,11 @@ The user and password in `jdbc:oracle:<driver>:user/password@host` and `oracle[+
 
 ### Request paths and URLs
 
-In a request path, credentials in a database address stay visible when the address is percent-encoded twice (for example `/proxy/postgresql%253A%252F%252Fuser%253Aexample-pass%2540db.example%252Fapp`) or when the password contains an unencoded `/` (for example `/proxy/postgresql://user:example/pass@db.example/app`). Do not put database addresses or credentials in request paths; where a URL must carry a password containing `/`, percent-encode it once as `%2F` rather than leaving `/` unencoded or encoding the address twice.
+Database addresses with a password do not belong in a request path, and no percent-encoded form is safe. ASGI servers such as uvicorn percent-decode the request path once before handing `scope["path"]` to the application, while access logs (`uvicorn.access`) record the raw wire target:
+
+- A password with an unencoded `/` (for example `/proxy/postgresql://user:example/pass@db.example/app`) stays visible in HTTP Exchanges, the runtime journal and Log Tail.
+- Encoding `/` once as `%2F` (for example `/proxy/postgresql://user:example%2Fpass@db.example/x`) is decoded by the server to a literal `/` in `scope["path"]`, so HTTP Exchanges and the runtime journal show `user:example/pass@`; the same applies to `%3F` (`?`) and `%23` (`#`), and when the whole address is percent-encoded once with an encoded delimiter in the password. Encoding `/` once more (`%252F`) is decoded to `%2F` and hidden in sharpit's outputs, but is not a recommended workaround.
+- Percent-encoding the whole address twice (for example `/proxy/postgresql%253A%252F%252Fuser%253Aexample-pass%2540db.example%252Fapp`) is decoded once to a single-encoded address in `scope["path"]`, which HTTP Exchanges and the runtime journal hide (`/proxy/postgresql%3A%2F%2F******%40db.example%2Fapp`), while raw-path surfaces such as `uvicorn.access` in Log Tail still see the double-encoded path and leave `user%253Aexample-pass%2540` visible. Encoding the whole address three times leaves credentials visible in HTTP Exchanges and the runtime journal as well.
 
 Request paths, traces and the runtime journal's path entries hide `;jsessionid=example-session-id`, whereas free text such as log lines and exception messages leaves it visible. Carry session identifiers in cookies or headers rather than URLs and avoid logging URLs that contain them, or set `SHARPIT_EXPOSE_VALUES=METADATA_ONLY` to withhold free text.
 
