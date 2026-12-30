@@ -52,7 +52,7 @@ anyway, the report names its path so the caller can remove it.
 | --- | --- | --- |
 | `sharpit` installed in the application's environment and `sharpit.install(app)` called | Required | sharpit runs inside the application |
 | The application running locally with sharpit active | Required | `fastapi dev`, `uvicorn --reload`, a profile in `SHARPIT_ENABLED_PROFILES` (for example `APP_ENV=dev`), or `SHARPIT_ENABLED=ON` |
-| sharpit's MCP endpoint enabled (`SHARPIT_MCP_ENABLED=ON` or the MCP Server panel) | Recommended with a plugin | The plugin already carries the connection; the application must enable it. MCP serves the read tools and one action |
+| sharpit's MCP endpoint enabled (`SHARPIT_MCP_ENABLED=ON` or the MCP Server panel) | Recommended with a plugin | The plugin already carries the connection; the application must enable it. MCP serves the read tools and five actions |
 | The `sharpit` command-line client | Recommended without MCP, and for actions | Ships with the `sharpit` package; run it from the application's environment |
 | Plain HTTP to `<app>/sharpit/api/cli` | Always available | On by default (`SHARPIT_CLI_ENABLED`); the same tools and policy, no installation |
 

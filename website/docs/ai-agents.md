@@ -217,7 +217,7 @@ After editing source code and reloading the development application (`fastapi de
    probes. sharpit ships no Python bytecode profiler or code-path sensors in this version (`get_agent_status` reports
    `NOT_ATTACHED`).
 2. Verify execution at the route level: replay the target request and inspect `get_request_profile` (`sharpit request-profile <id> --json`).
-3. sharpit has no previous-run comparison. Re-read the request profile, SQL Trace, and runtime insights for the specific query after the change.
+3. sharpit has no previous-run comparison beyond Profile resources. Re-read the request profile, SQL Trace, and runtime insights for the specific query after the change.
 4. Run an authorized re-scan (`sharpit db scan` (CLI only, after the user's approval), `sharpit fastapi scan` (CLI only, after the user's approval), or `sharpit architecture scan` (CLI only, after the user's approval)) and verify that targeted
    violation IDs were resolved in the updated report.
 
