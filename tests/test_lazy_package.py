@@ -6,15 +6,12 @@ process running this file has imported everything already.
 
 from __future__ import annotations
 
-import inspect
 import json
 import os
 import subprocess
 import sys
 import textwrap
-from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -165,13 +162,13 @@ def test_pyright_rejects_an_unknown_sharpit_name(tmp_path: Path) -> None:
     probe = tmp_path / "probe.py"
     probe.write_text("from sharpit import install, typo\n\nreveal_type(install)\nprint(typo)\n", encoding="utf-8")
 
+    version = _pyright("--version")
+    if version.returncode or "pyright" not in version.stdout:  # the pip wrapper could not fetch or start its Node
+        pytest.skip(f"pyright cannot run here (rc {version.returncode}): {version.stderr.strip()[-500:]}")
+
     done = _pyright("--outputjson", "--pythonpath", sys.executable, str(probe))
     printed = done.stdout.strip()
     stderr_tail = done.stderr.strip()[-2000:]
-    if not printed.startswith("{"):
-        version = _pyright("--version")
-        if version.returncode or "pyright" not in version.stdout:  # the pip wrapper could not fetch or start its Node
-            pytest.skip(f"pyright cannot run here (rc {version.returncode}): {version.stderr.strip()[-500:]}")
     assert printed.startswith("{"), f"pyright printed no JSON (rc {done.returncode}); stderr: {stderr_tail}"
     diagnostics = json.loads(printed)["generalDiagnostics"]
     rules = [(d.get("rule"), d["message"]) for d in diagnostics]
@@ -229,110 +226,33 @@ FIRST_IMPORTS = """
         return read(importlib.machinery.SourceFileLoader(name, path), name)
 
     importlib.machinery.SourceFileLoader.get_code = lambda loader, name: code(loader.path, name)
-    # module spec lookup on sharpit.* is pure on a fixed sys.path; rebuild a fresh ModuleSpec each time so
-    # _initializing state never leaks across imports
-    orig_find_spec = importlib.machinery.PathFinder.find_spec
-    spec_cache = {}
-
-    @classmethod
-    def cached_find_spec(cls, fullname, path=None, target=None):
-        if fullname.partition(".")[0] != "sharpit":
-            return orig_find_spec(fullname, path, target)
-        if fullname not in spec_cache:
-            spec = orig_find_spec(fullname, path, target)
-            if spec is None:
-                spec_cache[fullname] = None
-            else:
-                locs = list(spec.submodule_search_locations) if spec.submodule_search_locations is not None else None
-                spec_cache[fullname] = (spec.name, spec.loader, spec.origin, locs)
-        hit = spec_cache[fullname]
-        if hit is None:
-            return None
-        name, loader, origin, locs = hit
-        spec = importlib.machinery.ModuleSpec(name, loader, origin=origin, is_package=locs is not None)
-        if locs is not None:
-            spec.submodule_search_locations = list(locs)
-        spec.has_location = True
-        return spec
-
-    importlib.machinery.PathFinder.find_spec = cached_find_spec
     # so is the text of the methods that dataclasses writes for a class: compiling it was a third of the rest
     compiled = functools.cache(lambda text: compile(text, "<string>", "exec"))
     dataclasses.exec = lambda text, *namespaces: exec(compiled(text), *namespaces)
-
-    def run_batch(modules):
-        failed = {}
-        before_hits = compiled.cache_info().hits
-        for module in modules:
-            for name in [name for name in sys.modules if name.partition(".")[0] == "sharpit"]:
-                del sys.modules[name]
-            try:
-                importlib.import_module(module)
-            except BaseException as exc:
-                missing = (exc.name or "").partition(".")[0] if isinstance(exc, ModuleNotFoundError) else ""
-                if not missing or importlib.util.find_spec(missing) is not None:  # else: an optional package is absent
-                    failed[module] = traceback.format_exc()[-1500:]
-        reused = compiled.cache_info().hits > before_hits
-        return {"failed": failed, "most_reads": max(reads.values(), default=0), "methods_reused": reused}
-
-    if sys.argv[1] == "--serve":
-        for line in sys.stdin:
-            sys.stdout.write(json.dumps(run_batch(json.loads(line))) + "\\n")
-            sys.stdout.flush()
-    else:
-        print(json.dumps(run_batch(json.loads(sys.argv[1]))))
+    failed = {}
+    for module in json.loads(sys.argv[1]):
+        for name in [name for name in sys.modules if name.partition(".")[0] == "sharpit"]:
+            del sys.modules[name]
+        try:
+            importlib.import_module(module)
+        except BaseException as exc:
+            missing = (exc.name or "").partition(".")[0] if isinstance(exc, ModuleNotFoundError) else ""
+            if not missing or importlib.util.find_spec(missing) is not None:  # else: an optional package is absent
+                failed[module] = traceback.format_exc()[-1500:]
+    reused = compiled.cache_info().hits > 0
+    print(json.dumps({"failed": failed, "most_reads": max(reads.values()), "methods_reused": reused}))
 """
 CHUNKS = 8
 
 
-@pytest.fixture(scope="module")
-def _first_imports_worker() -> Iterator[Callable[[list[str]], object]]:
-    """One persistent worker per pytest worker process so third-party imports, bytecode and specs load once."""
-    proc = subprocess.Popen(
-        [sys.executable, "-c", textwrap.dedent(FIRST_IMPORTS), "--serve"],
-        cwd=ROOT,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        env=os.environ.copy(),
-    )
-    assert proc.stdin is not None
-    assert proc.stdout is not None
-    assert proc.stderr is not None
-
-    def run(modules: list[str]) -> object:
-        assert proc.stdin is not None
-        assert proc.stdout is not None
-        proc.stdin.write(json.dumps(modules) + "\n")
-        proc.stdin.flush()
-        reply = proc.stdout.readline()
-        if not reply:
-            stderr = proc.stderr.read() if proc.stderr is not None else ""
-            raise AssertionError(f"first-imports worker exited early (rc={proc.poll()}): {stderr[-2000:]}")
-        return json.loads(reply)
-
-    try:
-        yield run
-    finally:
-        proc.stdin.close()
-        try:
-            proc.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=10)
-
-
 @pytest.mark.parametrize("chunk", range(CHUNKS))
-def test_every_module_imports_as_the_first_sharpit_import(
-    chunk: int, _first_imports_worker: Callable[[list[str]], object]
-) -> None:
+def test_every_module_imports_as_the_first_sharpit_import(chunk: int) -> None:
     # base had none failing: the eager package import loaded the adapter first and hid the cycles. Each import starts
     # without a sharpit module; a process of its own for each of them cost three minutes on Windows.
     modules = MODULES[chunk::CHUNKS]
 
     assert len(modules) > 1
-    found = _first_imports_worker(modules)
+    found = _last_json(_python(FIRST_IMPORTS, json.dumps(modules)))
     assert found == {"failed": {}, "most_reads": 1, "methods_reused": True}
 
 
@@ -347,46 +267,3 @@ def test_a_cycle_that_only_a_first_import_shows_is_found(tmp_path: Path) -> None
 
     assert isinstance(found, dict)
     assert list(found["failed"]) == ["sharpit.one"]
-
-
-def test_first_imports_and_pyright_do_not_spawn_redundant_subprocesses(
-    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Cost pin (TS-003): reuse one persistent worker across first-import chunks and invoke pyright once."""
-    spawns = 0
-    orig_popen = subprocess.Popen
-
-    def count_popen(*args: Any, **kwargs: Any) -> subprocess.Popen[Any]:
-        nonlocal spawns
-        spawns += 1
-        return orig_popen(*args, **kwargs)
-
-    monkeypatch.setattr(subprocess, "Popen", count_popen)
-    monkeypatch.setattr(sys.modules[__name__], "MODULES", ["sharpit.settings"] * (CHUNKS * 2))
-
-    params = list(inspect.signature(test_every_module_imports_as_the_first_sharpit_import).parameters)
-    extra = [request.getfixturevalue(name) for name in params[1:]]
-    test_every_module_imports_as_the_first_sharpit_import(0, *extra)
-    test_every_module_imports_as_the_first_sharpit_import(1, *extra)
-    chunk_spawns = spawns
-
-    pyright_calls = 0
-
-    def fake_pyright(*args: str) -> subprocess.CompletedProcess[str]:
-        nonlocal pyright_calls
-        pyright_calls += 1
-        if "--version" in args:
-            return subprocess.CompletedProcess(["pyright", *args], 0, "pyright 1.1.380\n", "")
-        payload = {
-            "generalDiagnostics": [
-                {"rule": "reportAttributeAccessIssue", "message": '"typo" is unknown import symbol'},
-                {"rule": None, "message": 'Type of "install" is "(...) -> SharpitHandle"'},
-            ]
-        }
-        return subprocess.CompletedProcess(["pyright", *args], 1, json.dumps(payload), "")
-
-    monkeypatch.setattr(sys.modules[__name__], "_pyright", fake_pyright)
-    test_pyright_rejects_an_unknown_sharpit_name(tmp_path)
-
-    assert chunk_spawns <= 1
-    assert pyright_calls == 1

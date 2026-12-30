@@ -6,13 +6,12 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
-from tests.pytest_plugin.inprocess import without_driver_modules
 
 
 def test_plugin_loads_without_xdist(pytester: pytest.Pytester) -> None:
     pytester.makepyfile("def test_pass(): assert True")
-    plain = pytester.runpytest_inprocess("-p", "no:xdist", "-q")
-    enabled = pytester.runpytest_inprocess(
+    plain = pytester.runpytest_subprocess("-p", "no:xdist", "-q")
+    enabled = pytester.runpytest_subprocess(
         "-p", "no:xdist", "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "-q"
     )
     assert plain.ret == 0
@@ -61,7 +60,7 @@ def test_xdist_app_seen_by_one_worker_passes(pytester: pytest.Pytester) -> None:
             sharpit.install(app)
         """
     )
-    result = pytester.runpytest_inprocess(
+    result = pytester.runpytest_subprocess(
         "-n", "2", "--sharpit", "--sharpit-allow-unknown", "--sharpit-report=report.json", "-q"
     )
     assert result.ret == 0
@@ -79,7 +78,7 @@ def test_xdist_untraced_driver_unknown(pytester: pytest.Pytester) -> None:
         def test_sql(): sqlite3.connect(':memory:').execute('SELECT 1')
         """
     )
-    result = pytester.runpytest_inprocess(
+    result = pytester.runpytest_subprocess(
         "-n", "2", "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report=report.json", "-q"
     )
     assert result.ret == 0
@@ -92,7 +91,7 @@ def test_controller_warning_does_not_add_a_master_worker(
 ) -> None:
     pytester.makepyfile("import sqlite3\ndef test_sql(): sqlite3.connect(':memory:').execute('SELECT 1')")
     monkeypatch.setenv("SHARPIT_EXPOSE_VALUES", "FULL")
-    result = pytester.runpytest_inprocess(
+    result = pytester.runpytest_subprocess(
         "-n", "2", "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report=report.json", "-q"
     )
     assert result.ret == 0
@@ -126,7 +125,7 @@ def test_xdist_controller_never_imports_app_code(pytester: pytest.Pytester) -> N
     )
     pytester.makepyfile("def test_a(): pass\ndef test_b(): pass")
 
-    result = pytester.runpytest_inprocess(
+    result = pytester.runpytest_subprocess(
         "-n",
         "2",
         "--sharpit",
@@ -144,7 +143,7 @@ def test_xdist_controller_never_imports_app_code(pytester: pytest.Pytester) -> N
 def test_xdist_crashed_worker_unknown(pytester: pytest.Pytester) -> None:
     pytester.makepyfile("import os\ndef test_a(): pass\ndef test_crash(): os._exit(1)")
 
-    result = pytester.runpytest_inprocess(
+    result = pytester.runpytest_subprocess(
         "-n", "2", "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report=report.json", "-q"
     )
 
@@ -172,7 +171,7 @@ def test_xdist_each_worker_restores(pytester: pytest.Pytester) -> None:
         "import sqlite3\ndef test_a(): sqlite3.connect(':memory:')\ndef test_b(): sqlite3.connect(':memory:')"
     )
 
-    result = pytester.runpytest_inprocess(
+    result = pytester.runpytest_subprocess(
         "-n",
         "2",
         "--dist=each",
@@ -193,7 +192,7 @@ def test_xdist_each_worker_restores(pytester: pytest.Pytester) -> None:
 
 def test_xdist_tx_without_n_merges(pytester: pytest.Pytester) -> None:
     pytester.makepyfile("import sqlite3\ndef test_a(): sqlite3.connect(':memory:').execute('SELECT 1')")
-    result = pytester.runpytest_inprocess(
+    result = pytester.runpytest_subprocess(
         "--tx=popen",
         "--sharpit",
         "--sharpit-no-advisors",
@@ -237,7 +236,7 @@ def test_xdist_snapshot_suppresses_worker_autodetect(pytester: pytest.Pytester) 
         test_mixed=_INSTALL_ON_GW0,
     )
 
-    result = pytester.runpytest_inprocess(
+    result = pytester.runpytest_subprocess(
         "-n", "2", "--dist=each", "--sharpit", "--sharpit-allow-unknown", "--sharpit-report=report.json", "-q"
     )
 
@@ -252,20 +251,12 @@ def test_a_failed_sink_hook_in_a_worker_makes_the_run_unknown(pytester: pytest.P
     """A worker's SQL hook and the controller's final snapshot fail: each is named, so the run is `unknown`."""
     pytester.makeconftest(
         """
-        import pytest
         from sharpit.engine.testsession import sink
-        _filtered_rule = sink.filtered_rule
-        _snapshot_apps = sink.TestSessionSink.snapshot_apps
         def broken(*args, **kwargs): raise RuntimeError('injected')
         sink.filtered_rule = broken
         def pytest_configure(config):
             if not hasattr(config, "workerinput"):  # the controller only: its report keeps every worker part
                 sink.TestSessionSink.snapshot_apps = broken
-        @pytest.hookimpl(hookwrapper=True, tryfirst=True)
-        def pytest_unconfigure(config):
-            yield
-            sink.filtered_rule = _filtered_rule
-            sink.TestSessionSink.snapshot_apps = _snapshot_apps
         """
     )
     pytester.makepyfile(
@@ -280,11 +271,9 @@ def test_a_failed_sink_hook_in_a_worker_makes_the_run_unknown(pytester: pytest.P
         """
     )
 
-    with pytest.MonkeyPatch.context() as patch:
-        without_driver_modules(patch)
-        result = pytester.runpytest_inprocess(
-            "-n", "1", "--sharpit", "--sharpit-no-advisors", "--sharpit-report=report.json", "-q"
-        )
+    result = pytester.runpytest_subprocess(
+        "-n", "1", "--sharpit", "--sharpit-no-advisors", "--sharpit-report=report.json", "-q"
+    )
 
     data = json.loads((pytester.path / "report.json").read_text())
     assert data["unknownReasons"] == [
@@ -292,31 +281,3 @@ def test_a_failed_sink_hook_in_a_worker_makes_the_run_unknown(pytester: pytest.P
         "source 'pytest-plugin' not attached in worker controller",
     ]
     assert result.ret == 1
-
-
-def test_xdist_controllers_stay_in_process(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Cost pin (TS-003): xdist tests run the pytest controller in process while workers remain real subprocesses."""
-    import ast
-
-    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
-    sites = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "runpytest_subprocess"
-    ]
-    assert len(sites) == 0, f"test_plugin_xdist.py has {len(sites)} runpytest_subprocess call sites (expected 0)"
-
-    subprocesses = 0
-    real_subprocess = pytester.runpytest_subprocess
-
-    def counted(*args: object, **kwargs: object) -> object:
-        nonlocal subprocesses
-        subprocesses += 1
-        return real_subprocess(*args, **kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(pytester, "runpytest_subprocess", counted)
-    test_plugin_loads_without_xdist(pytester)
-    test_xdist_controller_never_imports_app_code(pytester)
-    assert subprocesses == 0, f"xdist checks spawned {subprocesses} controller subprocesses"

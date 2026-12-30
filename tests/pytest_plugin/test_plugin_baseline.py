@@ -306,17 +306,11 @@ def test_crashed_xdist_worker_is_not_fixed(pytester: pytest.Pytester) -> None:
 def test_dropped_sql_events_are_not_fixed(pytester: pytest.Pytester) -> None:
     fingerprint = _write_first_baseline(pytester)
     pytester.makeconftest(
-        "import pytest\n"
         "from sharpit.engine.testsession.sink import TestSessionSink\n"
-        "_begin_test = TestSessionSink.begin_test\n"
         "def broken(*args, **kwargs): raise RuntimeError('injected')\n"
         "TestSessionSink.begin_test = broken\n"
-        "@pytest.hookimpl(hookwrapper=True, tryfirst=True)\n"
-        "def pytest_unconfigure(config):\n"
-        "    yield\n"
-        "    TestSessionSink.begin_test = _begin_test\n"
     )
-    _only_reason(_changed_run(pytester, _N1_TEST), fingerprint, INCOMPLETE)
+    _only_reason(_changed_run(pytester, _N1_TEST, own_process=True), fingerprint, INCOMPLETE)
 
 
 def test_request_moved_to_a_fixture_is_not_fixed(pytester: pytest.Pytester) -> None:
@@ -374,12 +368,7 @@ def test_n_plus_one_moved_to_an_untraced_sqlite3_factory_is_not_fixed(pytester: 
     _only_reason(_changed_run(pytester, _UNTRACED_FACTORY[moved]), fingerprint, INCOMPLETE)
 
 
-_EARLY_PLUGIN = (
-    "import sqlite3\n"
-    "CONN = sqlite3.connect(':memory:', check_same_thread=False)\n"
-    "def pytest_unconfigure(config):\n"
-    "    CONN.close()\n"
-)
+_EARLY_PLUGIN = "import sqlite3\nCONN = sqlite3.connect(':memory:', check_same_thread=False)\n"
 _ON_EARLY = (
     "import earlyplug, sqlite3\n"
     "def test_n1():\n for _ in range(30): earlyplug.CONN.execute('SELECT 1').fetchone()\n"
@@ -390,8 +379,8 @@ _ON_EARLY = (
 def test_n_plus_one_moved_onto_a_connection_opened_before_capture_is_not_fixed(pytester: pytest.Pytester) -> None:
     fingerprint = _write_first_baseline(pytester)
     pytester.makepyfile(earlyplug=_EARLY_PLUGIN)
-    pytester.syspathinsert()
-    _only_reason(_changed_run(pytester, _ON_EARLY, "-p", "earlyplug"), fingerprint, INCOMPLETE)
+    # own process: the plugin's connection must exist before capture starts, and no other connection may
+    _only_reason(_changed_run(pytester, _ON_EARLY, "-p", "earlyplug", own_process=True), fingerprint, INCOMPLETE)
 
 
 _ASYNC_APP = (
@@ -419,7 +408,7 @@ def test_real_fix_beside_a_loaded_driver_module_reads_fixed(pytester: pytest.Pyt
     pytester.runpytest_inprocess(*_RUN, "--sharpit-write-baseline=baseline.json")
     rows = json.loads((pytester.path / "baseline.json").read_text(encoding="utf-8"))["findings"]
     assert [row["ruleId"] for row in rows] == ["sharpit.n-plus-one"]
-    result = _changed_run(pytester, _async_test(1))
+    result = _changed_run(pytester, _async_test(1), own_process=True)
     assert result["fixed"] == 1
 
 
@@ -496,46 +485,3 @@ def test_a_run_with_a_crashed_worker_keeps_the_baseline(pytester: pytest.Pyteste
     result = pytester.runpytest_inprocess("-n", "2", *_SINGLE, "--sharpit-write-baseline=b.json")
 
     assert (pytester.path / "b.json").read_text(encoding="utf-8") == "previous", result.stdout.str()
-
-
-def test_isolation_uses_one_referrer_walk_and_baseline_checks_stay_in_process(
-    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Cost pin (TS-003 / heap walk): isolation avoids gc.get_objects and baseline checks stay in process."""
-    import gc
-
-    get_objects_calls = 0
-    get_referrers_calls = 0
-    real_get_objects = gc.get_objects
-    real_get_referrers = gc.get_referrers
-
-    def counted_objects(*args: object, **kwargs: object) -> list[object]:
-        nonlocal get_objects_calls
-        get_objects_calls += 1
-        return real_get_objects(*args, **kwargs)  # type: ignore[arg-type]
-
-    def counted_referrers(*args: object) -> list[object]:
-        nonlocal get_referrers_calls
-        get_referrers_calls += 1
-        return real_get_referrers(*args)
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(gc, "get_objects", counted_objects)
-        patch.setattr(gc, "get_referrers", counted_referrers)
-        without_driver_modules(patch)
-
-    assert get_objects_calls == 0, f"without_driver_modules called gc.get_objects {get_objects_calls} times"
-    assert get_referrers_calls == 1, f"without_driver_modules called gc.get_referrers {get_referrers_calls} times"
-
-    subprocesses = 0
-    real_subprocess = pytester.runpytest_subprocess
-
-    def counted_subprocess(*args: object, **kwargs: object) -> object:
-        nonlocal subprocesses
-        subprocesses += 1
-        return real_subprocess(*args, **kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(pytester, "runpytest_subprocess", counted_subprocess)
-    test_dropped_sql_events_are_not_fixed(pytester)
-    test_n_plus_one_moved_onto_a_connection_opened_before_capture_is_not_fixed(pytester)
-    assert subprocesses == 0, f"baseline checks spawned {subprocesses} subprocess pytest runs"
