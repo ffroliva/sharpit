@@ -17,6 +17,7 @@ from dataclasses import dataclass, field, replace
 from sharpit.engine.collectors.insights.resource_profile.attribution import StackSamples
 
 PERIOD_SECONDS = 0.05  # between two readings; docs/development/overhead-budgets.md has the measured cost
+MAX_SHARE = 0.03  # of one processor: with hundreds of threads the readings come less often instead
 STOP_WAIT = 30.0  # JfrProfiler.STOP_WAIT
 THREAD_NAME = "sharpit-stack-sampler"
 IDLE, RUNNING, COMPLETED, FAILED = "IDLE", "RUNNING", "COMPLETED", "FAILED"
@@ -40,6 +41,7 @@ class Session:
 class _Run:
     samples: StackSamples
     completed: Callable[[Session], None]
+    began: float
     deadline: float
     stopped: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread = field(init=False)
@@ -57,10 +59,17 @@ def _now() -> int:
 
 
 class StackSampler:
-    """At most one session at a time. ``clock`` counts seconds and decides when the session's time is over."""
+    """At most one session at a time. ``clock`` counts seconds and decides when the session's time is over; ``used``
+    counts the processor seconds of the sampler's own thread."""
 
-    def __init__(self, period: float = PERIOD_SECONDS, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        period: float = PERIOD_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+        used: Callable[[], float] = time.thread_time,
+    ) -> None:
         self.period = period
+        self._used = used
         self._clock = clock
         self.forget()
 
@@ -81,7 +90,8 @@ class StackSampler:
                 return self._session
             started = _now()
             self._session = Session(RUNNING, None, samples.context_id, started, started + round(seconds * 1000))
-            run = self._run = _Run(samples, completed, self._clock() + seconds)
+            began = self._clock()
+            run = self._run = _Run(samples, completed, began, began + seconds)
             run.thread = threading.Thread(target=self._sample, args=(run,), name=THREAD_NAME, daemon=True)
             try:
                 run.thread.start()
@@ -104,7 +114,10 @@ class StackSampler:
     def _sample(self, run: _Run) -> None:
         ended = replace(self._session, state=FAILED, reason="The stack sampler stopped.")
         try:
-            while (left := run.deadline - self._clock()) > 0 and not run.stopped.wait(min(self.period, left)):
+            while (left := run.deadline - (now := self._clock())) > 0:
+                too_early = self._used() / MAX_SHARE - (now - run.began)
+                if run.stopped.wait(min(max(self.period, too_early), left)):
+                    break
                 run.samples.tick()
             completed = replace(self._session, state=COMPLETED, finished_at=_now())
             run.completed(completed)
