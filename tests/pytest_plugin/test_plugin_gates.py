@@ -395,13 +395,17 @@ def test_committed_dismissals_are_honoured(pytester: pytest.Pytester) -> None:
     state_dir = pytester.path / ".sharpit"
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("SHARPIT_STATE_DIR", str(state_dir))
+        without_driver_modules(patch)
         first = pytester.runpytest_inprocess(*args)
-        assert first.ret == 1
-        before = json.loads((pytester.path / "report.json").read_text())
-        n_plus_one = next(f["fingerprint"] for f in before["findings"] if f["advisor"] == "test-runtime")
-        rest_rule = next(f["ruleId"] for f in before["findings"] if f["advisor"] == "rest-api")
-        state_dir.mkdir(exist_ok=True)
-        (state_dir / "sharpit.yml").write_text(f"dismissedRules:\n  - {n_plus_one}\n  - {rest_rule}\n")
+    assert first.ret == 1
+    before = json.loads((pytester.path / "report.json").read_text())
+    n_plus_one = next(f["fingerprint"] for f in before["findings"] if f["advisor"] == "test-runtime")
+    rest_rule = next(f["ruleId"] for f in before["findings"] if f["advisor"] == "rest-api")
+    state_dir.mkdir(exist_ok=True)
+    (state_dir / "sharpit.yml").write_text(f"dismissedRules:\n  - {n_plus_one}\n  - {rest_rule}\n")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("SHARPIT_STATE_DIR", str(state_dir))
+        without_driver_modules(patch)
         second = pytester.runpytest_inprocess(*args)
     assert second.ret == 0, second.stdout.str() + second.stderr.str()
     after = json.loads((pytester.path / "report.json").read_text())
@@ -513,9 +517,11 @@ def test_rerun_last_attempt_decides(pytester: pytest.Pytester) -> None:
         """
     )
 
-    result = pytester.runpytest_inprocess(
-        "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report=report.json", "-q"
-    )
+    with pytest.MonkeyPatch.context() as patch:
+        without_driver_modules(patch)
+        result = pytester.runpytest_inprocess(
+            "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report=report.json", "-q"
+        )
 
     assert result.ret == 0
     import json
@@ -529,9 +535,11 @@ def test_rerun_last_attempt_decides(pytester: pytest.Pytester) -> None:
 def test_terminal_summary_block_rendered(pytester: pytest.Pytester) -> None:
     pytester.makepyfile("def test_empty(): pass")
 
-    result = pytester.runpytest_inprocess(
-        "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report=custom.json", "-q"
-    )
+    with pytest.MonkeyPatch.context() as patch:
+        without_driver_modules(patch)
+        result = pytester.runpytest_inprocess(
+            "--sharpit", "--sharpit-no-advisors", "--sharpit-allow-unknown", "--sharpit-report=custom.json", "-q"
+        )
 
     assert "sharpit: pass" in result.stdout.str()
     assert "gate counts:" in result.stdout.str()
