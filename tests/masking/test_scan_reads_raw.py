@@ -284,3 +284,31 @@ def test_sql_insights_groups_by_the_recorded_shape() -> None:
 def test_activity_groups_by_the_recorded_shape() -> None:
     groups = activity._groups([_row_with_other_text()], ACTIVITY_THRESHOLD)  # pyright: ignore[reportPrivateUsage,reportArgumentType]
     assert [g["sql"] for g in groups] == ["SELECT ? FROM t"]
+
+
+def test_shared_surfaces_scan_and_render_each_input_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cost pin: surfaces sharing the same rows run LEXER.scan and errors.render_error once per input."""
+    from sharpit.engine.sqltext import errors
+
+    rows = gates.gate_rows("mysql")[:20]
+    scan_calls = 0
+    render_calls = 0
+    real_scan = type(sqltext.LEXER).scan
+    real_render = errors.render_error
+
+    def counted_scan(self: object, source: str, dialect: gates.Dialect) -> object:
+        nonlocal scan_calls
+        scan_calls += 1
+        return real_scan(self, source, dialect)  # type: ignore[arg-type]
+
+    def counted_render(*args: object, **kwargs: object) -> str:
+        nonlocal render_calls
+        render_calls += 1
+        return real_render(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(type(sqltext.LEXER), "scan", counted_scan)
+    monkeypatch.setattr(errors, "render_error", counted_render)
+    for name in ("log_handler_error-mysql", "exception_message-mysql", "trace_status-mysql"):
+        assert_reads_raw(name, ALL_SURFACES[name], rows)
+    assert render_calls <= len(rows), f"errors.render_error ran {render_calls} times for {len(rows)} rows"
+    assert scan_calls <= len(rows) * 2, f"LEXER.scan ran {scan_calls} times for {len(rows)} rows"
