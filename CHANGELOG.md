@@ -388,6 +388,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The runtime gate no longer passes when it did not read values of a request because of the type that holds them.
 - Asyncio tasks in the Threads panel are now sorted by their masked display name rather than their raw name. With more
   than 500 tasks, the raw name still decides which 500 are listed.
 - `RequestValidationError` occurrences under a mounted router (including parameterized mounts, nested mounts and

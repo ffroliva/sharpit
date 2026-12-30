@@ -62,7 +62,6 @@ _HASH_KEY = os.urandom(32)
 _BAD_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
 _NAME = re.compile(rf"[A-Za-z0-9_.\-\[\]:]{{1,{MAX_NAME}}}")
 _NOT_PLAIN = re.compile(r"[^a-z0-9_\-]")
-_PATH_TYPES = (str, int, float, uuid.UUID)
 # ported: RequestValues.bridgeSensitiveName and AgentRequestValues.isExactCredentialName. BootUI does not hold these
 # values; they are held here because a held value is what hides it in a process or file row.
 _CREDENTIAL_NAMES = frozenset(
@@ -134,6 +133,7 @@ class _Entry:
         "misses_order",
         "names",
         "path",
+        "path_unread",
         "plain",
         "prefix",
         "raw_names",
@@ -150,6 +150,7 @@ class _Entry:
         self.generation = generation
         self.begun = begun
         self.path = path  # the scope's ``path_params`` when they were read: a mounted application's route sets others
+        self.path_unread = False  # path parameters of another type than a plain dict are counted once in a request
         self.values: list[str] = []
         self.names: list[str] = []
         self.raw_names: list[str | None] = []  # as the request gave them, None for one that does not decode
@@ -213,13 +214,18 @@ def _remember(ring: dict[int, None], size: int, key: int) -> None:
 
 def _path_pairs(path_params: object, room: int) -> tuple[list[_Pair], int]:
     """A plain dict's values of exact str, int, float or UUID type, never another type converted (D7)."""
-    if type(path_params) is not dict or not path_params:
+    if type(path_params) is not dict:
+        return [], 0 if path_params is None else 1
+    if not path_params:
         return [], 0
     pairs: list[_Pair] = []
     skipped = 0
     for key, value in path_params.items():  # pyright: ignore[reportUnknownVariableType]
-        if len(pairs) < room and type(key) is str and type(value) in _PATH_TYPES:  # pyright: ignore[reportUnknownArgumentType]
-            pairs.append((key, value if type(value) is str else str(value)))  # pyright: ignore[reportUnknownArgumentType]
+        kind = type(value)  # pyright: ignore[reportUnknownArgumentType, reportUnknownVariableType]
+        # ``is``, never ``in``: that one asks the metaclass of a class of the application
+        plain = kind is str or kind is int or kind is float or kind is uuid.UUID
+        if len(pairs) < room and type(key) is str and plain:  # pyright: ignore[reportUnknownArgumentType]
+            pairs.append((key, value if kind is str else str(value)))  # pyright: ignore[reportUnknownArgumentType]
         else:
             skipped += 1
     return pairs, skipped
@@ -235,7 +241,9 @@ def _decode(text: str) -> str | None:
 def _query_pairs(query_string: object, room: int) -> tuple[list[_Pair], int]:
     """The query's pairs, cut to MAX_QUERY characters, split by hand, and how often a part of it was not read (D6)."""
     # ported: AgentRequestValues.Values.addQuery (:634-664); latin-1, as Starlette reads query_string
-    if type(query_string) is not bytes or not query_string:
+    if type(query_string) is not bytes:
+        return [], 0 if query_string is None else 1
+    if not query_string:
         return [], 0
     skipped = 1 if len(query_string) > MAX_QUERY else 0
     raw = query_string[:MAX_QUERY].decode("latin-1")
@@ -257,15 +265,23 @@ def _query_pairs(query_string: object, room: int) -> tuple[list[_Pair], int]:
 
 
 def _scope_value(scope: object, key: str) -> object:
-    """A key of an ASGI scope that is a plain dict; never a host mapping's own lookup."""
-    return cast("dict[str, object]", scope).get(key) if type(scope) is dict else None
+    """A key of an ASGI scope that is a plain dict, else the scope itself; never a host mapping's own lookup."""
+    return cast("dict[str, object]", scope).get(key) if type(scope) is dict else scope
+
+
+def _brings(source: object, read: type) -> bool:
+    """Whether a value source holds something, or is of a type that is not read; never asks a class of the host."""
+    return source is not None and (type(source) is not read or bool(source))
 
 
 def _read_values(scope: object) -> tuple[list[_Pair], int, object]:
     """Path values before query values (D4), how many were not read, and the path parameters they were read from."""
-    path = _scope_value(scope, "path_params")
+    if type(scope) is not dict:
+        return [], 0 if scope is None else 1, scope
+    known = cast("dict[str, object]", scope)
+    path = known.get("path_params")
     pairs, skipped = _path_pairs(path, MAX_PAIRS)
-    query, query_skipped = _query_pairs(_scope_value(scope, "query_string"), MAX_PAIRS - len(pairs))
+    query, query_skipped = _query_pairs(known.get("query_string"), MAX_PAIRS - len(pairs))
     return pairs + query, skipped + query_skipped, path
 
 
@@ -423,7 +439,9 @@ class RequestValues:
     def _too_late(self, info: RequestInfo) -> Match:
         """Nothing is compared; counted when the request had ended and brought anything that could have been."""
         scope = info.scope
-        if info.finished_ns is not None and (_scope_value(scope, "path_params") or _scope_value(scope, "query_string")):
+        if info.finished_ns is not None and (
+            _brings(_scope_value(scope, "path_params"), dict) or _brings(_scope_value(scope, "query_string"), bytes)
+        ):
             self.gaps["late"] += 1
         return _EMPTY
 
@@ -468,6 +486,9 @@ class RequestValues:
         held = entry.redact_only.count(False)
         self._values_held += held - before
         if skipped:
+            if type(entry.path) is not dict and entry.path is not None:
+                skipped -= entry.path_unread
+                entry.path_unread = True
             self.gaps["pairsSkipped"] += skipped
         entry.plain = None
         entry.matchable = held > 0

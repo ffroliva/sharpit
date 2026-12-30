@@ -16,6 +16,7 @@ import pytest
 from test_runtime_gate_pass_gaps import _refused, gap_and_control
 from test_runtime_gate_planted import INJECTED, Planted, _judge, hook, planted  # noqa: F401
 
+from fastapi import Request
 from sharpit.engine.sources import sqlite
 
 pytestmark = [pytest.mark.needs_sqlalchemy, pytest.mark.usefixtures("no_early_sqlite")]
@@ -164,3 +165,29 @@ def test_a_text_past_the_bound_is_in_the_ledger_when_a_credential_is_the_only_va
         assert TOKEN not in repr((answers, _judge(answers)))
     else:
         assert _judge(answers).status == "PASS"
+
+
+class _HostDict(dict[str, Any]):
+    """A mapping of the application: sharpit does not read it, because reading it could run the application's code."""
+
+
+@gap_and_control
+def test_path_values_in_a_mapping_of_the_application_are_in_the_ledger(
+    planted: Callable[..., Planted], gap: bool
+) -> None:
+    clinic = planted()
+
+    @clinic.app.get("/read/{name}")
+    def read(name: str, request: Request) -> None:
+        request.scope["path_params"] = (_HostDict if gap else dict)(request.scope["path_params"])
+        clinic.hook.fire("open", f"reports/{name}.txt", "r", 0)
+
+    with clinic.client() as client:
+        assert client.get("/owners?name=Davis").status_code == 200
+        assert client.get("/read/quarterly").status_code == 200
+        answers = clinic.answers(client)
+    if gap:
+        _refused(*answers, "pairsSkipped")
+        assert answers[0]["requestValueGaps"] == {"pairsSkipped": 1}
+    else:
+        assert _judge(answers).status == "VIOLATION"
