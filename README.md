@@ -84,7 +84,7 @@ installed packages for known vulnerabilities when you ask for it. Every panel in
 swallows an exception, and runs the REST API advisor over your routes. When capture cannot see enough to judge, the
 run fails closed.
 
-> **Status: alpha (0.12.0, FastAPI and Starlette console; Flask supported for test gates — [example](https://github.com/ffroliva/sharpit/blob/main/examples/flask_sample/app.py)).** Django is not supported. See [CHANGELOG.md](https://github.com/ffroliva/sharpit/blob/main/CHANGELOG.md).
+> **Status: alpha (0.13.0, FastAPI and Starlette console; Flask supported for test gates — [example](https://github.com/ffroliva/sharpit/blob/main/examples/flask_sample/app.py)).** Django is not supported. See [CHANGELOG.md](https://github.com/ffroliva/sharpit/blob/main/CHANGELOG.md).
 
 ## Security
 
@@ -341,9 +341,9 @@ check your running application.
 
 ## How close to BootUI
 
-sharpit ports BootUI feature by feature: 0.6.0 targets BootUI 2.3.0, 0.7.0 targets BootUI 2.4.0, and 0.8.0 targets BootUI 2.5.0; 0.9.0 stays on BootUI 2.5.0 and closes recorded gaps, 0.11.0 ports BootUI 2.6.0 changes, and 0.12.0 ports BootUI 2.7.0 changes.
+sharpit ports BootUI feature by feature: 0.6.0 targets BootUI 2.3.0, 0.7.0 targets BootUI 2.4.0, and 0.8.0 targets BootUI 2.5.0; 0.9.0 stays on BootUI 2.5.0 and closes recorded gaps, 0.11.0 ports BootUI 2.6.0 changes, 0.12.0 ports BootUI 2.7.0 changes, and 0.13.0 ports BootUI 2.8.0 changes.
 
-| | sharpit 0.5.0 | sharpit 0.6.0 | sharpit 0.7.0 | sharpit 0.8.0 | sharpit 0.9.0 | sharpit 0.10.0 | sharpit 0.11.0 | sharpit 0.12.0 | sharpit 0.13.0 (unreleased) | BootUI 2.3.0 | BootUI 2.4.0 | BootUI 2.5.0 |
+| | sharpit 0.5.0 | sharpit 0.6.0 | sharpit 0.7.0 | sharpit 0.8.0 | sharpit 0.9.0 | sharpit 0.10.0 | sharpit 0.11.0 | sharpit 0.12.0 | sharpit 0.13.0 | BootUI 2.3.0 | BootUI 2.4.0 | BootUI 2.5.0 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | MCP/CLI tools | 54 | 71 | 71 | 73 | 73 | 74 | 74 | 74 | 79 | 116 | 116 | 116 |
 | Tools under BootUI's exact names | 45 | 62 | 62 | 64 | 64 | 65 | 65 | 65 | 62 | - | - | - |
@@ -351,7 +351,7 @@ sharpit ports BootUI feature by feature: 0.6.0 targets BootUI 2.3.0, 0.7.0 targe
 | Runtime insight kinds that evaluate | none | 8 of 28 registered | 10 of 28 registered | 11 of 29 registered | 11 of 29 registered | 11 of 29 registered | 12 of 29 registered | 12 of 29 registered | 23 of 31 registered | 28 | 28 | 29 |
 | Applicable BootUI GET fixture cases served | not measured | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 41 across 38 routes (5 shape-identical, 36 partial) | 42 across 39 routes (5 shape-identical, 37 partial) | 42 across 39 routes (5 shape-identical, 37 partial) | 41 across 38 routes (5 shape-identical, 36 partial) | 65 | not captured | 56 |
 
-The sharpit 0.13.0 column is not released yet and describes the current code.
+The sharpit 0.13.0 column describes the 0.13.0 release. Its tool names are counted against the BootUI 2.5.0 fixture, like those of the 0.12.0 column, not against the tools of 2.8.0.
 The sharpit 0.12.0 column describes the 0.12.0 release, counted the same way as the 0.11.0 column: BootUI 2.5.0 tool names (unchanged in 2.7.0) and the route cases in
 `tests/parity/routes_status.json`.
 The increase from 33 to 41 in 0.10.0 reflects an inventory

@@ -1,11 +1,11 @@
 # Roadmap: how close sharpit is to BootUI
 
 sharpit is a Python/FastAPI port of [BootUI](https://github.com/jdubois/boot-ui), the Spring Boot developer console.
-Each sharpit release targets one BootUI tag: 0.6.0 targets BootUI 2.3.0, 0.7.0 targets BootUI 2.4.0, and 0.8.0 targets BootUI 2.5.0. 0.9.0 stays on BootUI 2.5.0 and closes recorded gaps, 0.11.0 ports BootUI 2.6.0 changes, and 0.12.0 ports BootUI 2.7.0 changes.
+Each sharpit release targets one BootUI tag: 0.6.0 targets BootUI 2.3.0, 0.7.0 targets BootUI 2.4.0, and 0.8.0 targets BootUI 2.5.0. 0.9.0 stays on BootUI 2.5.0 and closes recorded gaps, 0.11.0 ports BootUI 2.6.0 changes, 0.12.0 ports BootUI 2.7.0 changes, and 0.13.0 ports BootUI 2.8.0 changes.
 
 ## Where it stands
 
-| | sharpit 0.5.0 | sharpit 0.6.0 | sharpit 0.7.0 | sharpit 0.8.0 | sharpit 0.9.0 | sharpit 0.10.0 | sharpit 0.11.0 | sharpit 0.12.0 | sharpit 0.13.0 (unreleased) | BootUI 2.3.0 | BootUI 2.4.0 | BootUI 2.5.0 |
+| | sharpit 0.5.0 | sharpit 0.6.0 | sharpit 0.7.0 | sharpit 0.8.0 | sharpit 0.9.0 | sharpit 0.10.0 | sharpit 0.11.0 | sharpit 0.12.0 | sharpit 0.13.0 | BootUI 2.3.0 | BootUI 2.4.0 | BootUI 2.5.0 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | MCP/CLI tools | 54 | 71 | 71 | 73 | 73 | 74 | 74 | 74 | 79 | 116 | 116 | 116 |
 | Tools under BootUI's exact names | 45 | 62 | 62 | 64 | 64 | 65 | 65 | 65 | 62 | - | - | - |
@@ -13,7 +13,7 @@ Each sharpit release targets one BootUI tag: 0.6.0 targets BootUI 2.3.0, 0.7.0 t
 | Runtime insight kinds that evaluate | none | 8 of 28 registered | 10 of 28 registered | 11 of 29 registered | 11 of 29 registered | 11 of 29 registered | 12 of 29 registered | 12 of 29 registered | 23 of 31 registered | 28 | 28 | 29 |
 | Applicable BootUI GET fixture cases served | not measured | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 33 (5 shape-identical, 28 partial) | 41 across 38 routes (5 shape-identical, 36 partial) | 42 across 39 routes (5 shape-identical, 37 partial) | 42 across 39 routes (5 shape-identical, 37 partial) | 41 across 38 routes (5 shape-identical, 36 partial) | 65 | not captured | 56 |
 
-`tests/docs/test_parity_matrix.py` recomputes the unreleased sharpit 0.13.0 column
+`tests/docs/test_parity_matrix.py` recomputes the sharpit 0.13.0 column
 from the code and the fixtures on every run.
 Released sharpit columns preserve their published counts, and BootUI columns use their respective tags.
 The 2.5.0 static fixtures pin tools, properties, and rule identifiers. Route shape comparisons use the 2.3.0 live
@@ -37,7 +37,7 @@ How each row is counted:
   cases that use the same GET route after an action. Sharpit 0.12.0 serves 42 of 56 applicable fixture cases across 39 GET routes. Of these cases,
   5 match BootUI's shape and 37 have recorded differences. 14 applicable cases are missing. Of the 41 cases marked
   `n-a`, 10 are classified as JVM-only and 31 are served with fixtures that cannot establish parity.
-  Sharpit 0.13.0 (unreleased) serves 41 of 55 applicable fixture cases across 38 GET routes. Of these cases,
+  Sharpit 0.13.0 serves 41 of 55 applicable fixture cases across 38 GET routes. Of these cases,
   5 match BootUI's shape and 36 have recorded differences. 14 applicable cases are missing. Of the 39 cases marked
   `n-a`, 10 are classified as JVM-only and 29 are served with fixtures that cannot establish parity.
   The GitHub, Copilot and Claude Code cases leave with their panels in 0.13.0.
@@ -115,21 +115,25 @@ sharpit 0.9.0 stays on BootUI 2.5.0 and closes part of the gaps recorded against
 - **Accepted findings:** the pytest accept marker takes a `reason=`, and `--sharpit-require-reason` makes it mandatory ([#253](https://github.com/ffroliva/sharpit/issues/253) item 2). An invalid `SHARPIT_EMAIL_MASK_CONTENT` keeps email content masked.
 - **Offline documentation:** `sharpit docs` lists, reads and searches the documentation bundled with the package; the site publishes `llms.txt`.
 
-## What is next (0.13.0)
+## What is next (after 0.13.0)
 
 Still deferred from 0.11.0, 0.12.0 and 0.13.0 (`docs/reports/2026-12-11-0.11.0-decisions.md`,
 `docs/reports/2026-12-14-0.12.0-decisions.md`, `docs/reports/2026-12-31-0.13.0-decisions.md`):
 
 - **Live Activity and Runtime Insights:** the route-timing breakdown in the UI, streaming for log, mail and AI events,
-  async handoff rows, authorization journal evidence and durable history.
+  async handoff rows and durable history.
 - **Flask console** ([#348](https://github.com/ffroliva/sharpit/issues/348)): the handler move, `sharpit.install(app)` for Flask and request correlation.
 - **API route parity** ([#347](https://github.com/ffroliva/sharpit/issues/347)): missing routes, same-route baselines and partial route differences.
-- **Journal sources and insight kinds** ([#299](https://github.com/ffroliva/sharpit/issues/299)): the remaining sources and kinds, within the 30 µs transaction budget.
+- **Journal sources and insight kinds** ([#299](https://github.com/ffroliva/sharpit/issues/299)): the remaining sources, within the 30 µs transaction budget.
+  The 8 kinds that do not evaluate are recorded as not applicable, each with its reason.
 - **Masking follow-ups:** the masked exception message in swallowed-exception findings ([#253](https://github.com/ffroliva/sharpit/issues/253)), the bare `sk-` prefix in free
   text ([#401](https://github.com/ffroliva/sharpit/issues/401)) matrix-path masking ([#402](https://github.com/ffroliva/sharpit/issues/402)), and masking only the secret in a test identifier rather than the rest of the name.
-- **`paged-without-order`** ([#301](https://github.com/ffroliva/sharpit/issues/301)): needs SQL row-limit and shape analysis that holds under masking.
-- **BootUI 2.7.0 gaps:** scheduled run history, thread-dump download, the live memory report, code-path runtime trees,
-  change impact analysis and the Oracle branch of the Database advisor.
+- **`paged-without-order`** ([#301](https://github.com/ffroliva/sharpit/issues/301)): not applicable in 0.13.0, because reading the row limit at capture exceeds
+  the overhead budget of the SQL listener (`docs/decisions/sql-row-limit-facts.md`).
+- **BootUI 2.7.0 gaps:** scheduled run history, thread-dump download, the live memory report, change impact analysis
+  and the Oracle branch of the Database advisor.
+- **BootUI 2.8.0 gaps:** the extended Pentesting with targets, personas and probes, rule `PT-A05-074`, and the console
+  views of the changes between two advisor scans and of the SQL Trace retention.
 
 ## After 0.7.0: Flask
 
@@ -140,6 +144,6 @@ were delivered in 0.8.0 ([#75](https://github.com/ffroliva/sharpit/issues/75), [
 the pytest plugin discovers Flask applications through adapter lookup, inspects routes over `url_map` for the REST API
 advisor, and enables N+1 and query-budget checks on Flask-SQLAlchemy.
 
-The console contract moved into the engine in 0.10.0 ([#260](https://github.com/ffroliva/sharpit/issues/260)); the rest is deferred to 0.13.0 ([#348](https://github.com/ffroliva/sharpit/issues/348)): moving the console request
+The console contract moved into the engine in 0.10.0 ([#260](https://github.com/ffroliva/sharpit/issues/260)); the rest remains deferred ([#348](https://github.com/ffroliva/sharpit/issues/348)): moving the console request
 pipeline into the framework-free engine, providing `sharpit.install(app)` for Flask, request building and response translation in `sharpit.flask`,
 and a `flask` extra.

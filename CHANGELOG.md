@@ -5,6 +5,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-31
+
 ### Added
 
 - Profile resources in Runtime Insights, ported from BootUI and adapted for Python:
@@ -29,9 +31,6 @@ and the project uses [Semantic Versioning](https://semver.org/).
   the SARIF log name the call sites, or what was watched and every limit, and never a value of a request. A session that
   imports aiohttp finds violations but cannot pass. Neither can one whose plugin module calls `gc.freeze()` after
   `sqlite3` is imported and before sharpit looks for open connections: Side Effects names that as a gap too.
-- Beside a tool that listens to handled exceptions, as the plugin's swallowed-exception gate, the `security-sinks`
-  sensor compares the URLs of `AsyncClient` of httpx and httpx2 through a plain function that `send` calls. It did not
-  compare them there.
 - Runtime Insights displays `unlistedReason` when an unlisted observation is opened, formats machine and call-site
   evidence columns in monospace, states the omitted row count when an evidence table is truncated, links exemplar
   request ids to `#/activity?request=<id>`, matches check titles and limitations in search, and recognizes `EVALUATED`
@@ -238,7 +237,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
   returns, which is after the response has ended: the teardown of dependencies, such as a commit after `yield`, and
   `BackgroundTasks` count. A task or a thread that outlives that call keeps the request id and takes none of that
   share. Above `50` the second share gets only what the first leaves, less one slot for the newest statement: of 200
-  slots, `75` reserves 150 and 49, and `100` reserves 199 and none. `0` evicts strictly oldest first.
+  slots, `75` reserves 150 and 49, and `100` reserves 199 and none. `0` evicts strictly oldest first. The eviction
+  warning says that the counts and the average cover the executions left in the buffer, in which the failed, slow and
+  request ones kept longer weigh more. The statements per minute of the Live Activity feed built from the panel buffers
+  leave out the executions kept only by a reserve.
 - A transaction's `sqlStatementCount` is taken once, when the transaction completes, as in BootUI, and no longer changes
   as the SQL Trace buffer turns over. It is `null`, shown as a dash in the Transactions panel, when a statement recorded
   while the transaction ran had already left the buffer, or when SQL Trace was paused at any time during the
@@ -263,7 +265,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
   the application makes to itself through `ASGITransport` gives a row. While one of the three libraries is watched, the
   sensor holds one `sys.monitoring` tool id. The sensor's reason counts the requests it could not read. The URL text a
   call was given is compared as well as the URL the library makes of it, so `../admin` in a path gives a row; a `URL`
-  object, a request built beforehand, `requests` and `urllib3` are compared only after `../` is resolved.
+  object, a request built beforehand, `requests` and `urllib3` are compared only after `../` is resolved. Beside a tool
+  that listens to handled exceptions, such as the plugin's swallowed-exception gate, `aiohttp` is not compared.
 - The `security-sinks` sensor lists a call that turns external entity resolution on for an `xml.sax` parser or filter,
   adapted from BootUI's XML parser check, with its call site and without a request value. Python's parsers leave external
   entities off, so a parser with its defaults gives no row. `lxml`, another SAX reader and a handler set on a `pyexpat`
@@ -334,17 +337,30 @@ and the project uses [Semantic Versioning](https://semver.org/).
   reporting that sharpit has not implemented it.
 - The `security-sinks` sensor can be switched on without `SHARPIT_AGENT_SECURITY_SINKS_REQUEST_VALUES=true`. It then runs
   its security checks only and holds no request value. Previously the switch was not offered.
+- The `diagnose_runtime_issue` MCP prompt states that the `security-sinks` sensor sees the URLs given to `httpx`, `httpx2`
+  and `aiohttp`, and what it misses.
+- SQL Trace insights say that SQL run in a WebSocket handler has no route.
 - The Live Activity panel is action-capable, as in BootUI: `SHARPIT_READ_ONLY` and
   `SHARPIT_PANELS_ACTIVITY_READ_ONLY` refuse its action, and `GET /sharpit/api/panels` reports it as read-only then.
 - The FastAPI advisor no longer evaluates its framework-neutral checks on an application that serves no FastAPI
   route, such as a plain Starlette application: the scan reports `DISABLED`. A FastAPI application mounted inside a
   Starlette application is still scanned.
 - `SHARPIT_VULNERABILITIES_PROVIDER` (default `osv`) and `SHARPIT_VULNERABILITIES_ENABLED` (default `true`), ported from
-  BootUI. OSV is the only provider available; any other value disables scanning and never falls back to OSV.
+  BootUI. The providers are `osv`, `nexus-iq`, `dependency-track` and `snyk`; any other value disables scanning and never
+  falls back to OSV.
 - `SHARPIT_VULNERABILITIES_EPSS_ENABLED` is unset by default and follows the vulnerability provider: enrichment stays on
   for OSV.
 - A vulnerability provider that fails unexpectedly gives an `ERROR` report with a fixed message instead of an error
   response, and the exception type is logged.
+- The Dependencies page names the scanner of the report, shows the server's message and the limitations of every result,
+  and says that a package has no findings only when the evidence of the scan is complete. Before a scan that uploads to
+  Dependency-Track it names the server, the
+  project (by name and version, or by UUID when one is configured), and says that the upload replaces the component list;
+  the server's present text stays on the page for as long as a scan can be started from it. A press of Scan first reads
+  the report again: when the scanner or that text has changed, the page shows the new text and scans only after another
+  press, and without an answer it does not scan. A restart in the moment between that read and the scan is not noticed.
+  After a failed scan the previous result stays with its scanner and its time. A running scan shows the elapsed time;
+  when another page or client started it, its result appears without a reload.
 - An unscanned Dependencies report states why scanning is disabled instead of inviting a scan.
 - The `database-connection-pools` panel title is renamed from "Database Connection Pools" to "Connection Pools", matching BootUI; the panel id, routes, tool name, and settings are unchanged.
 
@@ -418,17 +434,6 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - MySQL reads that hit the wall-clock timeout now copy the collected section list before appending skipped sections, so
   a worker thread that finishes later cannot mutate the returned report or duplicate section entries.
 - OSV advisory lookups refuse a blank id, `.` and `..` before a request is made: the request left `/v1/vulns/`.
-- The Oracle panel now applies its 32-target cap to Oracle engines only, marks `storage` and `vital-signs` `AVAILABLE`
-  when `SYS.V_$UNDOSTAT` or `SYS.ALL_INDEXES` populates rows after earlier queries were skipped or failed, enforces
-  `max_settings` across `SYS.V_$PARAMETER` and `SYS.NLS_SESSION_PARAMETERS` while still marking boundary truncation,
-  emits the index owner for cross-schema indexes, and updates `SYS.V_$SQLSTATS` to `READABLE` (recording `SYS.V_$SQL`
-  as `DENIED`) when the container statement fallback succeeds.
-- Security Advisor scan comparison now concludes conditional rules such as `SEC-AI-001` when their applicability check
-  cleanly returns false on a complete scan, so adding the first or removing the last public AI/MCP route is reported as
-  a verified change rather than unverified.
-- Dependency-Track scans now mark a response whose `X-Total-Count` is lower than the received items as `PARTIAL` with
-  that cause, and validate `attribution.referenceUrl` case-insensitively as an `http://` or `https://` address.
-- The runtime gate no longer passes when it did not read values of a request because of the type that holds them.
 - Asyncio tasks in the Threads panel are now sorted by their masked display name rather than their raw name. With more
   than 500 tasks, the raw name still decides which 500 are listed.
 - `RequestValidationError` occurrences under a mounted router (including parameterized mounts, nested mounts and
@@ -438,7 +443,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
   route could take over the facts of a route read before it.
 - A route whose `methods` hold a value that is not text no longer empties the routes in the console.
 - FastAPI dependency providers declared with `Depends(..., scope="lifespan")` (including router-, app-, route-level,
-  nested and overridden providers) are now reported with scope `singleton` instead of `request` in Beans A provider
+  nested and overridden providers) are now reported with scope `singleton` instead of `request` in Beans. A provider
   that is also used per request stays `request`.
 - Low-priority frontend routes registered with FastAPI `app.frontend(...)` or `router.frontend(...)` (`_low_priority_routes`)
   are now inspected for Mappings, FastAPI Security, security scheme URLs and Beans while remaining after normal routes;
@@ -450,28 +455,15 @@ and the project uses [Semantic Versioning](https://semver.org/).
   pentest scan or the health answer past its time limit.
 - The SARIF log of a run whose baseline could not be read says `executionSuccessful: false` and names the reason in a
   notification `SHARPIT-BASELINE-UNUSABLE`. It said `true` and did not mention the baseline.
-- The Dependencies page named OSV.dev whatever `SHARPIT_VULNERABILITIES_PROVIDER` was set to. It now names the scanner of
-  the report, shows the server's message and the limitations of every result, and says that a package has no findings only
-  when the evidence of the scan is complete. Before a scan that uploads to Dependency-Track it names the server, the
-  project (by name and version, or by UUID when one is configured), and says that the upload replaces the component list;
-  the server's present text stays on the page for as long as a scan can be started from it. A press of Scan first reads
-  the report again: when the scanner or that text has changed, the page shows the new text and scans only after another
-  press, and without an answer it does not scan. A restart in the moment between that read and the scan is not noticed.
-  After a failed scan the previous result stays with its scanner and its time. A running scan shows the elapsed time;
-  when another page or client started it, its result appears without a reload.
 - After a complete scan whose findings are all dismissed, or triaged as not affected, false positive or accepted risk, the
   Dependencies page says "No open vulnerabilities", no longer "No known vulnerabilities". Its score is green only when
   the evidence of the scan is complete.
 - The Scan button of every advisor page gets the keyboard focus back when the scan ends.
-- When an upload to Dependency-Track is refused or the server cannot be reached, the message also names the server and the
-  project and says that an upload replaces the component list.
 - A vulnerability scan is `PARTIAL`, with incomplete coverage, when an installed distribution has no readable name or
   version, for every provider. The message, also before the first scan, says how many there are. Such a distribution was
-  left out without a word, or its error ended the scan.
+  left out without a word, or its error ended the scan; the other packages are now listed and scanned.
 - A vulnerability scan is also `PARTIAL` when a folder on `sys.path` exists and cannot be listed: Python hides the error,
   and the packages in it were left out without a word.
-- An installed distribution whose metadata raises a read error no longer ends the package inventory of the
-  Vulnerabilities panel: the other packages are listed and scanned.
 - With FastAPI 0.166 and later, the Beans page lists the application's own lifespan again instead of a FastAPI internal.
   With FastAPI 0.167 and later, a route guarded by `include_router(..., dependencies=[Annotated[T, Depends(...)]])` is no
   longer shown as unsecured. With Starlette 1.11.1 and later, the security explanation finds a mounted application again.
@@ -483,8 +475,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
   as complete, so the baseline was replaced without the findings that were not seen.
 - A value that sharpit does not measure is no longer shown as a number. The request timeline read "waited 0 µs" for every
   connection and "-1 statements" while SQL Trace was paused; it now says "wait not measured" and "number of statements
-  unknown", and the `connection` journal event carries null for both. The slow-route check of Runtime Insights said that
-  an unexplained gap was outside the connection wait; it now names a wait for a pooled connection as a possible cause. A
+  unknown", and the `connection` journal event carries null for both. A
   transaction's statement count is null, not 0, while SQL Trace is off.
 - The body of a redirect from an OSV or EPSS server is no longer read. It was held in memory whatever its size, outside
   the limits for answers.
@@ -515,8 +506,6 @@ and the project uses [Semantic Versioning](https://semver.org/).
   characters is masked when the end of the name says it is a secret.
 - `GET /sharpit/api/metrics/detail` finds a metric by its real name first. Two metrics whose names differ only in a hidden
   part gave the same answer; a masked name that fits several metrics is now refused with status 400.
-- The `diagnose_runtime_issue` MCP prompt states that the `security-sinks` sensor sees the URLs given to `httpx`, `httpx2`
-  and `aiohttp`, and what it misses. It said that these clients are not observed.
 - Runtime Insights no longer lists a reached route with a masked part as not exercised.
 - The pytest finding `sharpit.unbounded-read` names the whole route, with the prefix of its router and mounts, and masks
   only its secret-shaped part. Stored baselines of routes without such a part still match.
@@ -551,10 +540,6 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - SQL Trace shows `connections opened before capture started are not traced` for a `sqlite3` connection opened after one
   installation was uninstalled or shut down and before the next one in the same process. The second installation reused
   the first one's count for 60 seconds and left the line out.
-- The SQL Trace eviction warning says that the counts and the average cover the executions left in the buffer, in which
-  the failed, slow and request ones kept longer weigh more. The statements per minute of the Live Activity feed built
-  from the panel buffers leave out the executions kept only by a reserve, as the feed built from the runtime journal
-  already does. SQL Trace insights say that SQL run in a WebSocket handler has no route.
 - Texts name what a Python application has instead of Java's terms: DBAPI for JDBC, ORM flush for Hibernate flush,
   two-phase commit for JTA/XA, a second session for `REQUIRES_NEW`, vendored library for shaded library, and the process
   for the JVM. The rules ARCH-CODE-006, ARCH-CODE-007, SEC-CONFIG-001 and SEC-CONFIG-009 have new names and keep their
@@ -582,21 +567,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
   `DETAIL:` lines, are hidden while keeping migration log lines readable.
 - An outbound URL row of the `security-sinks` sensor names its target when the URL ends in `?` with nothing after it, as
   `https://api.example.com/items?`. The row had no target.
-- Clearing the recording or pausing another sensor no longer flips request-value matching figures of a never-enabled
-  `security-sinks` sensor from unmeasured (`-1` / `null`) to `0`.
-- When an `Other` summary row pushes the Side Effects table past `max_rows`, an arriving unconfirmed match evicts
-  existing unconfirmed rows until room exists instead of evicting one and dropping the new row.
-- Runtime Insights `insight(id)` evaluates only the observation kind named in the id, and `split-transaction-writes`
-  skips shape and table parsing when a request cannot match while memoising them per distinct statement within a single
-  report.
+- Runtime Insights `insight(id)` evaluates only the observation kind named in the id.
 - Open transaction stubs read during a Runtime Insights snapshot are masked through the journal and deduplicated against
   already committed transactions, so a transaction finishing during the read no longer marks the request incomplete or
-  suppresses `readonly-candidate-transaction` and `split-transaction-writes`.
-- After a recording clear, `route-time-breakdown`, `route-latency-outliers` and `gc-inflated-latency` no longer label
-  the first retained request as cold and include the cleared-recording limitation.
-- `large-result-set` no longer treats `top`, `fetch` or table-qualified `limit` column names as row-limit clauses,
-  `pool-demand` and `pool-sizing` no longer attribute hold time to non-SQL work when SQL capture is partial, and
-  `transaction-across-remote-call` no longer treats a transaction with `sqlEffect: null` as read-only.
+  suppresses `split-transaction-writes`.
+- After low-footprint mode or **Clear recording** emptied the runtime journal, `route-time-breakdown` no longer reports the
+  first retained request of a route as its cold one, and `route-latency-outliers` says that it may not be.
 
 ## [0.12.0] - 2026-12-14
 
@@ -1315,7 +1291,8 @@ Listed in section 14 of the design spec. The main ones:
 - Behind a TLS-terminating proxy, uvicorn needs `--proxy-headers` for the Origin check to pass.
 - Masking is name- and shape-based: vendor-prefixed tokens under harmless names (`sk_live_...`, `ghp_...`) can show.
 
-[Unreleased]: https://github.com/ffroliva/sharpit/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/ffroliva/sharpit/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/ffroliva/sharpit/releases/tag/v0.13.0
 [0.12.0]: https://github.com/ffroliva/sharpit/releases/tag/v0.12.0
 [0.11.0]: https://github.com/ffroliva/sharpit/releases/tag/v0.11.0
 [0.10.0]: https://github.com/ffroliva/sharpit/releases/tag/v0.10.0

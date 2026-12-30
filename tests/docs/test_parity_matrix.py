@@ -1,4 +1,4 @@
-"""Pin the published parity columns and compute the unreleased sharpit 0.13.0 column from the code and fixtures."""
+"""Pin the published parity columns and compute the sharpit 0.13.0 column from the code and fixtures."""
 
 from __future__ import annotations
 
@@ -74,7 +74,7 @@ def test_roadmap_matrix_matches_the_code_and_the_bootui_fixtures():
     roadmap = (ROOT / "ROADMAP.md").read_text(encoding="utf-8")
     for name, row in _matrix().items():
         assert row in roadmap, f"ROADMAP.md {name} row must read: {row}"
-    assert "| sharpit 0.12.0 | sharpit 0.13.0 (unreleased) | BootUI 2.3.0 |" in roadmap
+    assert "| sharpit 0.12.0 | sharpit 0.13.0 | BootUI 2.3.0 |" in roadmap
 
 
 def test_applicable_route_fixture_count_stays_pinned() -> None:
@@ -90,7 +90,7 @@ def test_roadmap_explains_route_fixture_counts() -> None:
         item["status"] == "n-a" and item["difference"].startswith("JVM-only:") for item in ROUTE_STATUS["routes"]
     )
     expected = (
-        f"Sharpit 0.13.0 (unreleased) serves {served} of {applicable} applicable fixture cases "
+        f"Sharpit 0.13.0 serves {served} of {applicable} applicable fixture cases "
         f"across {distinct_served} GET routes. Of these cases, {routes['matched']} match BootUI's shape "
         f"and {routes['partial']} have recorded differences. "
         f"{routes['missing']} applicable cases are missing. "
@@ -108,4 +108,4 @@ def test_readme_states_the_matrix_and_links_the_roadmap():
     assert "(ROADMAP.md)" in readme, "README.md must link ROADMAP.md"
     for name, row in _matrix().items():
         assert row in readme, f"README.md {name} row must read: {row}"
-    assert "| sharpit 0.12.0 | sharpit 0.13.0 (unreleased) | BootUI 2.3.0 |" in readme
+    assert "| sharpit 0.12.0 | sharpit 0.13.0 | BootUI 2.3.0 |" in readme
