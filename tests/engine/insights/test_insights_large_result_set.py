@@ -331,3 +331,21 @@ def test_limit_fetch_or_top_column_names_do_not_hide_unbounded_reads_or_companio
     assert "paginate with `limit()`" in by_route["GET /api/widgets"]["whatToCheck"][0]
     assert "alongside a bounded 20-row page query on the same table" in by_route["GET /api/quotas"]["sentence"]
     assert "without a row limit" in by_route["GET /api/inlist"]["sentence"]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT id FROM widgets FETCH FIRST ROW ONLY",
+        "SELECT id FROM widgets FETCH NEXT ? ROWS ONLY",
+        "SELECT TOP (?) id FROM widgets",
+        "SELECT w.id FROM (SELECT id FROM widgets FETCH FIRST ROW ONLY) w JOIN parts p ON p.widget_id = w.id",
+        "SELECT w.id -- the owner's page\nFROM (SELECT id FROM widgets LIMIT ?) w JOIN parts p ON p.widget_id = w.id",
+        'SELECT w.id AS "owner\'s" FROM (SELECT id FROM widgets LIMIT 10) w JOIN parts p ON p.widget_id = w.id',
+    ],
+)
+def test_a_limit_that_the_text_shows_is_never_called_unlimited(sql: str) -> None:
+    run = Run()
+    for _ in range(2):
+        run.request("/api/widgets", _select(sql, 600))
+    assert "without a row limit" not in run.only()["sentence"]
