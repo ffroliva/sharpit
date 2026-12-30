@@ -110,8 +110,10 @@ class _Pages:
             if received == total:
                 self.complete = self.cause is None
                 return
+            if total is not None and received > total and self.cause is None:
+                self.cause = "the server returned more items than its count"
             if not fresh:
-                counted = total is not None and total > received
+                counted = total is not None and total != received
                 self.complete = self.cause is None and not counted and len(items) < self._size
                 return
 

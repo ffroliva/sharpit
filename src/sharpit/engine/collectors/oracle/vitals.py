@@ -79,10 +79,18 @@ def _statistics(state: State, raw: dict[str, str]) -> None:
 
 
 def _nls(state: State) -> tuple[bool, bool]:
-    remaining = max(1, state.limits.max_settings - len(state.settings))
+    section = state.sections["settings"]
+    remaining = state.limits.max_settings - len(state.settings)
+    if remaining <= 0:
+        if section.truncated:
+            return False, False
+        outcome = state.query("settings", _NLS, sql.NLS_PARAMETERS, {}, 0, SESSION)
+        if outcome.rows is None:
+            section.reason(outcome.reason)
+        return outcome.denied, outcome.rows is None
     outcome = state.query("settings", _NLS, sql.NLS_PARAMETERS, {}, remaining, SESSION)
     if outcome.rows is None:
-        state.sections["settings"].reason(outcome.reason)
+        section.reason(outcome.reason)
     for row in outcome.rows.values if outcome.rows else ():
         name = state.text(row["name"])
         session, database = (

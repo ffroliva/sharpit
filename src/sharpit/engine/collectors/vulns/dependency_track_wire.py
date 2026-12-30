@@ -17,7 +17,6 @@ from sharpit.engine.collectors.vulns.cvss import score_vector, severity_for
 from sharpit.engine.collectors.vulns.interpreter import (
     MAX_ALIASES,
     MAX_RAW_ALIASES,
-    MAX_REFERENCES,
     Finding,
     order_aliases,
 )
@@ -28,10 +27,11 @@ from sharpit.engine.collectors.vulns.provider_support import (
     number_field,
     pypi_coordinate,
     text_field,
+    web_addresses,
 )
 
 _PYPI = "pkg:pypi/"
-_URL = re.compile(r"https?://[^\s)\]>\"']+")
+_URL = re.compile(r"https?://[^\s)\]>\"']+", re.IGNORECASE)
 _ALIAS_FIELDS = ("cveId", "ghsaId", "sonatypeId", "osvId", "snykId", "vulnDbId")
 _STATES = ("EXPLOITABLE", "IN_TRIAGE", "FALSE_POSITIVE", "NOT_AFFECTED", "RESOLVED", "NOT_SET")
 _MAX_SUMMARY = 200
@@ -153,14 +153,8 @@ def _aliases(raw: Any, alternate: str | None, vuln_id: str) -> list[str]:
 
 
 def _references(text: str | None, attribution: str | None) -> list[str]:
-    first = [attribution] if attribution is not None and attribution.startswith("http") else []
-    urls: Iterable[str] = (match.group() for match in _URL.finditer(text or ""))
-    distinct: dict[str, None] = dict.fromkeys(first)
-    for url in urls:
-        if len(distinct) >= MAX_REFERENCES:
-            break
-        distinct[url] = None
-    return list(distinct)
+    urls = (match.group() for match in _URL.finditer(text or ""))
+    return list(web_addresses((attribution, *urls)))
 
 
 def _score(vulnerability: dict[str, Any]) -> tuple[float | None, str | None]:

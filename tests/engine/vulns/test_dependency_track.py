@@ -411,15 +411,26 @@ CUT = "the project's components or findings were not read in full"
 FULL_PAGE = [component(f"pkg:pypi/other-{n}@1") for n in range(500)]
 
 
-# without a usable count, only a page with nothing new shows that the list has ended
-@pytest.mark.parametrize(("total", "requests"), [(501, 3), (None, 4), ("0", 4), ("3", 4), ("-1", 4), ("many", 4)])
+# without a usable count, only a page with nothing new shows that the list has ended;
+# a numeric count below the received items still reads the remaining pages and reports PARTIAL
+@pytest.mark.parametrize(
+    ("total", "requests", "status"),
+    [
+        (501, 3, "SCANNED"),
+        (None, 4, "SCANNED"),
+        ("0", 4, "PARTIAL"),
+        ("3", 4, "PARTIAL"),
+        ("-1", 4, "SCANNED"),
+        ("many", 4, "SCANNED"),
+    ],
+)
 def test_a_second_component_page_is_read_whatever_the_first_total_says(
-    total: object, requests: int, serve: Serve, scan: Scan
+    total: object, requests: int, status: str, serve: Serve, scan: Scan
 ) -> None:
     pages = [items(FULL_PAGE, total), items([component()], total)]
     server = serve(DependencyTrack(pages, [items([], 0)]))
     report = scan(server)
-    assert report["scan"]["status"] == "SCANNED"
+    assert report["scan"]["status"] == status
     assert len(server.requests) == requests
 
 
@@ -462,13 +473,21 @@ def test_findings_are_read_once_although_a_server_repeats_its_pages(serve: Serve
     assert len(ids(report)) == 150
 
 
-@pytest.mark.parametrize(("count", "total"), [(200, 250), (200, None), (200, "0"), (3, 4)])
-def test_a_cut_finding_list_is_partial(count: int, total: object, serve: Serve, scan: Scan) -> None:
+@pytest.mark.parametrize(
+    ("count", "total", "cause"),
+    [
+        (200, 250, ""),
+        (200, None, ""),
+        (200, "0", " (the server returned more items than its count)"),
+        (3, 4, ""),
+    ],
+)
+def test_a_cut_finding_list_is_partial(count: int, total: object, cause: str, serve: Serve, scan: Scan) -> None:
     listed = [finding(f"CVE-2026-{n:04}") for n in range(count)]
     server = serve(DependencyTrack([items([component()], 1)], [items(listed, total)]))
     report = scan(server, limits={"MAX_ADVISORIES": "1000"})
     assert report["scan"]["status"] == "PARTIAL"
-    assert report["scan"]["message"] == f"Scan completed against {NAME}, but {CUT}."
+    assert report["scan"]["message"] == f"Scan completed against {NAME}, but {CUT}{cause}."
     assert row(report)["assessment"]["queryComplete"] is False
 
 
@@ -518,6 +537,24 @@ def test_a_count_that_changes_between_two_pages_is_partial(kind: str, serve: Ser
     assert report["scan"]["status"] == "PARTIAL"
     assert report["scan"]["message"] == (
         f"Scan completed against {NAME}, but {CUT} (the server's count changed between two pages)."
+    )
+
+
+@pytest.mark.parametrize("kind", ["component", "finding"])
+def test_more_items_than_total_count_is_partial_with_cause(kind: str, serve: Serve, scan: Scan) -> None:
+    dt = DependencyTrack([items([component()], 1)], [items([], 0)])
+    two = (
+        [component(), component("pkg:pypi/other@1.0.0")]
+        if kind == "component"
+        else [finding("CVE-2026-0001"), finding("CVE-2026-0002")]
+    )
+    dt.pages[kind] = [items(two, 1), items([], 1)]
+    server = serve(dt)
+    report = scan(server)
+    assert report["scan"]["status"] == "PARTIAL"
+    assert row(report)["assessment"]["queryComplete"] is False
+    assert report["scan"]["message"] == (
+        f"Scan completed against {NAME}, but {CUT} (the server returned more items than its count)."
     )
 
 
@@ -768,6 +805,17 @@ def test_references_come_from_the_attribution_and_the_text(serve: Serve, scan: S
     shown = [found["references"] for found in row(report)["vulnerabilities"]]
     assert [len(urls) for urls in shown] == [20, 0]
     assert shown[0][:3] == ["https://example.org/first", "https://example.org/a", "https://example.org/0"]
+
+
+def test_attribution_reference_url_uses_http_or_https_scheme_case_insensitively(serve: Serve, scan: Scan) -> None:
+    listed = [
+        finding("CVE-2026-0001", attribution={"referenceUrl": "http:not-a-url"}),
+        finding("CVE-2026-0002", attribution={"referenceUrl": "HTTPS://example.com/advisory"}),
+    ]
+    report = scan(serve(DependencyTrack([items([component()], 1)], [items(listed, 2)])))
+    by_id = {found["id"]: found["references"] for found in row(report)["vulnerabilities"]}
+    assert by_id["CVE-2026-0001"] == []
+    assert by_id["CVE-2026-0002"] == ["HTTPS://example.com/advisory"]
 
 
 # --- EPSS ------------------------------------------------------------------------------------------------------------

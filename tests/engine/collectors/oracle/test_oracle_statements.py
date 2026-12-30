@@ -195,6 +195,15 @@ def test_a_sql_area_that_timed_out_is_not_called_inaccessible() -> None:
     )
 
 
+def test_container_fallback_marks_sqlstats_readable_and_records_v_sql_denied() -> None:
+    current = _collect(ORDERS[:1], DENIED, DENIED)
+    capabilities = {cap["source"]: cap["readability"] for cap in data_source(current)["capabilities"]}
+    assert len(current.statements) == 1
+    assert capabilities["SYS.V_$SQLSTATS"] == "READABLE"
+    assert capabilities["SYS.V_$SQL"] == "DENIED"
+    assert capabilities["SYS.V_$SQLAREA"] == "DENIED"
+
+
 # ported: OracleInsightServiceTests.degradesGracefullyForTier1UserAndSkipsUserViewsWhenLoginDiffersFromCurrentSchema
 @pytest.mark.parametrize(
     ("errors", "status", "granted"),

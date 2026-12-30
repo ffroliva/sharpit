@@ -213,10 +213,32 @@ def test_a_view_that_ran_out_of_time_is_not_called_inaccessible(context: dict[st
 
 
 def test_quotas_that_were_not_read_fail_the_section() -> None:
-    section = _section(_collect(OWNER | {sql.USER_TABLESPACES_QUOTAS: TIMEOUT}))
+    section = _section(_collect(OWNER | {sql.USER_TABLESPACES_QUOTAS: TIMEOUT, sql.UNDO_INTERVALS: DENIED}))
     assert section["status"] == "FAILED"
     assert "while reading SYS.USER_TABLESPACES" in section["reason"]
     assert "showing" not in section["reason"].lower()
+
+
+@pytest.mark.parametrize(
+    ("answers", "context"),
+    [
+        ({sql.DBA_TABLESPACES_METRICS: DENIED}, SPLIT),
+        ({sql.DBA_TABLESPACES_METRICS: TIMEOUT}, SPLIT),
+        (OWNER | {sql.USER_TABLESPACES_QUOTAS: TIMEOUT}, None),
+    ],
+    ids=["denied-split", "timed-out-split", "failed-quotas"],
+)
+def test_readable_undo_makes_storage_available_when_tablespaces_failed_or_skipped(
+    answers: dict[str, Any], context: dict[str, str] | None
+) -> None:
+    options = {} if context is None else {"context": context}
+    current = _collect(answers, **options)
+    current.sections["storage"].row_count = len(current.tablespaces) + len(current.undo_intervals)
+    section = _section(current)
+    assert section["status"] == "AVAILABLE"
+    assert section["rowCount"] == 1
+    assert len(current.undo_intervals) == 1
+    assert section["reason"] is not None
 
 
 def test_a_lost_connection_on_tablespaces_does_not_claim_a_quota_fallback() -> None:

@@ -392,6 +392,15 @@ def test_vuln_id_is_url_encoded(no_side_effects):
     assert opener.requests[0].full_url == "http://osv.test/v1/vulns/A%20B%2FC%3F"
 
 
+@pytest.mark.parametrize("bad_id", [".", "..", "", "   "])
+def test_vuln_refuses_invalid_advisory_ids_before_request(no_side_effects, bad_id: str):
+    opener = replies((200, '{"id":"should-not-run"}'))
+    mirror = OsvClient("https://osv.internal/mirror/", 1.0, opener=opener)
+    with pytest.raises(OsvError):
+        mirror.vuln(bad_id)
+    assert opener.requests == []
+
+
 # ported: OsvVulnerabilityScannerTests.degradesToPartialInsteadOfErrorWhenOneOfSeveralAdvisoryFetchesFails
 # ported: OsvVulnerabilityScannerTests.degradesToPartialInsteadOfThrowingWhenAnAdvisoryResponseIsMalformedJson
 @pytest.mark.parametrize(

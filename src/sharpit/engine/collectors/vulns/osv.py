@@ -227,6 +227,8 @@ class OsvClient:
 
     def vuln(self, id: str, deadline: ScanDeadline | None = None) -> dict[str, Any]:
         """``GET /v1/vulns/{id}``; any failure, or a body that is not a JSON object, raises ``OsvError``."""
+        if id.strip() in ("", ".", ".."):  # quote() leaves dots alone, and urljoin would leave the folder
+            raise OsvError("Invalid OSV advisory id")
         url = urllib.parse.urljoin(self._base_uri, "v1/vulns/" + urllib.parse.quote(id, safe=""))
         try:
             budget = deadline.request_budget(self._timeout) if deadline is not None else None

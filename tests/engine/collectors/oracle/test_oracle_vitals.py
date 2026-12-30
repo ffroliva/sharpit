@@ -246,7 +246,7 @@ def test_settings_cut_at_the_limit_are_truncated() -> None:
     nls = {sql.NLS_PARAMETERS: (NLS, [("NLS_SORT", "BINARY", "BINARY"), ("NLS_COMP", "BINARY", "BINARY")])}
     current = _collect(nls, limits=RowLimits(max_settings=2))
     assert _section(current, "settings")["truncated"] is True
-    assert [setting["name"] for setting in current.settings] == ["statistics_level", "open_cursors", "NLS_SORT"]
+    assert [setting["name"] for setting in current.settings] == ["statistics_level", "open_cursors"]
 
 
 def test_nls_settings_use_the_remaining_settings_budget() -> None:
@@ -259,6 +259,22 @@ def test_nls_settings_use_the_remaining_settings_budget() -> None:
 
 def test_settings_within_the_limit_are_not_truncated() -> None:
     assert _section(_collect(), "settings")["truncated"] is False
+
+
+def test_nls_does_not_exceed_max_settings_and_marks_exact_boundary_truncated() -> None:
+    params = _parameters(("statistics_level", "TYPICAL"), ("open_cursors", "300"))
+    nls_one = {sql.NLS_PARAMETERS: (NLS, [("NLS_SORT", "BINARY", "BINARY")])}
+    current = _collect(params | nls_one, limits=RowLimits(max_settings=2))
+    source = data_source(current)
+    section = _section(current, "settings")
+    assert [setting["name"] for setting in current.settings] == ["statistics_level", "open_cursors"]
+    assert section["truncated"] is True
+    assert source["truncated"] is True
+
+    nls_empty = {sql.NLS_PARAMETERS: (NLS, [])}
+    exact = _collect(params | nls_empty, limits=RowLimits(max_settings=2))
+    assert [setting["name"] for setting in exact.settings] == ["statistics_level", "open_cursors"]
+    assert _section(exact, "settings")["truncated"] is False
 
 
 def test_denied_parameters_leave_the_settings_of_the_session() -> None:

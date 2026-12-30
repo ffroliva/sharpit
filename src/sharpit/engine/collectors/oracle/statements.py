@@ -54,6 +54,9 @@ def _read(state: State, schema: str) -> Rows | None:
         denied = whole.denied and area.denied
         state.give_up("statements", Outcome(None, denied, whole.reason), _STATS, _CURSORS)
         return None
+    state.record_capability(
+        _CURSORS, SCHEMA, "DENIED", f"Object {_CURSORS} is missing or inaccessible to the connected account."
+    )
     section.scope = CONTAINER
     if not area.denied:
         section.reason(area.reason)

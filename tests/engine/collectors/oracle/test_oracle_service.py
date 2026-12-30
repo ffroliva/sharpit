@@ -542,16 +542,35 @@ def test_a_copy_that_cannot_be_read_does_not_stand_for_its_engine() -> None:
 
 @pytest.mark.parametrize(("count", "status", "cut"), [(32, "READ", False), (33, "PARTIAL", True)])
 def test_at_most_32_engines_are_looked_at(count: int, status: str, cut: bool) -> None:
-    server = _server()
-    engine = double._engine(server)
+    server, extra_server = _server(), _server()
+    engine, extra = double._engine(server), double._engine(extra_server)
     asyncio.run(_warm(server, engine))
-    other = SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))  # it would be named, if it were looked at
-    engines = [*[engine] * 32, other][:count]
+    asyncio.run(_warm(extra_server, extra))
+    engines = [*[engine] * 32, extra][:count]
     report = _read(_ctx(*((f"db{number}", each) for number, each in enumerate(engines))))
     limit = "Datasource collection is limited to 32 targets."
     assert (report["status"], report["truncated"]) == (status, cut)
     assert report["limitations"] == ([limit] if cut else [])
     assert report["diagnostics"] == []
+    assert extra_server.log == []
+
+
+def test_non_oracle_engines_do_not_consume_the_32_target_limit() -> None:
+    server = _server()
+    oracle_engine = double._engine(server)
+    asyncio.run(_warm(server, oracle_engine))
+    pg = SimpleNamespace(dialect=SimpleNamespace(name="postgresql", is_async=False))
+
+    mixed = _read(_ctx(*((f"pg{i}", pg) for i in range(32)), ("orders", oracle_engine)))
+    assert (mixed["status"], mixed["dataSourcesRead"], mixed["truncated"]) == ("READ", 1, False)
+    assert [source["name"] for source in mixed["dataSources"]] == ["orders"]
+    assert mixed["limitations"] == []
+    assert len(mixed["diagnostics"]) == 32
+
+    only_pg = _read(_ctx(*((f"pg{i}", pg) for i in range(33))))
+    assert (only_pg["status"], only_pg["dataSources"], only_pg["limitations"]) == ("DISABLED", [], [])
+    assert only_pg["truncated"] is False
+    assert len(only_pg["diagnostics"]) == 33
 
 
 # --- time ------------------------------------------------------------------------------------------------------------

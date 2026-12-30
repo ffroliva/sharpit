@@ -465,3 +465,49 @@ def test_a_planted_secret_in_a_dispatch_name_never_reaches_the_report(
     output = json.dumps(service_for(lambda: inputs_of(app)).scan())
     assert "middleware checks:" in output
     assert PLANTED_SECRET not in output
+
+
+def test_adding_first_and_removing_last_public_ai_route_are_verified_changes(
+    service_for: Callable[..., SecurityService], inputs_of: Callable[..., Inputs], tmp_path: Path
+) -> None:
+    source = tmp_path / "app.py"
+    source.write_text("", encoding="utf-8")
+    current = [_app("GET /items")]
+    service = service_for(lambda: inputs_of(current[0], source))
+
+    first = service.scan()
+    assert first["scan"]["status"] == "SCANNED"
+
+    current[0] = _app("GET /items", "POST /chat")
+    second = service.scan()
+    assert second["scan"]["status"] == "SCANNED"
+    added = second["violationDetails"]["changes"]
+    assert added["complete"] is True
+    assert added["newCount"] == 1
+    assert added["unverifiedCount"] == 0
+
+    current[0] = _app("GET /items")
+    third = service.scan()
+    assert third["scan"]["status"] == "SCANNED"
+    removed = third["violationDetails"]["changes"]
+    assert removed["complete"] is True
+    assert removed["resolvedCount"] == 1
+    assert removed["unverifiedCount"] == 0
+
+
+def test_opaque_mount_without_ai_routes_keeps_sec_ai_001_unverified(
+    service_for: Callable[..., SecurityService], inputs_of: Callable[..., Inputs], tmp_path: Path
+) -> None:
+    source = tmp_path / "app.py"
+    source.write_text("", encoding="utf-8")
+    first_app = _app("GET /items")
+    first_app.router.routes.append(Mount("/legacy", app=Wrapper(FastAPI())))
+    current = [first_app]
+    service = service_for(lambda: inputs_of(current[0], source))
+
+    service.scan()
+    current[0] = _app("GET /items", "POST /chat")
+    changes = service.scan()["violationDetails"]["changes"]
+    ai_change = next(entry for entry in changes["rules"] if entry["ruleId"] == RULE)
+    assert changes["complete"] is False
+    assert ai_change == {"ruleId": RULE, "newCount": 0, "resolvedCount": 0, "unverifiedCount": 1}

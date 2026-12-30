@@ -302,6 +302,39 @@ def test_an_index_of_another_schema_does_not_get_the_numbers_of_a_namesake() -> 
     assert (index["segmentBytes"], index["totalAccessCount"], index["rowLockWaits"]) == (None, None, None)
 
 
+def test_cross_schema_index_emits_index_owner_as_schema_name() -> None:
+    ctx = {"current_schema": "APP_SCHEMA", "session_user": "APP_SCHEMA", "con_id": "3"}
+    current = _collect({sql.INDEXES_CATALOG: (INDEX, [_index(schema_name="OTHER_OWNER")])}, context=ctx)
+    assert current.indexes[0]["schemaName"] == "OTHER_OWNER"
+
+
+@pytest.mark.parametrize("error", [DENIED, TIMEOUT], ids=["denied", "timed-out"])
+def test_readable_indexes_make_vital_signs_available_after_vitals_had_no_rows(error: Exception) -> None:
+    from sharpit.engine.collectors.oracle import sql_vitals, vitals  # noqa: PLC0415
+
+    denied_vitals = {
+        sql_vitals.PARAMETERS: error,
+        sql_vitals.NLS_PARAMETERS: error,
+        sql_vitals.INSTANCE_INFO: error,
+        sql_vitals.CONTAINER_INFO: error,
+        sql_vitals.RESOURCE_LIMITS: error,
+        sql_vitals.TIME_MODEL_CONTAINER: error,
+        sql_vitals.SYSSTAT_CONTAINER: error,
+        sql_vitals.SGA_INFO: error,
+        sql_vitals.PGA_STAT: error,
+        sql_vitals.SCHEMA_INVALID_OBJECTS: error,
+    }
+    current = state(FakeOracleConnection(denied_vitals | ANSWERS))
+    vitals.collect(current)
+    objects.collect(current)
+    current.sections["vital-signs"].row_count = len(current.vital_signs) + len(current.time_model)
+    section = _section(current, "vital-signs")
+    assert section["status"] == "AVAILABLE"
+    assert section["rowCount"] == 1
+    assert len(current.vital_signs) == 1
+    assert current.vital_signs[0]["id"] == "schema_unusable_indexes"
+
+
 @pytest.mark.parametrize(
     ("changes", "organization"),
     [({"temporary": "Y"}, "TEMPORARY"), ({"iot_type": "IOT"}, "IOT"), ({}, "HEAP")],
