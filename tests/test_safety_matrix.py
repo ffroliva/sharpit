@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import inspect
 import json
 import logging
+import os
 import re
 import secrets
 import sys
@@ -27,7 +27,7 @@ from fastapi.testclient import TestClient
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 import safety
-from conftest import _PATH_PARAMS, SideEffectGuard, get_paths
+from conftest import _PATH_PARAMS, SideEffectGuard, _snapshot, get_paths
 from fastapi import FastAPI
 from sharpit import install
 from sharpit.engine.guard import (
@@ -380,13 +380,32 @@ def _seed_state_dir(tmp_path_factory: pytest.TempPathFactory, state_files: dict[
 
 
 ReadOnlyFactory = Callable[[str, str, SideEffectGuard], TestClient]
+_ACTIVE_READ_ONLY: ReadOnlyFactory | None = None
+
+
+@pytest.fixture(scope="module")
+def _sweep_cwd(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    """Run no_side_effects sweeps in an empty cwd so each test does not walk the checkout twice; verify the checkout
+    once around the module."""
+    repo_root = Path.cwd()
+    before = _snapshot(repo_root)
+    cwd = tmp_path_factory.mktemp("sharpit-cwd")
+    os.chdir(cwd)
+    try:
+        yield cwd
+    finally:
+        os.chdir(repo_root)
+        after = _snapshot(repo_root)
+        changed = [p for p in sorted(before.keys() | after.keys()) if before.get(p, "absent") != after.get(p, "absent")]
+        assert not changed, f"checkout changed during safety matrix: {changed}"
 
 
 @pytest.fixture(scope="module")
 def read_only_client(
-    tmp_path_factory: pytest.TempPathFactory, _state_files: dict[str, bytes]
+    tmp_path_factory: pytest.TempPathFactory, _state_files: dict[str, bytes], _sweep_cwd: Path
 ) -> Iterator[ReadOnlyFactory]:
     """One entered read-only app per (scope, panel) so 76 action-denial cases share one global and one per-panel app."""
+    global _ACTIVE_READ_ONLY
     with ExitStack() as stack:
         clients: dict[tuple[str, str | None], tuple[TestClient, Path]] = {}
 
@@ -408,9 +427,15 @@ def read_only_client(
             guard.watch_state_dir(state_dir)
             return client
 
-        yield get
+        previous = _ACTIVE_READ_ONLY
+        _ACTIVE_READ_ONLY = get
+        try:
+            yield get
+        finally:
+            _ACTIVE_READ_ONLY = previous
 
 
+@pytest.mark.usefixtures("read_only_client")
 @pytest.mark.parametrize("scope", ["global", "panel"])
 @pytest.mark.parametrize(("panel", "method", "path", "body"), ALL_WRITES, ids=[f"{w[0]}-{w[1]}" for w in ALL_WRITES])
 def test_read_only_denies_panel_actions(
@@ -420,10 +445,9 @@ def test_read_only_denies_panel_actions(
     path: str,
     body: Any,
     scope: str,
-    read_only_client: ReadOnlyFactory | None = None,
 ):
-    if read_only_client is not None:
-        resp = read_only_client(scope, panel, no_side_effects).request(method, path, json=body)
+    if _ACTIVE_READ_ONLY is not None:
+        resp = _ACTIVE_READ_ONLY(scope, panel, no_side_effects).request(method, path, json=body)
     else:
         no_side_effects.unblock_network()  # the Windows Proactor loop TestClient starts connects a self-pipe socketpair
         options: dict[str, Any] = {"read_only": True} if scope == "global" else {"panels": {panel: {"read_only": True}}}
@@ -847,11 +871,15 @@ def _get_problem(path: str, resp: httpx.Response) -> str | None:
 
 SweepEntry = tuple[FastAPI, TestClient, Callable[[], list[str]]]
 SweepFactory = Callable[[str, str, SideEffectGuard], SweepEntry]
+_ACTIVE_SWEEP: SweepFactory | None = None
 
 
 @pytest.fixture(scope="module")
-def sweep_client(tmp_path_factory: pytest.TempPathFactory, _state_files: dict[str, bytes]) -> Iterator[SweepFactory]:
+def sweep_client(
+    tmp_path_factory: pytest.TempPathFactory, _state_files: dict[str, bytes], _sweep_cwd: Path
+) -> Iterator[SweepFactory]:
     """One entered sample app per (sweep kind, variant): avoids 288 app/TestClient builds and redundant cwd walks."""
+    global _ACTIVE_SWEEP
     with ExitStack() as stack:
         clients: dict[tuple[str, str], tuple[FastAPI, TestClient, Callable[[], list[str]], Path]] = {}
 
@@ -873,19 +901,20 @@ def sweep_client(tmp_path_factory: pytest.TempPathFactory, _state_files: dict[st
             guard.watch_state_dir(state_dir)
             return app, client, ran
 
-        yield get
+        previous = _ACTIVE_SWEEP
+        _ACTIVE_SWEEP = get
+        try:
+            yield get
+        finally:
+            _ACTIVE_SWEEP = previous
 
 
+@pytest.mark.usefixtures("sweep_client")
 @pytest.mark.parametrize("variant", SWEEPS)
 @pytest.mark.parametrize("path", GET_PATHS)
-def test_every_get_no_side_effects(
-    no_side_effects: SideEffectGuard,
-    path: str,
-    variant: str,
-    sweep_client: SweepFactory | None = None,
-):
-    if sweep_client is not None:
-        _app, client, ran = sweep_client("get", variant, no_side_effects)
+def test_every_get_no_side_effects(no_side_effects: SideEffectGuard, path: str, variant: str):
+    if _ACTIVE_SWEEP is not None:
+        _app, client, ran = _ACTIVE_SWEEP("get", variant, no_side_effects)
         before = len(ran())
         if ("GET", path.removeprefix("/sharpit/api")) not in SWEEP_SOURCE_READ_EXEMPT:
             no_side_effects.watch_sources(EXAMPLES)  # spec §4.4: a sharpit GET never opens the app's source
@@ -943,16 +972,12 @@ def _assert_mcp_read_answer(
     assert ran()[before:] == []
 
 
+@pytest.mark.usefixtures("sweep_client")
 @pytest.mark.parametrize("variant", SWEEPS)
 @pytest.mark.parametrize("tool", MCP_TOOLS)
-def test_every_mcp_tool_no_side_effects(
-    no_side_effects: SideEffectGuard,
-    tool: str,
-    variant: str,
-    sweep_client: SweepFactory | None = None,
-):
-    if sweep_client is not None:
-        app, client, ran = sweep_client("mcp", variant, no_side_effects)
+def test_every_mcp_tool_no_side_effects(no_side_effects: SideEffectGuard, tool: str, variant: str):
+    if _ACTIVE_SWEEP is not None and tool not in LANES.tool_args:
+        app, client, ran = _ACTIVE_SWEEP("mcp", variant, no_side_effects)
         before = len(ran())
         if ("mcp", tool) not in SWEEP_SOURCE_READ_EXEMPT:
             no_side_effects.watch_sources(EXAMPLES)  # spec §4.4: a sharpit MCP read never opens the app's source
@@ -1051,6 +1076,10 @@ def test_metrics_detail_400_for_another_reason_fails_the_sweep() -> None:
     assert _get_problem(METRICS_DETAIL, resp) is not None
 
 
+def _declared_usefixtures(fn: Any) -> list[str]:
+    return [arg for mark in getattr(fn, "pytestmark", ()) if mark.name == "usefixtures" for arg in mark.args]
+
+
 def test_sweeps_reuse_apps_and_entered_clients(
     request: pytest.FixtureRequest, no_side_effects: SideEffectGuard, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1089,32 +1118,28 @@ def test_sweeps_reuse_apps_and_entered_clients(
     monkeypatch.setattr(sys.modules[__name__], "_sweep_app", count_sweep)
     monkeypatch.setattr(sys.modules[__name__], "install", count_install)
 
-    get_extra = [
-        request.getfixturevalue(name) for name in list(inspect.signature(test_every_get_no_side_effects).parameters)[3:]
-    ]
+    for name in _declared_usefixtures(test_every_get_no_side_effects):
+        request.getfixturevalue(name)
     for path in ("/sharpit/api/overview", "/sharpit/api/panels"):
-        test_every_get_no_side_effects(no_side_effects, path, "plain", *get_extra)
+        test_every_get_no_side_effects(no_side_effects, path, "plain")
         no_side_effects.unwatch_sources()
     get_builds = sweep_builds
 
-    mcp_extra = [
+    for name in _declared_usefixtures(test_every_mcp_tool_no_side_effects):
         request.getfixturevalue(name)
-        for name in list(inspect.signature(test_every_mcp_tool_no_side_effects).parameters)[3:]
-    ]
     for tool in MCP_TOOLS[:2]:
-        test_every_mcp_tool_no_side_effects(no_side_effects, tool, "plain", *mcp_extra)
+        test_every_mcp_tool_no_side_effects(no_side_effects, tool, "plain")
         no_side_effects.unwatch_sources()
     mcp_builds = sweep_builds - get_builds
 
-    ro_extra = [
+    for name in _declared_usefixtures(test_read_only_denies_panel_actions):
         request.getfixturevalue(name)
-        for name in list(inspect.signature(test_read_only_denies_panel_actions).parameters)[6:]
-    ]
     for panel, method, path, body in ALL_WRITES[:2]:
-        test_read_only_denies_panel_actions(no_side_effects, panel, method, path, body, "global", *ro_extra)
+        test_read_only_denies_panel_actions(no_side_effects, panel, method, path, body, "global")
     ro_installs = install_calls
 
     assert disabled_entries == 1
     assert get_builds <= 1
     assert mcp_builds <= 1
     assert ro_installs <= 1
+    assert Path.cwd() != Path(__file__).resolve().parents[1]
