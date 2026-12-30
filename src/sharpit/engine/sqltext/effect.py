@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from collections.abc import Set as AbstractSet
 from typing import Literal, NamedTuple
 
@@ -214,26 +214,31 @@ def _starts_write(tokens: list[str], at: int) -> bool:
     return at + 1 < len(tokens) and tokens[at] in _CTE_WRITE and tokens[at + 1] not in _NOT_WRITE_TARGET
 
 
+def _groups(tokens: list[str], at: int) -> Iterator[tuple[int, int]]:
+    """Where each outermost group from ``at`` on opens and closes. One that never closes ends behind the last token."""
+    depth = start = 0
+    for i in range(at, len(tokens)):
+        if tokens[i] == "(":
+            depth += 1
+            start = i if depth == 1 else start
+        elif tokens[i] == ")":
+            depth -= 1
+            if depth == 0:
+                yield start, i
+    if depth > 0:
+        yield start, len(tokens)
+
+
 def _with_writes(tokens: list[str]) -> bool:
     """Whether a ``WITH`` statement runs a write in a CTE body or as its main statement."""
     base = next((i for i, part in enumerate(tokens) if part != "("), len(tokens))
-    depth, in_body = base, False
-    for i in range(base, len(tokens)):
-        part = tokens[i]
-        if part == "(":
-            depth += 1
-            if depth == base + 1 and tokens[i - 1] in {"as", "materialized"}:
-                in_body = True
-                if _starts_write(tokens, i + 1):
-                    return True
-        elif part == ")":
-            depth -= 1
-            if depth == base and in_body:
-                in_body = False
-                if _starts_write(tokens, i + 1):
-                    return True
-                if tokens[i + 1 : i + 2] != [","]:
-                    return False
+    for start, end in _groups(tokens, base):
+        if tokens[start - 1] not in {"as", "materialized"}:
+            continue
+        if _starts_write(tokens, start + 1) or _starts_write(tokens, end + 1):
+            return True
+        if tokens[end + 1 : end + 2] != [","]:
+            return False
     return False
 
 
