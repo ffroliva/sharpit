@@ -379,6 +379,17 @@ class SideEffectsStore:
         self._folded += count
         other_row.add(row, request_id=None, clock=self._clock)
 
+    def _make_room(self, row: Mapping[str, object], sensor: str, kind: str, count: int) -> bool:
+        """Whether a new row fits below the caps; when it does not, ``row`` is counted where it belongs."""
+        while self._at_cap(sensor):
+            if _stands_alone(row):
+                self._fold_other(row, sensor, kind, count)
+                return False
+            if not self._evict_unconfirmed():
+                self._unconfirmed_past_cap += count
+                return False
+        return True
+
     def _aggregate(self, row: Mapping[str, object]) -> None:
         sensor = str(row.get("sensor") or row.get("source") or "processes")
         default_kind = _DEFAULT_KIND.get(sensor, "command")
@@ -408,14 +419,8 @@ class SideEffectsStore:
             existing.add(row, req_id_str, clock=self._clock)
             return
 
-        if self._at_cap(sensor):
-            if _stands_alone(row):
-                self._fold_other(row, sensor, kind, count)
-                return
-            while self._at_cap(sensor):
-                if not self._evict_unconfirmed():
-                    self._unconfirmed_past_cap += count
-                    return
+        if not self._make_room(row, sensor, kind, count):
+            return
 
         new_row = Row(key)
         new_row.add(row, req_id_str, clock=self._clock)

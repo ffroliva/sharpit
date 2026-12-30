@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import pytest
@@ -349,3 +350,16 @@ def test_a_limit_that_the_text_shows_is_never_called_unlimited(sql: str) -> None
     for _ in range(2):
         run.request("/api/widgets", _select(sql, 600))
     assert "without a row limit" not in run.only()["sentence"]
+
+
+def test_a_long_gap_after_a_limit_word_is_read_in_linear_time():
+    # the two gaps around the bracket shared one run of spaces: 40,000 of them took seconds
+    started = time.process_time()
+    found = large_result_set._LIMIT_WORD.search("SELECT a FROM t WHERE limit" + " " * 40_000 + "x")
+    assert found is None
+    assert time.process_time() - started < 0.5
+
+
+@pytest.mark.parametrize("text", ["limit 5", "limit(5", "LIMIT ( ?", "top  (  10", "limit\n:n", "FETCH  NEXT"])
+def test_a_limit_word_is_found_with_and_without_a_bracket(text: str):
+    assert large_result_set._LIMIT_WORD.search(text)
