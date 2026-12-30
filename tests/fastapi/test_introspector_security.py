@@ -556,3 +556,85 @@ def test_https_only_false_flag_is_read_from_keyword_only():
     assert "https_only_false" in lax
     assert "same_site_none" not in lax
     assert secret not in shown  # no option value, secret_key included, appears in the facts
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["include_router", "router_nested", "app_with_router", "mounted_app_with_router", "mounted_include_router"],
+)
+def test_inherited_security_dependency_reports_scheme_urls_and_auth(kind: str):
+    oauth2 = OAuth2PasswordBearer(tokenUrl="http://auth.example.com/token")
+    router = APIRouter()
+    router.get("/items")(lambda: "items")
+    if kind == "include_router":
+        app = FastAPI()
+        app.include_router(router, dependencies=[Depends(oauth2)])
+    elif kind == "router_nested":
+        parent = APIRouter(dependencies=[Depends(oauth2)])
+        parent.include_router(router)
+        app = FastAPI()
+        app.include_router(parent)
+    elif kind == "app_with_router":
+        app = FastAPI(dependencies=[Depends(oauth2)])
+        app.include_router(router)
+    elif kind == "mounted_app_with_router":
+        sub = FastAPI(dependencies=[Depends(oauth2)])
+        sub.include_router(router)
+        app = FastAPI()
+        app.mount("/sub", sub)
+    else:
+        sub = FastAPI()
+        sub.include_router(router, dependencies=[Depends(oauth2)])
+        app = FastAPI()
+        app.mount("/sub", sub)
+
+    intro = FastApiIntrospector(app, "/sharpit")
+    facts = intro.security_facts()
+    api_routes = [route for route in intro.api_model().routes if route.path.endswith("/items")]
+
+    assert any(url.field == "tokenUrl" and url.insecure for url in facts.scheme_urls)
+    assert [route.authentication_auto_error for route in api_routes] == [True]
+
+
+def test_overridden_and_optional_inherited_guards_stay_unknown_for_rest_api():
+    required = OAuth2PasswordBearer(tokenUrl="https://auth.example.com/token")
+    optional = OAuth2PasswordBearer(tokenUrl="https://auth.example.com/token", auto_error=False)
+
+    def wrapped(token: str = Depends(required)) -> str:
+        return token
+
+    r_overridden = APIRouter()
+    r_overridden.get("/overridden")(lambda: "o")
+    r_wrapped = APIRouter()
+    r_wrapped.get("/wrapped")(lambda: "w")
+    r_optional = APIRouter()
+    r_optional.get("/optional")(lambda: "opt")
+
+    app = FastAPI()
+    app.include_router(r_overridden, dependencies=[Depends(required)])
+    app.include_router(r_wrapped, dependencies=[Depends(wrapped)])
+    app.include_router(r_optional, dependencies=[Depends(optional)])
+    app.dependency_overrides[required] = lambda: "test-token"
+
+    auth = {route.path: route.authentication_auto_error for route in FastApiIntrospector(app).api_model().routes}
+    assert auth["/overridden"] is None
+    assert auth["/wrapped"] is None
+    assert auth["/optional"] is None
+
+
+def test_router_included_twice_keeps_public_and_guarded_routes_apart():
+    oauth2 = OAuth2PasswordBearer(tokenUrl="https://auth.example.com/token")
+    shared = APIRouter()
+    shared.get("/items")(lambda: "items")
+    app = FastAPI()
+    app.include_router(shared, prefix="/public")
+    app.include_router(shared, prefix="/private", dependencies=[Depends(oauth2)])
+
+    intro = FastApiIntrospector(app, "/sharpit")
+    sec_rows = {route.path: route.schemes for route in intro.security_model().routes}
+    api_rows = {route.path: route.authentication_auto_error for route in intro.api_model().routes}
+
+    assert sec_rows["/public/items"] == ()
+    assert len(sec_rows["/private/items"]) == 1
+    assert api_rows["/public/items"] is None
+    assert api_rows["/private/items"] is True
