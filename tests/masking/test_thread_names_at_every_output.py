@@ -70,8 +70,15 @@ def _mcp(tool: str, **arguments: str) -> Reader:
 
 
 def _log_stream(client: TestClient, _request: str, _group: str) -> Any:
-    lines = client.get(f"{API}/log-tail/stream").text.splitlines()
-    return [json.loads(line.removeprefix("data:")) for line in lines if line.startswith("data:") and "{" in line]
+    for _ in range(
+        50
+    ):  # reconnect as a browser does: a stalled runner can use up a stream's 50 ms before its first event
+        lines = client.get(f"{API}/log-tail/stream").text.splitlines()
+        if events := [
+            json.loads(line.removeprefix("data:")) for line in lines if line.startswith("data:") and "{" in line
+        ]:
+            return events
+    raise AssertionError("the log stream never sent the logged line")
 
 
 OUTPUTS: dict[str, Reader] = {
