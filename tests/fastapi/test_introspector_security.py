@@ -667,3 +667,17 @@ def test_frontend_route_security_priority_and_inherited_guard(tmp_path: Any):
     assert _verdict(guarded, "/admin/index.html") == ("authenticated", [], False)
     assert any(url.field == "tokenUrl" and url.insecure for url in guarded_intro.security_facts().scheme_urls)
     assert "fastapi.security.oauth2:OAuth2PasswordBearer" in {p.name for p in guarded_intro.providers()}
+
+
+def test_facts_of_a_dropped_row_do_not_pass_to_a_later_route():
+    """The facts of a row are kept under its ``id``, so every row has to live as long as they do."""
+    app = FastAPI()
+    for n in range(50):
+        app.add_api_route(f"/plain{n}", lambda: None)
+    inner = FastAPI()  # below a plain Starlette application: its dependencies do not count for this console
+    for n in range(50):
+        inner.add_api_route(f"/inner{n}", lambda: None, dependencies=[Depends(OAuth2PasswordBearer(f"token{n}"))])
+    app.mount("/outer", Starlette(routes=[Mount("/fast", inner)]))
+    introspector = FastApiIntrospector(app)
+    assert not any(route.schemes for route in introspector.security_model().routes)
+    assert introspector.security_facts().scheme_urls == ()
