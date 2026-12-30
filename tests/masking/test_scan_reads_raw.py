@@ -9,6 +9,7 @@ ambiguity check's read of the text with its backslashes removed (spec §3, r4). 
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from unittest import mock
@@ -365,7 +366,9 @@ def test_shared_surfaces_scan_and_render_each_input_once(monkeypatch: pytest.Mon
 
     monkeypatch.setattr(type(sqltext.LEXER), "scan", counted_scan)
     monkeypatch.setattr(errors, "render_error", counted_render)
+    for kept in ("_reads", "_passes", "_scans", "_renders"):  # what the tests before this one computed does not count
+        monkeypatch.setattr(sys.modules[__name__], kept, {})
     for name in ("log_handler_error-mysql", "exception_message-mysql", "trace_status-mysql"):
         assert_reads_raw(name, ALL_SURFACES[name], rows)
-    assert render_calls <= len(rows), f"errors.render_error ran {render_calls} times for {len(rows)} rows"
-    assert scan_calls <= len(rows) * 2, f"LEXER.scan ran {scan_calls} times for {len(rows)} rows"
+    assert 0 < render_calls <= len(rows), f"errors.render_error ran {render_calls} times for {len(rows)} rows"
+    assert 0 < scan_calls <= len(rows) * 2, f"LEXER.scan ran {scan_calls} times for {len(rows)} rows"

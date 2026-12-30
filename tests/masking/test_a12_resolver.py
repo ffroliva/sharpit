@@ -12,7 +12,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from tests.masking import resolver_plants
-from tests.masking.scratch_tree import plant_fails, run_node, shared_copy, worker_of
+from tests.masking.scratch_tree import plant_fails, run_node, shared_copy, stop_worker, worker_of
 
 from sharpit.engine.masking import MASK, Exposure, Masker
 from sharpit.engine.sqltext import Dialect, resolve, statement_text
@@ -183,3 +183,10 @@ def test_importing_a12_resolver_does_not_load_fastapi_adapter_or_corpus_gates() 
     assert loaded["fastapi_adapter"] is False, loaded
     assert loaded["gates_bite"] is False, loaded
     assert loaded["statement_surfaces"] is False, loaded
+
+
+def test_a_node_worker_is_ended_without_waiting_for_its_work(tmp_path: Path) -> None:
+    """An interrupted run leaves its worker busy: the clean-up must not wait for it."""
+    worker = worker_of(tmp_path / "src" / "sharpit")
+    stop_worker(tmp_path / "src" / "sharpit")
+    assert worker.returncode != 0, "the worker was left to finish by itself"

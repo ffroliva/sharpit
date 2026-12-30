@@ -309,6 +309,7 @@ def _mutant_worker_of(tree: Path) -> subprocess.Popen[str]:
 
 def _stop_mutant_worker(tree: Path) -> None:
     if worker := _mutant_workers.pop(tree, None):
+        worker.kill()  # it may be busy after an interrupt, and holds nothing to save
         worker.communicate()
 
 
@@ -464,6 +465,15 @@ def test_a_run_keeps_nothing_of_the_mutant_before_it(mutant_tree: Path) -> None:
     base, mutated = _kill(blank, mutant_tree, (7,))
     assert mutated > base
     assert _run_worker(mutant_tree, blank.surface, blank.gate, (7,)) == base
+
+
+def test_a_mutant_worker_is_ended_without_waiting_for_its_work(tmp_path: Path) -> None:
+    """An interrupted run leaves its worker busy: the clean-up must not wait for it."""
+    tree = tmp_path / "src" / "sharpit"
+    worker = _mutant_worker_of(tree)
+    _stop_mutant_worker(tree)
+    assert worker.returncode != 0, "the worker was left to finish by itself"
+    assert tree not in _mutant_workers
 
 
 def test_mutants_reuse_worker_processes_across_runs(mutant_tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:

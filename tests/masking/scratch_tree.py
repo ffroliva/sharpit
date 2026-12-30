@@ -41,7 +41,7 @@ def shared_copy(package: Path, copy: Path) -> Iterator[Path]:
     try:
         yield copy
     finally:
-        _stop_worker(copy)
+        stop_worker(copy)
     left, own = sources(copy), sources(package)
     changed = sorted(str(path) for path in left.keys() | own.keys() if left.get(path) != own.get(path))
     assert not changed, f"a planted build left its change in the shared copy: {changed}"
@@ -90,9 +90,10 @@ def worker_of(copy: Path) -> subprocess.Popen[str]:
     return _workers[copy]
 
 
-def _stop_worker(copy: Path) -> None:
+def stop_worker(copy: Path) -> None:
     if worker := _workers.pop(copy, None):
-        worker.communicate()  # closes its input, which ends it
+        worker.kill()  # it may be busy after an interrupt, and holds nothing to save
+        worker.communicate()
 
 
 def run_node(copy: Path, node: str) -> tuple[int, str]:
@@ -109,7 +110,7 @@ def run_node(copy: Path, node: str) -> tuple[int, str]:
     finally:
         limit.cancel()
     if not reply:
-        _stop_worker(copy)
+        stop_worker(copy)
     assert reply, f"the run of {node} ended its process"
     code, output, package = json.loads(reply)
     assert package is not None, output[-2000:]
