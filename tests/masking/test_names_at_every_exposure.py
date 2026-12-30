@@ -140,6 +140,49 @@ def test_a_secret_in_the_path_of_an_unreadable_alembic_file_is_hidden_in_the_rea
     assert (PASSWORD in reason) is (exposure == "FULL")
 
 
+ALEMBIC_FILES = {
+    "nothing there": ({}, "No Alembic configuration: "),
+    "another pyproject.toml": ({"pyproject.toml": "[tool.other]\n"}, "No Alembic configuration: "),
+    "ini without a section": ({"alembic.ini": "[other]\n"}, " has no [alembic] section"),
+    "ini without a location": ({"alembic.ini": "[alembic]\n"}, " sets no script_location"),
+    "pyproject.toml without a location": ({"pyproject.toml": "[tool.alembic]\n"}, " sets no script_location"),
+    "pyproject.toml in use": ({"pyproject.toml": "[tool.alembic]\nscript_location = '.'\n"}, "needs the config file "),
+}
+
+
+@pytest.mark.parametrize("exposure", EXPOSURES)
+@pytest.mark.parametrize("case", ALEMBIC_FILES)
+def test_a_secret_in_the_path_of_the_alembic_config_is_hidden(case: str, exposure: str, tmp_path: Path):
+    files, reason = ALEMBIC_FILES[case]
+    folder = tmp_path / f"password={PASSWORD}"
+    folder.mkdir()
+    for name, text in files.items():
+        (folder / name).write_text(text, encoding="utf-8")
+    app = FastAPI()
+    install(
+        app,
+        enabled="ON",
+        show_banner=False,
+        config_scan=False,
+        expose_values=exposure,
+        alembic_config=str(folder / "alembic.ini"),
+    )
+    client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000))
+    shown = client.get(API + "/alembic/migrations").text + client.get(API + "/panels").text
+    assert "configPath" in shown
+    assert reason in shown
+    assert (PASSWORD in shown) is (exposure == "FULL")
+
+
+@pytest.mark.parametrize("exposure", EXPOSURES)
+def test_an_ordinary_alembic_path_stays_readable(exposure: str, tmp_path: Path):
+    ini = tmp_path / "token-service" / "alembic.ini"
+    files = read_alembic_files(ini, Masker(Exposure(exposure), True))
+    pyproject = ini.with_name("pyproject.toml")
+    assert files.config_path == str(ini)
+    assert files.reason == f"No Alembic configuration: {ini} not found and no [tool.alembic] in {pyproject}"
+
+
 @pytest.mark.parametrize("exposure", EXPOSURES)
 def test_a_secret_in_the_text_of_an_advisor_is_hidden(exposure: str):
     masker = Masker(Exposure(exposure), True)
