@@ -28,9 +28,10 @@ _READ_FIRST = frozenset({"select", "with", "values", "show", "savepoint", "relea
 _WRITE_FIRST = frozenset(
     {"insert", "update", "delete", "merge", "replace", "truncate", "create", "alter", "drop", "grant", "revoke"}
 )
-_WRITE_ANYWHERE = frozenset({"insert", "delete", "merge", "into"})
-_NEVER_IN_A_READ = _WRITE_ANYWHERE | {"update", "for", "lock", "nextval", ";"}
+_CTE_WRITE = frozenset({"insert", "update", "delete", "merge", "replace"})
+_NEVER_IN_A_READ = _CTE_WRITE | {"into", "for", "lock", "nextval", ";"}
 _OPERATORS = frozenset({"=", "<", ">", "<=", ">=", "<>", "!=", "+", "-", "*", "/", "%", "%%", "||", "->", "->>"})
+_NOT_WRITE_TARGET = frozenset({"(", ")", ","}) | _OPERATORS
 # reserved words that no function can have as its name, unless a schema stands before it
 _OPENS_GROUP = frozenset({
     "select", "from", "where", "and", "or", "not", "in", "on", "having", "values", "as", "case", "when", "then", "else",
@@ -69,13 +70,13 @@ _STRING = rf"'(?:[^'\\%]|''|{_PERCENT})*+'"
 _BOUND = r"%\(\w+\)s(?!\w)|%s(?!\w)|\?"
 
 
-def _tokens_of(strings: str, bound: str, names: str) -> re.Pattern[str]:
+def _tokens_of(strings: str, bound: str, names: str, symbols: str = r"-+*/%<>=!|~&^@\#") -> re.Pattern[str]:
     return re.compile(
         rf"""{_GAP}(?:
             (?P<value>{bound}|{strings}|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?(?![\w$.]))
             |(?P<quoted>{names})
             |(?P<word>[^\W\d][\w$]*)
-            |(?P<symbol>::|(?:(?!{bound}|--|/\*)[-+*/%<>=!|~&^@\#])+|[(),.;])
+            |(?P<symbol>::|(?:(?!{bound}|--|/\*)[{symbols}])+|[(),.;])
             |(?P<end>\Z)
         )""",
         re.VERBOSE,
@@ -105,8 +106,8 @@ _RULES = {
         }),
         schema="pg_catalog",
     ),
-    Dialect.MYSQL_FAMILY: _Rules(  # "..." is a string or, by a server setting, a name: either only reads
-        _tokens_of(_STRING, _BOUND, rf'"(?:[^"\\%]|""|{_PERCENT})*+"|`(?:[^`%]|``|{_PERCENT})++`'),
+    Dialect.MYSQL_FAMILY: _Rules(  # "..." is a string or, by a server setting, a name; "#" starts a comment
+        _tokens_of(_STRING, _BOUND, rf'"(?:[^"\\%]|""|{_PERCENT})*+"|`(?:[^`%]|``|{_PERCENT})++`', r"-+*/%<>=!|~&^@"),
         _FUNCTIONS | {"now", "concat"},
         frozenset({
             "char", "decimal", "time", "signed", "unsigned", "date", "datetime", "json", "binary", "float", "double",
@@ -207,6 +208,35 @@ def _only_reads(tokens: list[str], rules: _Rules) -> bool:
     return not opened
 
 
+def _starts_write(tokens: list[str], at: int) -> bool:
+    while at < len(tokens) and tokens[at] == "(":
+        at += 1
+    return at + 1 < len(tokens) and tokens[at] in _CTE_WRITE and tokens[at + 1] not in _NOT_WRITE_TARGET
+
+
+def _with_writes(tokens: list[str]) -> bool:
+    """Whether a ``WITH`` statement runs a write in a CTE body or as its main statement."""
+    base = next((i for i, part in enumerate(tokens) if part != "("), len(tokens))
+    depth, in_body = base, False
+    for i in range(base, len(tokens)):
+        part = tokens[i]
+        if part == "(":
+            depth += 1
+            if depth == base + 1 and tokens[i - 1] in {"as", "materialized"}:
+                in_body = True
+                if _starts_write(tokens, i + 1):
+                    return True
+        elif part == ")":
+            depth -= 1
+            if depth == base and in_body:
+                in_body = False
+                if _starts_write(tokens, i + 1):
+                    return True
+                if tokens[i + 1 : i + 2] != [","]:
+                    return False
+    return False
+
+
 def statement_effect(sql: str, dialect: Dialect) -> Effect:
     """What ``sql`` does, as far as its text proves it. A statement over the scan limit is not read at all."""
     rules = _RULES.get(dialect)
@@ -222,11 +252,8 @@ def statement_effect(sql: str, dialect: Dialect) -> Effect:
         tokens.pop()
     if _only_reads(tokens, rules):
         return "read"
-    wrote = any(
-        part in _WRITE_ANYWHERE or (part == "update" and before not in {"for", "key"})
-        for before, part in zip(("", *tokens), tokens, strict=False)
-    )
-    return "write" if wrote and ";" not in tokens else "unknown"
+    wrote = ";" not in tokens and ("into" in tokens or (head == "with" and _with_writes(tokens)))
+    return "write" if wrote else "unknown"
 
 
 def remembered_effect(maxsize: int) -> Callable[[str, Dialect], Effect]:
