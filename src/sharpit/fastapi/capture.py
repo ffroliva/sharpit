@@ -146,13 +146,13 @@ def several_workers(environ: Mapping[str, str], argv: Sequence[str]) -> bool:
     return any(c.strip().isascii() and c.strip().isdecimal() and int(c) > 1 for c in counts)
 
 
-def _outcome(status: int | None, failed: bool, cancelled: bool, disconnected: bool) -> tuple[int, bool]:
+def _outcome(status: int | None, failed: bool, cancelled: bool, client_left: bool) -> tuple[int, bool]:
     """The recorded status and error flag of a finished request."""
     if status is not None:  # the status that went out is the status; anything after is an error
-        return status, failed or cancelled or disconnected
+        return status, failed or cancelled or client_left
     if failed:  # ServerErrorMiddleware sends the 500 after us
         return 500, True
-    if disconnected or cancelled:  # nginx's "client closed request"
+    if client_left or cancelled:  # nginx's "client closed request"
         return 499, False
     return 500, True  # returned without a response: the server answers 500
 
@@ -747,7 +747,7 @@ class CaptureMiddleware:
             dep_exit_ns: int | None = None
             answered_exc: object = None  # being handled when the response ended: it came first
             exits: object = None  # the stack that runs the exits of the ``yield`` dependencies
-            disconnected = client_left = False  # client_left: before the answer was whole
+            client_left = False  # before the answer was whole: a server reports a disconnect after it too
 
             def _mark_dep_exit(_exc_type: object, _exc: object, _exc_tb: object) -> None:
                 nonlocal dep_exit_ns
@@ -757,10 +757,9 @@ class CaptureMiddleware:
                     wiring.hook_failed("response", exc)
 
             async def capture_receive() -> Message:
-                nonlocal disconnected, client_left
+                nonlocal client_left
                 message = await receive()
                 if message["type"] == "http.disconnect":
-                    disconnected = True
                     client_left = client_left or end_ns is None
                 return message
 
@@ -868,7 +867,7 @@ class CaptureMiddleware:
                         finally:
                             with _request_end_guard(wiring):
                                 store.forget_request(info.id)
-                    recorded, error = _outcome(status, failed, cancelled, disconnected)
+                    recorded, error = _outcome(status, failed, cancelled, client_left)
                     journal = self.ctx.capture.journal
                     template = (
                         None

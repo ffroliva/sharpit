@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import functools
 import inspect
 import re
@@ -393,6 +394,17 @@ def _may_be_fastapi(app_type: type[object]) -> bool:
     return issubclass(app_type, _fastapi_classes().apps) or not issubclass(app_type, Starlette)
 
 
+def _own_walk[T](read: Callable[[FastApiIntrospector], T]) -> Callable[[FastApiIntrospector], T]:
+    """Run ``read`` on a copy: panels share one introspector and read it from several threads, and a walk keeps its
+    facts on the instance."""
+
+    @functools.wraps(read)
+    def on_a_copy(self: FastApiIntrospector) -> T:
+        return read(copy.copy(self))
+
+    return on_a_copy
+
+
 class FastApiIntrospector:
     def __init__(
         self,
@@ -418,6 +430,7 @@ class FastApiIntrospector:
             return "Starlette", _version("starlette")
         return "Unknown", None
 
+    @_own_walk
     def serves_fastapi(self) -> bool:
         """True when a walked route is FastAPI's: its class, or the mounted app that serves it; nothing is called."""
         classes = _fastapi_classes()
@@ -442,6 +455,7 @@ class FastApiIntrospector:
             self.shown(root_path) if isinstance(root_path, str) else "",
         )
 
+    @_own_walk
     def routes(self) -> list[RouteInfo]:
         # Read attributes only: no endpoint is called and no OpenAPI schema is built. Walked per call, so routes
         # added after install show up.
@@ -460,6 +474,7 @@ class FastApiIntrospector:
         listed = listed_methods(route.methods, path, operations)
         return documented(route, present, available), available, listed
 
+    @_own_walk
     def api_model(self) -> ApiModel:
         """Route metadata for the REST API advisor: ``APIRoute`` attributes only, never ``app.openapi()``."""
         routes: list[ApiRouteInfo] = []
@@ -702,6 +717,7 @@ class FastApiIntrospector:
             methods, full, handler, host, _produces(route), _consumes(route), name if isinstance(name, str) else None
         )
 
+    @_own_walk
     def security_model(self) -> SecurityModel:
         """Middleware stacks and each route's security schemes, read from objects FastAPI built; nothing is called."""
         try:
@@ -894,6 +910,7 @@ class FastApiIntrospector:
         if self.lifespan is not None:
             graph.add(self.lifespan, "singleton")
 
+    @_own_walk
     def providers(self) -> list[ProviderInfo]:
         # Read attributes only: no dependency is called, the middleware stack is never built, no OpenAPI schema.
         # Beans are dependency providers; route endpoints are mappings, not beans.
@@ -922,6 +939,7 @@ class FastApiIntrospector:
             for key, (obj, scope) in found.items()
         ]
 
+    @_own_walk
     def security_facts(self) -> SecurityFacts:
         """The security advisor's option facts (``vars()``-style reads only; no option value leaves as a value)."""
         try:

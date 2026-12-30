@@ -132,3 +132,19 @@ def test_paging_computed_lazily_after_route_match() -> None:
     context = observed[1]
     assert context is not None
     assert context.page_size == 5
+
+
+def test_paging_context_never_converts_a_query_of_the_host() -> None:
+    class Query:
+        def __str__(self) -> str:
+            raise AssertionError("the host's query was converted")
+
+    result = paging_of({"route": _route(), "query_string": Query()})
+    assert result is not None
+    assert result.page_size is None
+
+
+def test_paging_context_reads_a_text_query() -> None:
+    result = paging_of({"route": _route(), "query_string": "limit=7"})
+    assert result is not None
+    assert result.page_size == 7
