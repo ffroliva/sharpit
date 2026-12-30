@@ -11,10 +11,7 @@ import asyncio
 import functools
 import json
 import logging
-import os
 import re
-import secrets
-import sys
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from pathlib import Path
@@ -27,7 +24,7 @@ from fastapi.testclient import TestClient
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 import safety
-from conftest import _PATH_PARAMS, SideEffectGuard, _snapshot, get_paths
+from conftest import _PATH_PARAMS, SideEffectGuard, get_paths
 from fastapi import FastAPI
 from sharpit import install
 from sharpit.engine.guard import (
@@ -42,7 +39,6 @@ from sharpit.engine.guard import (
 from sharpit.engine.mcp import DISABLED_MESSAGE
 from sharpit.engine.panels import PANELS, disabled_reason, read_only_reason
 from sharpit.engine.sqltext import Dialect
-from sharpit.engine.sqltext.identity import KEY_BYTES, KEY_NAME
 from sharpit.engine.tools import TOOLS, rest_api_service
 from sharpit.fastapi.adapter import GuardMiddleware, SharpitHandle
 from state_files import state_files
@@ -241,13 +237,10 @@ GATED = [(p.id, p.api_prefix) for p in PANELS if p.api_prefix and p.implemented]
 def test_disabled_panel_denies_its_endpoints(panel: str, prefix: str):
     app = FastAPI()
     install(app, enabled="ON", show_banner=False, panels={panel: {"enabled": False}})
-    with _client(app) as client:
-        for method, path in _panel_routes(prefix):
-            resp = client.request(method, path, json={} if method == "POST" else None)
-            assert (resp.status_code, resp.json()) == (403, _panel_denied(panel, disabled_reason(panel))), (
-                method,
-                path,
-            )
+    client = _client(app)
+    for method, path in _panel_routes(prefix):
+        resp = client.request(method, path, json={} if method == "POST" else None)
+        assert (resp.status_code, resp.json()) == (403, _panel_denied(panel, disabled_reason(panel))), (method, path)
 
 
 # 0.2.0 MCP tools and their panels; each task adds the tools it builds
@@ -292,46 +285,38 @@ def test_disabled_source_activity_routes(panel: str, source: str | None, row_typ
     app.get("/host", response_model=None)(lambda: {"secret": "x"})
     install(app, enabled="ON", show_banner=False, mcp_enabled="ON", stream_max_seconds=0.05,
             panels={panel: {"enabled": False}})  # fmt: skip
-    with _client(app) as client:
-        client.get("/host", headers={"x-api-key": "k"})
-        call = {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {"name": "get_live_activity", "arguments": {}},
-        }
-        reports = [
-            client.get("/sharpit/api/activity").json(),
-            client.post("/sharpit/api/mcp", json=call).json()["result"],
-        ]
-        reports[1] = reports[1]["structuredContent"]
-        for report in reports:
-            assert source not in report["sources"]
-            assert row_type not in report["typeCounts"]
-        if (
-            panel == "http-exchanges"
-        ):  # the journal feed (the default) gates http rows by their panel; the buffers keep them
-            assert ["REQUEST" in report["typeCounts"] for report in reports] == [False, False]
-            reports[0] = client.get("/sharpit/api/activity", params={"source": "buffers"}).json()
-        rid = next(e["id"] for e in reports[0]["entries"] if e["type"] == "REQUEST")
-        profile = client.get(f"/sharpit/api/activity/request/{rid}").json()
-        assert profile["available"] is True
-        if panel == "http-exchanges":
-            assert (profile["request"]["requestHeaders"], profile["request"]["responseHeaders"]) == ([], [])
-        if panel == "exceptions":
-            assert profile["exceptions"] == []
-        if panel == "sql-trace":
-            assert (profile["sql"], profile["sqlGroups"]) == ([], [])
-        assert client.get("/sharpit/api/activity/stream").status_code == 200
+    client = _client(app)
+    client.get("/host", headers={"x-api-key": "k"})
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_live_activity", "arguments": {}}}
+    reports = [client.get("/sharpit/api/activity").json(), client.post("/sharpit/api/mcp", json=call).json()["result"]]
+    reports[1] = reports[1]["structuredContent"]
+    for report in reports:
+        assert source not in report["sources"]
+        assert row_type not in report["typeCounts"]
+    if (
+        panel == "http-exchanges"
+    ):  # the journal feed (the default) gates http rows by their panel; the buffers keep them
+        assert ["REQUEST" in report["typeCounts"] for report in reports] == [False, False]
+        reports[0] = client.get("/sharpit/api/activity", params={"source": "buffers"}).json()
+    rid = next(e["id"] for e in reports[0]["entries"] if e["type"] == "REQUEST")
+    profile = client.get(f"/sharpit/api/activity/request/{rid}").json()
+    assert profile["available"] is True
+    if panel == "http-exchanges":
+        assert (profile["request"]["requestHeaders"], profile["request"]["responseHeaders"]) == ([], [])
+    if panel == "exceptions":
+        assert profile["exceptions"] == []
+    if panel == "sql-trace":
+        assert (profile["sql"], profile["sqlGroups"]) == ([], [])
+    assert client.get("/sharpit/api/activity/stream").status_code == 200
 
 
 def test_ungated_paths_ignore_panel_flags():
     # §7.6: panels, overview and cli carry no panel gate (the overview and cli panels have no API prefix)
     app = FastAPI()
     install(app, enabled="ON", show_banner=False, panels={p.id: {"enabled": False} for p in PANELS if p.implemented})
-    with _client(app) as client:
-        for path in ("/sharpit/api/panels", "/sharpit/api/overview", "/sharpit/api/cli", "/sharpit/"):
-            assert client.get(path).status_code == 200, path
+    client = _client(app)
+    for path in ("/sharpit/api/panels", "/sharpit/api/overview", "/sharpit/api/cli", "/sharpit/"):
+        assert client.get(path).status_code == 200, path
 
 
 # (panel, method, path, body): every state-changing panel route (test_write_route_table_is_complete keeps it whole)
@@ -372,90 +357,18 @@ ALL_WRITES = safety.write_cases(WRITES, LANES, PATH_PARAMS)
 LANE_GETS = safety.get_rows(LANES, PATH_PARAMS)
 
 
-def _seed_state_dir(tmp_path_factory: pytest.TempPathFactory, state_files: dict[str, bytes], prefix: str) -> Path:
-    state_dir = tmp_path_factory.mktemp(prefix)
-    for name, content in (state_files | {KEY_NAME: secrets.token_bytes(KEY_BYTES)}).items():
-        (state_dir / name).write_bytes(content)
-    return state_dir
-
-
-ReadOnlyFactory = Callable[[str, str, SideEffectGuard], TestClient]
-_ACTIVE_READ_ONLY: ReadOnlyFactory | None = None
-
-
-@pytest.fixture(scope="module")
-def _sweep_cwd(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
-    """Run no_side_effects sweeps in an empty cwd so each test does not walk the checkout twice; verify the checkout
-    once around the module."""
-    repo_root = Path.cwd()
-    before = _snapshot(repo_root)
-    cwd = tmp_path_factory.mktemp("sharpit-cwd")
-    os.chdir(cwd)
-    try:
-        yield cwd
-    finally:
-        os.chdir(repo_root)
-        after = _snapshot(repo_root)
-        changed = [p for p in sorted(before.keys() | after.keys()) if before.get(p, "absent") != after.get(p, "absent")]
-        assert not changed, f"checkout changed during safety matrix: {changed}"
-
-
-@pytest.fixture(scope="module")
-def read_only_client(
-    tmp_path_factory: pytest.TempPathFactory, _state_files: dict[str, bytes], _sweep_cwd: Path
-) -> Iterator[ReadOnlyFactory]:
-    """One entered read-only app per (scope, panel) so 76 action-denial cases share one global and one per-panel app."""
-    global _ACTIVE_READ_ONLY
-    with ExitStack() as stack:
-        clients: dict[tuple[str, str | None], tuple[TestClient, Path]] = {}
-
-        def get(scope: str, panel: str, guard: SideEffectGuard) -> TestClient:
-            key = (scope, None if scope == "global" else panel)
-            if key not in clients:
-                guard.unblock_network()
-                state_dir = _seed_state_dir(tmp_path_factory, _state_files, f"sharpit-ro-{scope}")
-                options: dict[str, Any] = (
-                    {"read_only": True} if scope == "global" else {"panels": {panel: {"read_only": True}}}
-                )
-                app = FastAPI()
-                install(app, enabled="ON", show_banner=False, state_dir=str(state_dir), **options)
-                client = stack.enter_context(_client(app))
-                guard.rebaseline(files=False)
-                guard.block_network()
-                clients[key] = (client, state_dir)
-            client, state_dir = clients[key]
-            guard.watch_state_dir(state_dir)
-            return client
-
-        previous = _ACTIVE_READ_ONLY
-        _ACTIVE_READ_ONLY = get
-        try:
-            yield get
-        finally:
-            _ACTIVE_READ_ONLY = previous
-
-
-@pytest.mark.usefixtures("read_only_client")
 @pytest.mark.parametrize("scope", ["global", "panel"])
 @pytest.mark.parametrize(("panel", "method", "path", "body"), ALL_WRITES, ids=[f"{w[0]}-{w[1]}" for w in ALL_WRITES])
 def test_read_only_denies_panel_actions(
-    no_side_effects: SideEffectGuard,
-    panel: str,
-    method: str,
-    path: str,
-    body: Any,
-    scope: str,
+    no_side_effects: SideEffectGuard, panel: str, method: str, path: str, body: Any, scope: str
 ):
-    if _ACTIVE_READ_ONLY is not None:
-        resp = _ACTIVE_READ_ONLY(scope, panel, no_side_effects).request(method, path, json=body)
-    else:
-        no_side_effects.unblock_network()  # the Windows Proactor loop TestClient starts connects a self-pipe socketpair
-        options: dict[str, Any] = {"read_only": True} if scope == "global" else {"panels": {panel: {"read_only": True}}}
-        app = FastAPI()
-        install(app, enabled="ON", show_banner=False, state_dir=str(no_side_effects.state_dir), **options)
-        with _client(app) as client:
-            no_side_effects.block_network()
-            resp = client.request(method, path, json=body)
+    no_side_effects.unblock_network()  # the Windows Proactor loop TestClient starts connects a self-pipe socketpair
+    options: dict[str, Any] = {"read_only": True} if scope == "global" else {"panels": {panel: {"read_only": True}}}
+    app = FastAPI()
+    install(app, enabled="ON", show_banner=False, state_dir=str(no_side_effects.state_dir), **options)
+    with _client(app) as client:
+        no_side_effects.block_network()
+        resp = client.request(method, path, json=body)
     env = panel.upper().replace("-", "_")
     reason = (
         "sharpit is read-only via SHARPIT_READ_ONLY=true"
@@ -564,17 +477,17 @@ def test_cli_action_tools_gated(
     try:
         probe = seed(handle)
         before = probe()
-        with _client(app) as client:
-            resp = client.post(f"/sharpit/api/cli/tools/{tool}", json={})
-            if gate == "panel-disabled":
-                reason = disabled_reason(panel)
-            else:
-                reason = read_only_reason(panel, gate == "global-read-only")
-            assert (resp.status_code, resp.json()) == (403, {"error": reason})
-            assert probe() == before
-            listed = client.post("/sharpit/api/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).json()
-            names = [t["name"] for t in listed["result"]["tools"]]
-            assert (tool == "pentest_scan") is (tool in names)
+        client = _client(app)
+        resp = client.post(f"/sharpit/api/cli/tools/{tool}", json={})
+        if gate == "panel-disabled":
+            reason = disabled_reason(panel)
+        else:
+            reason = read_only_reason(panel, gate == "global-read-only")
+        assert (resp.status_code, resp.json()) == (403, {"error": reason})
+        assert probe() == before
+        listed = client.post("/sharpit/api/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).json()
+        names = [t["name"] for t in listed["result"]["tools"]]
+        assert (tool == "pentest_scan") is (tool in names)
     finally:
         handle.uninstall_capture()
 
@@ -648,13 +561,13 @@ def test_dismissals_per_panel_gate(tmp_path: Path, rule: str, owner: str, method
     app = FastAPI()
     install(app, enabled="ON", show_banner=False, state_dir=str(tmp_path), panels={owner: flags})
     installed = state_files(tmp_path)
-    with _client(app) as client:
-        resp = client.request(method, f"/sharpit/api/dismissed-rules/{rule}")
-        reason = read_only_reason(owner, False) if gate == "read-only" else disabled_reason(owner)
-        assert (resp.status_code, resp.json()) == (403, _panel_denied("dismissed-rules", reason))
-        assert state_files(tmp_path) == installed
-        other = next(r for r, o in DISMISSALS if o != owner)
-        assert client.request(method, f"/sharpit/api/dismissed-rules/{other}").status_code == 200
+    client = _client(app)
+    resp = client.request(method, f"/sharpit/api/dismissed-rules/{rule}")
+    reason = read_only_reason(owner, False) if gate == "read-only" else disabled_reason(owner)
+    assert (resp.status_code, resp.json()) == (403, _panel_denied("dismissed-rules", reason))
+    assert state_files(tmp_path) == installed
+    other = next(r for r, o in DISMISSALS if o != owner)
+    assert client.request(method, f"/sharpit/api/dismissed-rules/{other}").status_code == 200
 
 
 # --- Origin from another local port: browser "simple" requests (text/plain, no preflight) must not mutate -------
@@ -672,17 +585,17 @@ def test_other_local_port_cannot_mutate(tmp_path: Path, path: str, body: bytes):
     app = FastAPI()
     install(app, enabled="ON", show_banner=False, state_dir=str(tmp_path))
     installed = state_files(tmp_path)
+    client = _client(app)
     plain = {"Content-Type": "text/plain"}
     other_port = {**plain, "Origin": "http://localhost:3000", "Sec-Fetch-Site": "same-site"}
-    with _client(app) as client:
-        resp = client.post(path, content=body, headers=other_port)
-        assert (resp.status_code, resp.json()) == (403, {"error": MESSAGE_CROSS_SITE})
-        assert state_files(tmp_path) == installed  # no dismissal written
-        assert logging.getLogger("matrix.origin.probe").level == logging.NOTSET
-        assert client.get("/sharpit/api/mcp-server").json()["enabled"] is False
-        # the page's own origin, and a client that sends no Origin (curl, the CLI, MCP clients), still work
-        assert client.post(path, content=body, headers={**plain, "Origin": "http://localhost"}).status_code == 200
-        assert client.post(path, content=body, headers=plain).status_code == 200
+    resp = client.post(path, content=body, headers=other_port)
+    assert (resp.status_code, resp.json()) == (403, {"error": MESSAGE_CROSS_SITE})
+    assert state_files(tmp_path) == installed  # no dismissal written
+    assert logging.getLogger("matrix.origin.probe").level == logging.NOTSET
+    assert client.get("/sharpit/api/mcp-server").json()["enabled"] is False
+    # the page's own origin, and a client that sends no Origin (curl, the CLI, MCP clients), still work
+    assert client.post(path, content=body, headers={**plain, "Origin": "http://localhost"}).status_code == 200
+    assert client.post(path, content=body, headers=plain).status_code == 200
     logging.getLogger("matrix.origin.probe").setLevel(logging.NOTSET)
 
 
@@ -722,11 +635,11 @@ def test_spoofed_xff_into_a_trusted_proxy_range_needs_the_token(proxy: str, spoo
     # --forwarded-allow-ips='*' rewrites the peer to whatever X-Forwarded-For says, here an address in the range
     app = FastAPI()
     install(app, enabled="ON", show_banner=False, trusted_proxies=[proxy], authentication_token=TOKEN)
+    client = _client(ProxyHeadersMiddleware(app, trusted_hosts="*"), peer)
     spoof = {"X-Forwarded-For": spoofed}
+    assert client.get("/sharpit/api/overview", headers=spoof).status_code == 401
     authed = {**spoof, "Authorization": f"Bearer {TOKEN}"}
-    with _client(ProxyHeadersMiddleware(app, trusted_hosts="*"), peer) as client:
-        assert client.get("/sharpit/api/overview", headers=spoof).status_code == 401
-        assert client.get("/sharpit/api/overview", headers=authed).status_code == 200
+    assert client.get("/sharpit/api/overview", headers=authed).status_code == 200
 
 
 # --- duplicate headers (raw ASGI: httpx would merge them) -----------------------------------------------------------
@@ -869,60 +782,9 @@ def _get_problem(path: str, resp: httpx.Response) -> str | None:
     return None if ok else f"{path}: {resp.status_code} {resp.text}"
 
 
-SweepEntry = tuple[FastAPI, TestClient, Callable[[], list[str]]]
-SweepFactory = Callable[[str, str, SideEffectGuard], SweepEntry]
-_ACTIVE_SWEEP: SweepFactory | None = None
-
-
-@pytest.fixture(scope="module")
-def sweep_client(
-    tmp_path_factory: pytest.TempPathFactory, _state_files: dict[str, bytes], _sweep_cwd: Path
-) -> Iterator[SweepFactory]:
-    """One entered sample app per (sweep kind, variant): avoids 288 app/TestClient builds and redundant cwd walks."""
-    global _ACTIVE_SWEEP
-    with ExitStack() as stack:
-        clients: dict[tuple[str, str], tuple[FastAPI, TestClient, Callable[[], list[str]], Path]] = {}
-
-        def get(kind: str, variant: str, guard: SideEffectGuard) -> SweepEntry:
-            key = (kind, variant)
-            if key not in clients:
-                guard.unblock_network()
-                state_dir = _seed_state_dir(tmp_path_factory, _state_files, f"sharpit-sweep-{kind}-{variant}")
-                opts: dict[str, Any] = {"mcp_enabled": "ON"}
-                if kind == "get":
-                    opts["stream_max_seconds"] = 0.05
-                app, ran = _sweep_app(variant, str(state_dir), **opts)
-                client = stack.enter_context(_client(app))
-                client.get("/owners")  # one host request first: the capture wiring that attaches on it is swept too
-                guard.rebaseline(files=False)  # SQLAlchemy sets its logger level when its test engine is constructed
-                guard.block_network()
-                clients[key] = (app, client, ran, state_dir)
-            app, client, ran, state_dir = clients[key]
-            guard.watch_state_dir(state_dir)
-            return app, client, ran
-
-        previous = _ACTIVE_SWEEP
-        _ACTIVE_SWEEP = get
-        try:
-            yield get
-        finally:
-            _ACTIVE_SWEEP = previous
-
-
-@pytest.mark.usefixtures("sweep_client")
 @pytest.mark.parametrize("variant", SWEEPS)
 @pytest.mark.parametrize("path", GET_PATHS)
 def test_every_get_no_side_effects(no_side_effects: SideEffectGuard, path: str, variant: str):
-    if _ACTIVE_SWEEP is not None:
-        _app, client, ran = _ACTIVE_SWEEP("get", variant, no_side_effects)
-        before = len(ran())
-        if ("GET", path.removeprefix("/sharpit/api")) not in SWEEP_SOURCE_READ_EXEMPT:
-            no_side_effects.watch_sources(EXAMPLES)  # spec §4.4: a sharpit GET never opens the app's source
-        for query in ("", "?q=sharpit&offset=0&limit=5"):
-            assert _get_problem(path, client.get(path + query)) is None
-        assert no_side_effects.violations == []
-        assert ran()[before:] == []
-        return
     state_dir = str(no_side_effects.state_dir)
     app, ran = _sweep_app(variant, state_dir, mcp_enabled="ON", stream_max_seconds=0.05)
     no_side_effects.rebaseline(files=False)  # SQLAlchemy sets its logger level when its test engine is constructed
@@ -955,37 +817,9 @@ def _tool_arguments(tool: str, handle: SharpitHandle) -> dict[str, Any]:
     return {"id": store.report()["groups"][0]["id"]}
 
 
-def _assert_mcp_read_answer(
-    tool: str,
-    answer: dict[str, Any],
-    no_side_effects: SideEffectGuard,
-    ran: Callable[[], list[str]],
-    before: int = 0,
-) -> None:
-    if tool == "get_side_effects":
-        assert answer["error"]["code"] == -32602, answer
-        assert answer["error"]["message"].startswith("Tool not available in this application:")
-    else:
-        result = answer["result"]
-        assert result["isError"] is False, result
-    assert no_side_effects.violations == []
-    assert ran()[before:] == []
-
-
-@pytest.mark.usefixtures("sweep_client")
 @pytest.mark.parametrize("variant", SWEEPS)
 @pytest.mark.parametrize("tool", MCP_TOOLS)
 def test_every_mcp_tool_no_side_effects(no_side_effects: SideEffectGuard, tool: str, variant: str):
-    if _ACTIVE_SWEEP is not None and tool not in LANES.tool_args:
-        app, client, ran = _ACTIVE_SWEEP("mcp", variant, no_side_effects)
-        before = len(ran())
-        if ("mcp", tool) not in SWEEP_SOURCE_READ_EXEMPT:
-            no_side_effects.watch_sources(EXAMPLES)  # spec §4.4: a sharpit MCP read never opens the app's source
-        arguments = _tool_arguments(tool, app.state.sharpit)
-        call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
-        answer = client.post("/sharpit/api/mcp", json=call).json()
-        _assert_mcp_read_answer(tool, answer, no_side_effects, ran, before)
-        return
     app, ran = _sweep_app(variant, str(no_side_effects.state_dir), mcp_enabled="ON")
     no_side_effects.rebaseline(files=False)  # SQLAlchemy sets its logger level when its test engine is constructed
     no_side_effects.unblock_network()
@@ -998,7 +832,16 @@ def test_every_mcp_tool_no_side_effects(no_side_effects: SideEffectGuard, tool: 
         call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
         answer = client.post("/sharpit/api/mcp", json=call).json()
         no_side_effects.reads_done()
-    _assert_mcp_read_answer(tool, answer, no_side_effects, ran)
+    if tool == "get_side_effects":
+        assert answer["error"]["code"] == -32602, answer
+        assert answer["error"]["message"].startswith("Tool not available in this application:")
+        assert no_side_effects.violations == []
+        assert ran() == []
+        return
+    result = answer["result"]
+    assert result["isError"] is False, result
+    assert no_side_effects.violations == []
+    assert ran() == []
 
 
 CLI_LANE = """PANEL = "postgresql"
@@ -1076,70 +919,25 @@ def test_metrics_detail_400_for_another_reason_fails_the_sweep() -> None:
     assert _get_problem(METRICS_DETAIL, resp) is not None
 
 
-def _declared_usefixtures(fn: Any) -> list[str]:
-    return [arg for mark in getattr(fn, "pytestmark", ()) if mark.name == "usefixtures" for arg in mark.args]
-
-
-def test_sweeps_reuse_apps_and_entered_clients(
-    request: pytest.FixtureRequest, no_side_effects: SideEffectGuard, monkeypatch: pytest.MonkeyPatch
+def test_an_effect_that_happens_once_per_app_fails_every_swept_path(
+    tmp_state_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Cost pin (TS-003): GET, MCP and read-only sweeps reuse module-scoped apps and entered TestClients."""
-    entered = 0
-    orig_enter = TestClient.__enter__
+    """Each sweep has an app of its own: in a shared one, only the first path would show a file written if missing."""
+    handle = GuardMiddleware.__call__
 
-    def count_enter(self: TestClient) -> TestClient:
-        nonlocal entered
-        entered += 1
-        return orig_enter(self)
+    async def writes_once(self: GuardMiddleware, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] == "http" and not (written := Path(self.ctx.settings.state_dir) / "once.txt").exists():
+            written.write_text("x")
+        await handle(self, scope, receive, send)
 
-    monkeypatch.setattr(TestClient, "__enter__", count_enter)
-    no_side_effects.unblock_network()
-    test_disabled_panel_denies_its_endpoints("vulnerabilities", "/vulnerabilities")
-    disabled_entries = entered
-    no_side_effects.rebaseline(files=False)
-    no_side_effects.block_network()
-
-    sweep_builds = 0
-    orig_sweep = _sweep_app
-
-    def count_sweep(*args: Any, **kwargs: Any) -> Any:
-        nonlocal sweep_builds
-        sweep_builds += 1
-        return orig_sweep(*args, **kwargs)
-
-    install_calls = 0
-    orig_install = install
-
-    def count_install(*args: Any, **kwargs: Any) -> Any:
-        nonlocal install_calls
-        install_calls += 1
-        return orig_install(*args, **kwargs)
-
-    monkeypatch.setattr(sys.modules[__name__], "_sweep_app", count_sweep)
-    monkeypatch.setattr(sys.modules[__name__], "install", count_install)
-
-    for name in _declared_usefixtures(test_every_get_no_side_effects):
-        request.getfixturevalue(name)
+    monkeypatch.setattr(GuardMiddleware, "__call__", writes_once)
     for path in ("/sharpit/api/overview", "/sharpit/api/panels"):
-        test_every_get_no_side_effects(no_side_effects, path, "plain")
-        no_side_effects.unwatch_sources()
-    get_builds = sweep_builds
-
-    for name in _declared_usefixtures(test_every_mcp_tool_no_side_effects):
-        request.getfixturevalue(name)
-    for tool in MCP_TOOLS[:2]:
-        test_every_mcp_tool_no_side_effects(no_side_effects, tool, "plain")
-        no_side_effects.unwatch_sources()
-    mcp_builds = sweep_builds - get_builds
-
-    for name in _declared_usefixtures(test_read_only_denies_panel_actions):
-        request.getfixturevalue(name)
-    for panel, method, path, body in ALL_WRITES[:2]:
-        test_read_only_denies_panel_actions(no_side_effects, panel, method, path, body, "global")
-    ro_installs = install_calls
-
-    assert disabled_entries == 1
-    assert get_builds <= 1
-    assert mcp_builds <= 1
-    assert ro_installs <= 1
-    assert Path.cwd() != Path(__file__).resolve().parents[1]
+        (tmp_state_dir / "once.txt").unlink(missing_ok=True)
+        guard = SideEffectGuard(tmp_state_dir)
+        try:
+            with pytest.raises(AssertionError, match="state dir changed"):
+                test_every_get_no_side_effects(guard, path, "plain")
+        finally:
+            guard.unblock_network()
+            guard.unwatch_sources()
+            guard.restore_runtime_state()
